@@ -374,9 +374,11 @@ pub struct WgpuPresentationConfig {
 /// below native refresh and stall Win32's modal window-move loop.
 ///
 /// Selecting native `DX12` with `PresentMode::Mailbox` (`DXGI_SWAP_EFFECT_FLIP_DISCARD` +
-/// `Present(0, 0)`) and `desired_maximum_frame_latency = Some(1)` (waitable swapchain) gives:
-/// - Tear-free 180 Hz+ DWM composition with non-blocking `Present()`
-/// - Minimal 1-frame input latency without uncapped GPU spinning
+/// `Present(0, 0)`) and `desired_maximum_frame_latency = Some(2)` gives:
+/// - True triple buffering (`swap_chain_buffer = maximum_frame_latency + 1 = 3` in `wgpu-hal`),
+///   preventing `WaitForSingleObject(waitable)` stalls when consecutive high-polling-rate
+///   input events arrive within a single 5.5 ms (180 Hz) VBlank interval
+/// - Tear-free 180 Hz+ DWM composition with non-blocking `Present(0, 0)` latest-frame discard
 /// - Zero idle CPU/GPU usage under `eframe`'s reactive event loop
 ///
 /// If the preferred configuration fails on an unusual driver, VM, or Wine setup, subsequent
@@ -387,16 +389,18 @@ pub fn build_wgpu_presentation_fallbacks(
     env_backends: Option<wgpu::Backends>,
 ) -> Vec<WgpuPresentationConfig> {
     if let Some(backends) = env_backends {
-        let present_mode = if is_windows && backends == wgpu::Backends::DX12 {
+        let is_win_dx12 = is_windows && backends == wgpu::Backends::DX12;
+        let present_mode = if is_win_dx12 {
             wgpu::PresentMode::Mailbox
         } else {
             wgpu::PresentMode::AutoVsync
         };
+        let latency = if is_win_dx12 { Some(2) } else { Some(1) };
         let mut candidates = vec![WgpuPresentationConfig {
             label: "WGPU_BACKEND override",
             backends,
             present_mode,
-            desired_maximum_frame_latency: Some(1),
+            desired_maximum_frame_latency: latency,
         }];
         let safe_backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
         if backends != safe_backends || present_mode != wgpu::PresentMode::AutoVsync {
@@ -413,10 +417,10 @@ pub fn build_wgpu_presentation_fallbacks(
     if is_windows {
         vec![
             WgpuPresentationConfig {
-                label: "DX12 (Mailbox, latency=1)",
+                label: "DX12 (Mailbox, triple-buffered)",
                 backends: wgpu::Backends::DX12,
                 present_mode: wgpu::PresentMode::Mailbox,
-                desired_maximum_frame_latency: Some(1),
+                desired_maximum_frame_latency: Some(2),
             },
             WgpuPresentationConfig {
                 label: "DX12 fallback (AutoVsync, latency=2)",

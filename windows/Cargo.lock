@@ -2960,10 +2960,12 @@ dependencies = [
  "eframe",
  "image",
  "naga",
+ "raw-window-handle",
  "rfd",
  "serde",
  "serde_json",
  "wgpu",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

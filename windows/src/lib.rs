@@ -7,6 +7,7 @@ pub mod renderer;
 pub mod session;
 pub mod state;
 pub mod ui;
+pub mod win32_move;
 
 use std::ffi::OsString;
 use std::path::PathBuf;

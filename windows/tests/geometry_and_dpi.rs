@@ -269,14 +269,14 @@ fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
     let win_default = select_wgpu_presentation_config(true, None);
     assert_eq!(win_default.backends, wgpu::Backends::DX12);
     assert_eq!(win_default.present_mode, wgpu::PresentMode::Mailbox);
-    assert_eq!(win_default.desired_maximum_frame_latency, Some(1));
+    assert_eq!(win_default.desired_maximum_frame_latency, Some(2));
 
-    // Windows startup fallback chain: DX12 Mailbox -> DX12 AutoVsync -> Vulkan/GL AutoVsync.
+    // Windows startup fallback chain: DX12 Mailbox (triple-buffered) -> DX12 AutoVsync -> Vulkan/GL AutoVsync.
     let win_chain = build_wgpu_presentation_fallbacks(true, None);
     assert_eq!(win_chain.len(), 3);
     assert_eq!(win_chain[0].backends, wgpu::Backends::DX12);
     assert_eq!(win_chain[0].present_mode, wgpu::PresentMode::Mailbox);
-    assert_eq!(win_chain[0].desired_maximum_frame_latency, Some(1));
+    assert_eq!(win_chain[0].desired_maximum_frame_latency, Some(2));
 
     assert_eq!(win_chain[1].backends, wgpu::Backends::DX12);
     assert_eq!(win_chain[1].present_mode, wgpu::PresentMode::AutoVsync);
@@ -310,6 +310,60 @@ fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
     );
     assert_eq!(non_win.present_mode, wgpu::PresentMode::AutoVsync);
     assert_eq!(non_win.desired_maximum_frame_latency, Some(1));
+}
+
+#[test]
+fn win32_move_drag_filter_defers_pure_moves_but_allows_resizes_and_dpi_changes() {
+    use upscale_compare::win32_move::{
+        ExitSizeMoveFlush, MoveDragFilter, SWP_FRAMECHANGED_FLAG, SWP_NOMOVE_FLAG, SWP_NOSIZE_FLAG,
+    };
+
+    let mut filter = MoveDragFilter::default();
+
+    // Outside a modal size/move drag, nothing is ever deferred.
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(!filter.should_defer_paint());
+
+    // Pure window drag: defers repeated WM_WINDOWPOSCHANGED and WM_PAINT until exit.
+    filter.on_enter_size_move();
+    assert!(filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(filter.should_defer_paint());
+    // SWP_NOMOVE | SWP_NOSIZE (e.g. z-order only) is not a move and passes through.
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG | SWP_NOMOVE_FLAG));
+    assert_eq!(
+        filter.on_exit_size_move(),
+        ExitSizeMoveFlush {
+            sync_final_position: true,
+            request_repaint: true,
+        }
+    );
+    // Subsequent events after exit pass through normally.
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(!filter.should_defer_paint());
+
+    // Live resize (WM_SIZING / missing SWP_NOSIZE): immediately bypasses deferral.
+    filter.on_enter_size_move();
+    filter.on_size_or_dpi_change();
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(!filter.should_defer_paint());
+    assert_eq!(
+        filter.on_exit_size_move(),
+        ExitSizeMoveFlush {
+            sync_final_position: false,
+            request_repaint: false,
+        }
+    );
+
+    // Resize detected directly via WM_WINDOWPOSCHANGED without SWP_NOSIZE also disables deferral.
+    filter.on_enter_size_move();
+    assert!(!filter.should_defer_window_pos_changed(0));
+    assert!(!filter.should_defer_paint());
+    let _ = filter.on_exit_size_move();
+
+    // Frame/visibility changes never defer.
+    filter.on_enter_size_move();
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG | SWP_FRAMECHANGED_FLAG));
+    assert!(!filter.should_defer_paint());
 }
 
 #[cfg(target_os = "windows")]

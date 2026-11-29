@@ -151,6 +151,7 @@ impl UpscaleCompareApp {
             .clone()
             .expect("wgpu render state must be available");
         GpuImageStore::init(&render_state);
+        crate::win32_move::install_smooth_move_subclass(cc);
         configure_visuals(&cc.egui_ctx);
 
         let ctx_clone = cc.egui_ctx.clone();
