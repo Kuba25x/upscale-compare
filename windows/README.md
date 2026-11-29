@@ -30,7 +30,7 @@ Built with zero browser engines, zero WebView/WebView2, and zero embedded HTML/C
 - **Comparison Modes**: Split Screen (precision draggable divider with off-center handle grab interpolation) and synchronized Side-by-Side.
 - **2–4 Images**: Quick A/B slot selectors, inline label renaming, A/B swap (`X`), cycle slot A (`[` / `]`), and full **Manage Images** modal.
 - **Alignment Modes**: `Original Size`, `Match Width`, and `Match Height`, with automatic mismatch dialog when comparing different resolutions.
-- **Zoom & Navigation**: `Fit` (`0`), `100%` (`1`), `200%` (`2`), `400%` (`4`), `600%` (`6`), `+` / `-` stepping, cursor-anchored mouse wheel & trackpad pinch zoom, drag-to-pan, double-click Fit/100% toggle, keyboard arrow panning, `Shift+Left/Right` & `Home/End` split divider nudging, and native fullscreen (`F`).
+- **Zoom & Navigation**: `Fit` (`0`), `100%` (`1`), `200%` (`2`), `400%` (`4`), `+` / `-` stepping, cursor-anchored mouse wheel & trackpad pinch zoom, drag-to-pan, double-click Fit/100% toggle, keyboard arrow panning, `Shift+Left/Right` & `Home/End` split divider nudging, and native fullscreen (`F`).
 - **Metadata & Session Restore**: Comparison details editor and automatic session restoration on restart.
 
 ## Building the Windows `.exe`

@@ -63,7 +63,7 @@ fn hundred_percent_zoom_maps_one_source_pixel_to_one_physical_pixel_across_windo
 
 #[test]
 fn integer_zoom_presets_produce_exact_crisp_blocks_at_high_dpi() {
-    assert_eq!(ZOOM_PRESETS, [1.0, 2.0, 4.0, 6.0]);
+    assert_eq!(ZOOM_PRESETS, [1.0, 2.0, 4.0]);
     let panel_pos = Point::new(11.0, 77.0);
 
     for &preset in &ZOOM_PRESETS {
@@ -364,6 +364,89 @@ fn win32_move_drag_filter_defers_pure_moves_but_allows_resizes_and_dpi_changes()
     filter.on_enter_size_move();
     assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG | SWP_FRAMECHANGED_FLAG));
     assert!(!filter.should_defer_paint());
+}
+
+#[test]
+fn wgsl_blur_shader_parses_validates_and_translates_to_hlsl_for_dx12() {
+    let module = naga::front::wgsl::parse_str(upscale_compare::renderer::BLUR_SHADER_WGSL)
+        .expect("Blur WGSL shader must parse cleanly");
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    );
+    let module_info = validator
+        .validate(&module)
+        .expect("Blur WGSL shader must pass full naga validation");
+
+    let mut hlsl_output = String::new();
+    let options = naga::back::hlsl::Options {
+        shader_model: naga::back::hlsl::ShaderModel::V5_0,
+        ..Default::default()
+    };
+    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options);
+    writer
+        .write(&module, &module_info, None)
+        .expect("Blur WGSL shader must translate cleanly to HLSL SM 5.0 for DX12");
+    assert!(hlsl_output.contains("vs_main"));
+    assert!(hlsl_output.contains("fs_main"));
+}
+
+#[test]
+fn modal_width_matches_desktop_css_and_clamps_to_viewport() {
+    use upscale_compare::ui::compute_modal_outer_width;
+
+    assert_eq!(compute_modal_outer_width(false, 1920.0), 520.0);
+    assert_eq!(compute_modal_outer_width(true, 1920.0), 760.0);
+    assert_eq!(compute_modal_outer_width(false, 480.0), 452.0);
+    assert_eq!(compute_modal_outer_width(true, 700.0), 672.0);
+}
+
+#[test]
+fn dropdown_menu_rect_adapts_to_long_labels_and_clamps_within_viewport() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use upscale_compare::ui::compute_dropdown_menu_rect;
+
+    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+
+    // Slot A trigger on the left with a long 480px filename -> expands past old 210px limit.
+    let trigger_a = Rect::from_min_size(Pos2::new(62.0, 660.0), Vec2::new(220.0, 29.0));
+    let menu_a = compute_dropdown_menu_rect(trigger_a, 480.0, 4, viewport);
+    assert!(menu_a.width() >= 508.0);
+    assert_eq!(menu_a.left(), trigger_a.left());
+    assert!(menu_a.bottom() < trigger_a.top());
+    assert!(menu_a.top() >= 6.0);
+
+    // Slot B trigger on the right with a long 600px filename -> shifts left to stay inside viewport.
+    let trigger_b = Rect::from_min_size(Pos2::new(820.0, 660.0), Vec2::new(220.0, 29.0));
+    let menu_b = compute_dropdown_menu_rect(trigger_b, 600.0, 3, viewport);
+    assert!(menu_b.width() >= 628.0);
+    assert!(menu_b.right() <= viewport.right() - 6.0 + 1e-3);
+    assert!(menu_b.left() >= viewport.left() + 6.0);
+
+    // Pathologically long label wider than the entire viewport clamps safely with 6px margins.
+    let menu_huge = compute_dropdown_menu_rect(trigger_b, 2400.0, 2, viewport);
+    assert!((menu_huge.width() - (viewport.width() - 12.0)).abs() < 1e-3);
+    assert!((menu_huge.left() - 6.0).abs() < 1e-3);
+    assert!((menu_huge.right() - (viewport.right() - 6.0)).abs() < 1e-3);
+}
+
+#[test]
+fn inline_editor_width_never_shrinks_below_displayed_label_and_fits_long_names() {
+    use upscale_compare::ui::compute_inline_editor_width;
+
+    // Short name gets comfortable 96px floor.
+    let short_w = compute_inline_editor_width(36.0, 54.0, 520.0);
+    assert!(short_w >= 96.0);
+    assert!(short_w <= 520.0);
+
+    // Long filename (380px) inside a 520px slot expands beyond old 260px cap so full name fits.
+    let long_w = compute_inline_editor_width(380.0, 398.0, 520.0);
+    assert!(long_w >= 402.0);
+    assert!(long_w <= 520.0);
+
+    // Extra-long filename wider than the slot uses the full available width (never shrinks to 260px).
+    let clamped_w = compute_inline_editor_width(720.0, 460.0, 520.0);
+    assert_eq!(clamped_w, 520.0);
 }
 
 #[cfg(target_os = "windows")]

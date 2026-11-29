@@ -7,7 +7,7 @@ pub const MAX_PIXELS: u64 = 64_000_000;
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
 pub const MIN_ZOOM: f64 = 0.025;
 pub const MAX_ZOOM: f64 = 16.0;
-pub const ZOOM_PRESETS: [f64; 4] = [1.0, 2.0, 4.0, 6.0];
+pub const ZOOM_PRESETS: [f64; 3] = [1.0, 2.0, 4.0];
 pub const MAX_LABEL_CHARS: usize = 120;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

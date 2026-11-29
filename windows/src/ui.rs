@@ -1,5 +1,5 @@
 use crate::geometry::{interpolate_divider, panel_size_for, physical_image_transform, scale_for};
-use crate::icons::{draw_brand_mark, draw_icon, Icon};
+use crate::icons::{draw_brand_mark, draw_icon, draw_icon_with_stroke, Icon};
 use crate::loader::{BackgroundLoader, DecodedImage, LoadAction, LoadRequest};
 use crate::model::{
     format_bytes, format_physical_zoom, sanitize_text, AlignmentMode, CompareMode,
@@ -10,15 +10,18 @@ use crate::session::{
     default_session_path, load_session_from, BackgroundSessionWriter, SavedSession,
 };
 use crate::state::ComparisonState;
+use eframe::egui::epaint::text::TextWrapping;
+use eframe::egui::text::{CCursor, CCursorRange, LayoutJob};
 use eframe::egui::{
-    self, Align, Color32, CornerRadius, CursorIcon, FontId, Frame, Id, Key, Layout, Margin, Order,
-    Pos2, Rect, Response, RichText, Sense, Stroke, StrokeKind, TextureHandle, TextureOptions, Ui,
-    Vec2,
+    self, Align, Color32, CornerRadius, CursorIcon, FontFamily, FontId, Frame, Id, Key, Layout,
+    Margin, Order, Pos2, Rect, Response, RichText, Sense, Shadow, Stroke, StrokeKind, TextFormat,
+    TextureHandle, TextureOptions, Ui, Vec2,
 };
 use eframe::egui_wgpu;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 // Exact visual tokens matching src/styles.css
@@ -32,6 +35,7 @@ const BG_SEGMENTED_ACTIVE: Color32 = Color32::from_rgb(0x26, 0x2e, 0x22);
 const BG_BUTTON: Color32 = Color32::from_rgb(0x20, 0x22, 0x28);
 const BG_BUTTON_HOVER: Color32 = Color32::from_rgb(0x2b, 0x2e, 0x36);
 const BG_INPUT: Color32 = Color32::from_rgb(0x11, 0x13, 0x18);
+const BG_INLINE_INPUT: Color32 = Color32::from_rgb(0x14, 0x16, 0x1b);
 const BG_MODAL: Color32 = Color32::from_rgb(0x1a, 0x1c, 0x22);
 const BG_TOOLBAR: Color32 = Color32::from_rgba_premultiplied(20, 22, 26, 242);
 const BG_TOOLBAR_SELECTED: Color32 = Color32::from_rgb(0x30, 0x3a, 0x28);
@@ -48,17 +52,24 @@ const BORDER_HOVER: Color32 = Color32::from_rgb(0x48, 0x4d, 0x58);
 const BORDER_TOOLBAR: Color32 = Color32::from_rgb(0x3a, 0x3f, 0x48);
 const BORDER_MODAL: Color32 = Color32::from_rgb(0x3a, 0x3e, 0x49);
 const BORDER_INPUT: Color32 = Color32::from_rgb(0x38, 0x3c, 0x45);
+const BORDER_INLINE_INPUT: Color32 = Color32::from_rgb(0x30, 0x34, 0x3d);
 const BORDER_ITEM: Color32 = Color32::from_rgb(0x30, 0x34, 0x3e);
 const SIDE_SEAM: Color32 = Color32::from_rgb(0x55, 0x5a, 0x65);
 const SEPARATOR_COLOR: Color32 = Color32::from_rgb(0x35, 0x39, 0x41);
 
 const TEXT_PRIMARY: Color32 = Color32::from_rgb(0xe8, 0xe9, 0xed);
+const TEXT_MODAL: Color32 = Color32::from_rgb(0xdc, 0xe0, 0xe7);
+const TEXT_LABEL: Color32 = Color32::from_rgb(0xbf, 0xc3, 0xcb);
+const TEXT_INLINE_INPUT: Color32 = Color32::from_rgb(0xb0, 0xb6, 0xc2);
+const TEXT_PLACEHOLDER: Color32 = Color32::from_rgb(0x68, 0x6e, 0x7b);
 const TEXT_MUTED: Color32 = Color32::from_rgb(0x91, 0x95, 0x9f);
 const TEXT_EYEBROW: Color32 = Color32::from_rgb(0x77, 0x7d, 0x89);
 const TEXT_FILE_INFO: Color32 = Color32::from_rgb(0x77, 0x7f, 0x8e);
 const TEXT_HINT: Color32 = Color32::from_rgb(0x65, 0x6c, 0x78);
 const TEXT_ACTIVE_SEG: Color32 = Color32::from_rgb(0xe9, 0xed, 0xdf);
+const TEXT_INACTIVE_SEG: Color32 = Color32::from_rgb(0x94, 0x99, 0xa5);
 const TEXT_TOOLBAR: Color32 = Color32::from_rgb(0xa2, 0xa8, 0xb3);
+const TEXT_TOOLBAR_ICON: Color32 = Color32::from_rgb(0x98, 0x9e, 0xaa);
 const TEXT_TOOLBAR_SELECTED: Color32 = Color32::from_rgb(0xc6, 0xe7, 0xaf);
 const TEXT_SELECTOR_NAME: Color32 = Color32::from_rgb(0xd8, 0xdd, 0xe6);
 
@@ -88,6 +99,76 @@ const LOADING_BORDER: Color32 = Color32::from_rgb(0x3a, 0x41, 0x33);
 const LOADING_TEXT: Color32 = Color32::from_rgb(0xc8, 0xe4, 0xb7);
 
 const SOURCE_URL: &str = "https://github.com/Kuba25x/upscale-compare";
+const SEMIBOLD_FAMILY: &str = "semibold";
+
+fn font_regular(size: f32) -> FontId {
+    FontId::proportional(size)
+}
+
+fn font_semibold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(SEMIBOLD_FAMILY.into()))
+}
+
+fn font_mono(size: f32) -> FontId {
+    FontId::monospace(size)
+}
+
+/// Computes the outer modal width matching CSS `.modal` (`520px`) and `.modal.wide` (`760px`),
+/// clamped to `calc(100vw - 28px)`.
+pub fn compute_modal_outer_width(wide: bool, viewport_width: f32) -> f32 {
+    let base: f32 = if wide { 760.0 } else { 520.0 };
+    base.min((viewport_width - 28.0).max(260.0))
+}
+
+/// Computes the anchored image-selector dropdown rectangle matching `useAnchoredPopover.ts`
+/// and `.desktop-image-choices` (`width: max-content`, clamped within `6px` of all viewport edges).
+pub fn compute_dropdown_menu_rect(
+    trigger: Rect,
+    max_label_width: f32,
+    item_count: usize,
+    viewport: Rect,
+) -> Rect {
+    let gap = 6.0f32;
+    let frame_pad = 4.0f32; // 3px padding + 1px border per side
+    let item_pad_x = 20.0f32; // 10px left + 10px right
+    let row_h = 34.0f32;
+
+    let max_allowed_w = (viewport.width() - gap * 2.0).max(120.0);
+    let desired_w = (max_label_width + item_pad_x + frame_pad * 2.0)
+        .max(trigger.width())
+        .max(120.0);
+    let menu_w = desired_w.min(max_allowed_w);
+
+    let max_allowed_h = (viewport.height() - gap * 2.0).max(row_h + frame_pad * 2.0);
+    let menu_h = (item_count.max(1) as f32 * row_h + frame_pad * 2.0).min(max_allowed_h);
+
+    let min_x = viewport.left() + gap;
+    let max_x = (viewport.right() - gap - menu_w).max(min_x);
+    let left = trigger.left().clamp(min_x, max_x);
+    let top = (trigger.top() - gap - menu_h).max(viewport.top() + gap);
+
+    Rect::from_min_size(Pos2::new(left, top), Vec2::new(menu_w, menu_h))
+}
+
+/// Computes the stable width for the inline image-label editor when clicking the pencil button,
+/// matching `DesktopImageName.tsx`:
+/// - Fits the entire label cleanly without horizontal scroll when space allows.
+/// - Never shrinks narrower than the label displayed prior to clicking the pencil.
+/// - Stays within `available_width` and remains fixed while typing.
+pub fn compute_inline_editor_width(
+    full_label_width: f32,
+    displayed_label_width: f32,
+    available_width: f32,
+) -> f32 {
+    let input_chrome = 22.0f32; // 7px*2 padding + 2px border + 6px caret headroom
+    let avail = available_width.max(60.0);
+    let fit_full = full_label_width + input_chrome;
+    if fit_full <= avail {
+        fit_full.max(96.0).max(displayed_label_width).min(avail)
+    } else {
+        avail.max(displayed_label_width).min(avail)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveModal {
@@ -107,6 +188,7 @@ struct InlineRename {
     slot: usize,
     image_index: usize,
     draft: String,
+    width: f32,
     just_opened: bool,
 }
 
@@ -152,6 +234,7 @@ impl UpscaleCompareApp {
             .expect("wgpu render state must be available");
         GpuImageStore::init(&render_state);
         crate::win32_move::install_smooth_move_subclass(cc);
+        configure_fonts(&cc.egui_ctx);
         configure_visuals(&cc.egui_ctx);
 
         let ctx_clone = cc.egui_ctx.clone();
@@ -538,7 +621,6 @@ impl UpscaleCompareApp {
                         "1" => actions.push(Shortcut::Zoom(1.0)),
                         "2" => actions.push(Shortcut::Zoom(2.0)),
                         "4" => actions.push(Shortcut::Zoom(4.0)),
-                        "6" => actions.push(Shortcut::Zoom(6.0)),
                         "+" | "=" => actions.push(Shortcut::ZoomStep(1.25)),
                         "-" => actions.push(Shortcut::ZoomStep(1.0 / 1.25)),
                         "s" | "S" => actions.push(Shortcut::Mode(CompareMode::Split)),
@@ -621,8 +703,14 @@ impl UpscaleCompareApp {
 
     fn render_header(&mut self, ctx: &egui::Context) {
         let ready = self.state.is_ready();
+        let screen = ctx.screen_rect();
+        let is_wide_screen = screen.width() >= 1600.0;
+        let btn_font_size = if is_wide_screen { 12.0 } else { 11.0 };
+        let title_font_size = if is_wide_screen { 18.0 } else { 17.0 };
+
         egui::TopBottomPanel::top("app_header")
             .exact_height(68.0)
+            .show_separator_line(false)
             .frame(
                 Frame::new()
                     .fill(BG_HEADER)
@@ -631,42 +719,35 @@ impl UpscaleCompareApp {
             )
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                // Bottom 1px border matching var(--border)
+                // Bottom 1px border spanning full viewport width matching var(--border)
+                let border_y = rect.bottom() - 0.5;
                 ui.painter().line_segment(
                     [
-                        Pos2::new(rect.left() - 20.0, rect.bottom()),
-                        Pos2::new(rect.right() + 20.0, rect.bottom()),
+                        Pos2::new(screen.left(), border_y),
+                        Pos2::new(screen.right(), border_y),
                     ],
                     Stroke::new(1.0_f32, BORDER_DEFAULT),
                 );
 
-                // Left: MODE + Segmented control (when images are loaded)
+                // Left: MODE eyebrow + compact 38px-tall Segmented control
                 if ready {
-                    let left_rect = Rect::from_min_max(
-                        Pos2::new(rect.left(), rect.top()),
-                        Pos2::new(rect.center().x - 100.0, rect.bottom()),
+                    let cy = rect.center().y;
+                    let eyebrow_w = draw_tracked_text(
+                        ui.painter(),
+                        Pos2::new(rect.left(), cy),
+                        "MODE",
+                        font_semibold(9.0),
+                        TEXT_EYEBROW,
+                        1.8,
                     );
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(left_rect)
-                            .layout(Layout::left_to_right(Align::Center)),
-                        |ui| {
-                            ui.spacing_mut().item_spacing.x = 12.0;
-                            ui.label(
-                                RichText::new("M O D E")
-                                    .size(9.5)
-                                    .strong()
-                                    .color(TEXT_EYEBROW),
-                            );
-                            self.render_mode_segmented(ui);
-                        },
-                    );
+                    let seg_left = rect.left() + eyebrow_w + 12.0;
+                    self.render_mode_segmented(ui, seg_left, cy, btn_font_size);
                 }
 
                 // Center: Brand mark + "Upscale Compare" measured dynamically for exact centering
                 let brand_galley = ui.painter().layout_no_wrap(
                     "Upscale Compare".to_string(),
-                    FontId::proportional(17.0),
+                    font_semibold(title_font_size),
                     TEXT_PRIMARY,
                 );
                 let brand_total_w = 19.0 + 9.0 + brand_galley.size().x;
@@ -687,93 +768,150 @@ impl UpscaleCompareApp {
 
                 // Right: Primary "Manage Images" button (when images are loaded)
                 if ready {
-                    let right_rect = Rect::from_min_max(
-                        Pos2::new(rect.center().x + 100.0, rect.top()),
-                        Pos2::new(rect.right(), rect.bottom()),
+                    let btn_w = measure_icon_button_width(
+                        ui.painter(),
+                        "Manage Images",
+                        font_semibold(btn_font_size),
+                        17.0,
+                        8.0,
+                        12.0,
                     );
-                    ui.scope_builder(
-                        egui::UiBuilder::new()
-                            .max_rect(right_rect)
-                            .layout(Layout::right_to_left(Align::Center)),
-                        |ui| {
-                            if primary_icon_button(
-                                ui,
-                                Icon::ImagePlus,
-                                "Manage Images",
-                                Vec2::new(136.0, 36.0),
-                                !self.loading,
-                            )
-                            .clicked()
-                            {
-                                self.open_slot_menu = None;
-                                self.modal = Some(ActiveModal::ManageImages);
-                            }
-                        },
+                    let btn_rect = Rect::from_min_size(
+                        Pos2::new(rect.right() - btn_w, rect.center().y - 18.0),
+                        Vec2::new(btn_w, 36.0),
                     );
+                    if paint_primary_icon_button(
+                        ui,
+                        btn_rect,
+                        Icon::ImagePlus,
+                        17.0,
+                        "Manage Images",
+                        btn_font_size,
+                        !self.loading,
+                    )
+                    .clicked()
+                    {
+                        self.open_slot_menu = None;
+                        self.modal = Some(ActiveModal::ManageImages);
+                    }
                 }
             });
     }
 
-    fn render_mode_segmented(&mut self, ui: &mut Ui) {
-        Frame::new()
-            .fill(BG_SEGMENTED)
-            .stroke(Stroke::new(1.0_f32, BORDER_SEGMENTED))
-            .corner_radius(CornerRadius::same(7))
-            .inner_margin(Margin::same(3))
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for (mode, icon, label, width) in [
-                    (CompareMode::Split, Icon::SplitScreen, "Split Screen", 104.0),
-                    (CompareMode::Side, Icon::SideBySide, "Side-by-Side", 104.0),
-                ] {
-                    let active = self.state.config.mode == mode;
-                    let (rect, resp) =
-                        ui.allocate_exact_size(Vec2::new(width, 30.0), Sense::click());
-                    let bg = if active {
-                        BG_SEGMENTED_ACTIVE
-                    } else if resp.hovered() {
-                        BG_BUTTON
-                    } else {
-                        Color32::TRANSPARENT
-                    };
-                    let border = if active {
-                        Stroke::new(1.0_f32, BORDER_SEGMENTED_ACTIVE)
-                    } else {
-                        Stroke::NONE
-                    };
-                    ui.painter()
-                        .rect(rect, CornerRadius::same(5), bg, border, StrokeKind::Inside);
+    fn render_mode_segmented(&mut self, ui: &mut Ui, left_x: f32, center_y: f32, font_size: f32) {
+        let items = [
+            (CompareMode::Split, Icon::SplitScreen, "Split Screen"),
+            (CompareMode::Side, Icon::SideBySide, "Side-by-Side"),
+        ];
+        let font = font_semibold(font_size);
+        let widths: [f32; 2] = [
+            measure_icon_button_width(ui.painter(), items[0].2, font.clone(), 16.0, 8.0, 10.0),
+            measure_icon_button_width(ui.painter(), items[1].2, font.clone(), 16.0, 8.0, 10.0),
+        ];
 
-                    let icon_color = if active { ACCENT } else { TEXT_MUTED };
-                    let text_color = if active {
-                        TEXT_ACTIVE_SEG
-                    } else if resp.hovered() {
-                        TEXT_PRIMARY
-                    } else {
-                        Color32::from_rgb(0x94, 0x99, 0xa5)
-                    };
+        // Exact CSS geometry: 1px border + 3px padding around 30px buttons = 38px total height.
+        let frame_inset = 4.0f32;
+        let gap = 2.0f32;
+        let btn_h = 30.0f32;
+        let seg_w = widths[0] + gap + widths[1] + frame_inset * 2.0;
+        let seg_h = btn_h + frame_inset * 2.0;
+        let seg_rect = Rect::from_min_size(
+            Pos2::new(left_x, center_y - seg_h * 0.5),
+            Vec2::new(seg_w, seg_h),
+        );
 
-                    let icon_rect = Rect::from_center_size(
-                        Pos2::new(rect.left() + 18.0, rect.center().y),
-                        Vec2::splat(15.0),
-                    );
-                    draw_icon(ui.painter(), icon_rect, icon, icon_color);
-                    ui.painter().text(
-                        Pos2::new(rect.left() + 31.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        FontId::proportional(11.5),
-                        text_color,
-                    );
+        ui.painter().rect(
+            seg_rect,
+            CornerRadius::same(7),
+            BG_SEGMENTED,
+            Stroke::new(1.0_f32, BORDER_SEGMENTED),
+            StrokeKind::Inside,
+        );
 
-                    if resp.hovered() {
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-                    if resp.clicked() {
-                        self.state.set_mode(mode);
-                    }
-                }
-            });
+        let mut cursor_x = seg_rect.left() + frame_inset;
+        for (idx, (mode, icon, label)) in items.into_iter().enumerate() {
+            let active = self.state.config.mode == mode;
+            let btn_rect = Rect::from_min_size(
+                Pos2::new(cursor_x, seg_rect.top() + frame_inset),
+                Vec2::new(widths[idx], btn_h),
+            );
+            cursor_x += widths[idx] + gap;
+
+            let resp = ui.allocate_rect(btn_rect, Sense::click());
+            let bg = if active {
+                BG_SEGMENTED_ACTIVE
+            } else if resp.hovered() {
+                BG_BUTTON_HOVER
+            } else {
+                Color32::TRANSPARENT
+            };
+            let border = if active {
+                Stroke::new(1.0_f32, BORDER_SEGMENTED_ACTIVE)
+            } else if resp.hovered() {
+                Stroke::new(1.0_f32, BORDER_HOVER)
+            } else {
+                Stroke::NONE
+            };
+
+            if active {
+                let shadow = Shadow {
+                    offset: [0, 1],
+                    blur: 3,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x33),
+                };
+                ui.painter()
+                    .add(shadow.as_shape(btn_rect, CornerRadius::same(6)));
+            }
+            ui.painter().rect(
+                btn_rect,
+                CornerRadius::same(6),
+                bg,
+                border,
+                StrokeKind::Inside,
+            );
+
+            let icon_color = if active {
+                ACCENT
+            } else if resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_INACTIVE_SEG
+            };
+            let text_color = if active {
+                TEXT_ACTIVE_SEG
+            } else if resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_INACTIVE_SEG
+            };
+
+            let galley = ui
+                .painter()
+                .layout_no_wrap(label.to_string(), font.clone(), text_color);
+            let content_w = 16.0 + 8.0 + galley.size().x;
+            let content_left = btn_rect.center().x - content_w * 0.5;
+            let icon_rect = Rect::from_center_size(
+                Pos2::new(content_left + 8.0, btn_rect.center().y),
+                Vec2::splat(16.0),
+            );
+            draw_icon(ui.painter(), icon_rect, icon, icon_color);
+            ui.painter().galley(
+                Pos2::new(
+                    content_left + 16.0 + 8.0,
+                    btn_rect.center().y - galley.size().y * 0.5,
+                ),
+                galley,
+                text_color,
+            );
+
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if resp.clicked() {
+                self.state.set_mode(mode);
+            }
+        }
     }
 
     fn render_landing(&mut self, ctx: &egui::Context) {
@@ -781,10 +919,17 @@ impl UpscaleCompareApp {
             .frame(Frame::new().fill(BG_ROOT).inner_margin(Margin::ZERO))
             .show(ctx, |ui| {
                 let rect = ui.max_rect();
-                let center = rect.center() + Vec2::new(0.0, -14.0);
+                // CSS `.upload-center { top: 50%; transform: translate(-50%, -33px); }`
+                // puts the 66px-tall hero button centered vertically at `rect.center().y`.
+                let center = rect.center();
 
-                // Centered hero button + hints
-                let hero_rect = Rect::from_center_size(center, Vec2::new(292.0, 66.0));
+                let label_galley = ui.painter().layout_no_wrap(
+                    "Open Images".to_string(),
+                    font_semibold(18.0),
+                    ACCENT_INK,
+                );
+                let hero_w = (23.0 + 8.0 + label_galley.size().x + 74.0).max(292.0);
+                let hero_rect = Rect::from_center_size(center, Vec2::new(hero_w, 66.0));
                 let resp = ui.allocate_rect(hero_rect, Sense::click());
                 let enabled = !self.loading && !self.picker_open;
                 let bg = if !enabled {
@@ -794,18 +939,42 @@ impl UpscaleCompareApp {
                 } else {
                     ACCENT
                 };
+
+                let hero_shadow = Shadow {
+                    offset: [0, 7],
+                    blur: 26,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x33),
+                };
+                ui.painter()
+                    .add(hero_shadow.as_shape(hero_rect, CornerRadius::same(9)));
                 ui.painter()
                     .rect_filled(hero_rect, CornerRadius::same(9), bg);
-                let icon_rect = Rect::from_center_size(
-                    Pos2::new(hero_rect.center().x - 66.0, hero_rect.center().y),
-                    Vec2::splat(22.0),
+                // Subtle 1px top inset highlight matching `0 1px 0 #d2f7b645 inset`
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(hero_rect.left() + 9.0, hero_rect.top() + 0.5),
+                        Pos2::new(hero_rect.right() - 9.0, hero_rect.top() + 0.5),
+                    ],
+                    Stroke::new(
+                        1.0_f32,
+                        Color32::from_rgba_unmultiplied(0xd2, 0xf7, 0xb6, 0x45),
+                    ),
                 );
-                draw_icon(ui.painter(), icon_rect, Icon::Upload, ACCENT_INK);
-                ui.painter().text(
-                    Pos2::new(hero_rect.center().x + 14.0, hero_rect.center().y),
-                    egui::Align2::CENTER_CENTER,
-                    "Open Images",
-                    FontId::proportional(18.0),
+
+                let content_w = 23.0 + 8.0 + label_galley.size().x;
+                let content_left = hero_rect.center().x - content_w * 0.5;
+                let icon_rect = Rect::from_center_size(
+                    Pos2::new(content_left + 11.5, hero_rect.center().y),
+                    Vec2::splat(23.0),
+                );
+                draw_icon_with_stroke(ui.painter(), icon_rect, Icon::Upload, ACCENT_INK, 1.6);
+                ui.painter().galley(
+                    Pos2::new(
+                        content_left + 23.0 + 8.0,
+                        hero_rect.center().y - label_galley.size().y * 0.5,
+                    ),
+                    label_galley,
                     ACCENT_INK,
                 );
                 if enabled && resp.hovered() {
@@ -815,26 +984,42 @@ impl UpscaleCompareApp {
                     self.request_file_dialog(ctx, LoadAction::ReplaceAll);
                 }
 
-                ui.painter().text(
-                    Pos2::new(center.x, hero_rect.bottom() + 26.0),
-                    egui::Align2::CENTER_CENTER,
-                    "Drop 2–4 screenshots here to compare",
-                    FontId::proportional(13.0),
+                // Subtitle & hint below hero (`margin: 20px 0 7px`)
+                let sub_galley = ui.painter().layout_no_wrap(
+                    "Drop 2–4 screenshots here to compare".to_string(),
+                    font_regular(13.0),
                     Color32::from_rgb(0x9b, 0xa0, 0xaa),
                 );
-                ui.painter().text(
-                    Pos2::new(center.x, hero_rect.bottom() + 48.0),
-                    egui::Align2::CENTER_CENTER,
-                    "PNG, JPEG, WebP, or BMP · Original quality · Files stay local on this PC",
-                    FontId::proportional(10.5),
+                let sub_top = hero_rect.bottom() + 20.0;
+                let sub_h = sub_galley.size().y;
+                ui.painter().galley(
+                    Pos2::new(center.x - sub_galley.size().x * 0.5, sub_top),
+                    sub_galley,
+                    Color32::from_rgb(0x9b, 0xa0, 0xaa),
+                );
+
+                let hint_galley = ui.painter().layout_no_wrap(
+                    "PNG, JPEG, WebP, or BMP · Original quality · Files stay local on this PC"
+                        .to_string(),
+                    font_regular(10.0),
+                    TEXT_HINT,
+                );
+                ui.painter().galley(
+                    Pos2::new(center.x - hint_galley.size().x * 0.5, sub_top + sub_h + 7.0),
+                    hint_galley,
                     TEXT_HINT,
                 );
 
-                // Landing footer (left: privacy button, right: AGPL-3.0 link)
-                let footer_y = rect.bottom() - 26.0;
+                // Landing footer (bottom: 21px, left/right: 24px)
+                let footer_y = rect.bottom() - 21.0 - 12.0;
+                let priv_galley = ui.painter().layout_no_wrap(
+                    "Your images stay local on this PC.".to_string(),
+                    font_regular(10.0),
+                    Color32::from_rgb(0x77, 0x7e, 0x8a),
+                );
                 let privacy_rect = Rect::from_min_size(
                     Pos2::new(rect.left() + 24.0, footer_y - 12.0),
-                    Vec2::new(220.0, 24.0),
+                    Vec2::new(priv_galley.size().x + 4.0, 24.0),
                 );
                 let privacy_resp = ui.allocate_rect(privacy_rect, Sense::click());
                 let priv_color = if privacy_resp.hovered() {
@@ -842,11 +1027,14 @@ impl UpscaleCompareApp {
                 } else {
                     Color32::from_rgb(0x77, 0x7e, 0x8a)
                 };
-                ui.painter().text(
-                    Pos2::new(privacy_rect.left(), footer_y),
-                    egui::Align2::LEFT_CENTER,
-                    "Your images stay local on this PC.",
-                    FontId::proportional(10.5),
+                let priv_galley = ui.painter().layout_no_wrap(
+                    "Your images stay local on this PC.".to_string(),
+                    font_regular(10.0),
+                    priv_color,
+                );
+                ui.painter().galley(
+                    Pos2::new(privacy_rect.left(), footer_y - priv_galley.size().y * 0.5),
+                    priv_galley,
                     priv_color,
                 );
                 if privacy_resp.hovered() {
@@ -858,23 +1046,53 @@ impl UpscaleCompareApp {
                     });
                 }
 
+                // Right footer link: Github icon (14px) + 7px gap + "Open source · AGPL-3.0"
+                let oss_color = Color32::from_rgb(0x82, 0x89, 0x96);
+                let oss_galley = ui.painter().layout_no_wrap(
+                    "Open source · AGPL-3.0".to_string(),
+                    font_regular(10.0),
+                    oss_color,
+                );
+                let oss_total_w = 14.0 + 7.0 + oss_galley.size().x;
                 let oss_rect = Rect::from_min_size(
-                    Pos2::new(rect.right() - 165.0, footer_y - 12.0),
-                    Vec2::new(141.0, 24.0),
+                    Pos2::new(rect.right() - 24.0 - oss_total_w, footer_y - 12.0),
+                    Vec2::new(oss_total_w, 24.0),
                 );
                 let oss_resp = ui.allocate_rect(oss_rect, Sense::click());
-                ui.painter().text(
-                    Pos2::new(oss_rect.right(), footer_y),
-                    egui::Align2::RIGHT_CENTER,
-                    "Open source · AGPL-3.0",
-                    FontId::proportional(10.5),
-                    if oss_resp.hovered() {
-                        TEXT_PRIMARY
-                    } else {
-                        Color32::from_rgb(0x82, 0x89, 0x96)
-                    },
+                let link_col = if oss_resp.hovered() {
+                    Color32::from_rgb(0xb3, 0xb8, 0xc3)
+                } else {
+                    oss_color
+                };
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        Pos2::new(oss_rect.left() + 7.0, footer_y),
+                        Vec2::splat(14.0),
+                    ),
+                    Icon::Github,
+                    link_col,
                 );
+                let text_pos = Pos2::new(
+                    oss_rect.left() + 14.0 + 7.0,
+                    footer_y - oss_galley.size().y * 0.5,
+                );
+                let text_w = oss_galley.size().x;
+                let text_h = oss_galley.size().y;
+                let oss_galley = ui.painter().layout_no_wrap(
+                    "Open source · AGPL-3.0".to_string(),
+                    font_regular(10.0),
+                    link_col,
+                );
+                ui.painter().galley(text_pos, oss_galley, link_col);
                 if oss_resp.hovered() {
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(text_pos.x, text_pos.y + text_h),
+                            Pos2::new(text_pos.x + text_w, text_pos.y + text_h),
+                        ],
+                        Stroke::new(1.0_f32, link_col),
+                    );
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if oss_resp.clicked() {
@@ -884,9 +1102,11 @@ impl UpscaleCompareApp {
     }
 
     fn render_comparison(&mut self, ctx: &egui::Context) {
-        // Bottom Image Selection Bar
+        // Bottom Image Selection Bar — disable egui's default full-viewport separator line
+        // so the divider never overflows past the 8px left/right gutters and container border.
         egui::TopBottomPanel::bottom("image_selection_bar")
             .exact_height(71.0) // 63px bar + 8px bottom gutter
+            .show_separator_line(false)
             .frame(Frame::new().fill(BG_GUTTER).inner_margin(Margin {
                 left: 8,
                 right: 8,
@@ -921,19 +1141,31 @@ impl UpscaleCompareApp {
         };
 
         let outer_rect = ui.available_rect_before_wrap();
-        let stage_rect = outer_rect.shrink2(Vec2::new(1.0, 1.0));
+        // Match CSS `.viewer-content { border: 1px solid #24272e; border-bottom: 0; border-radius: 5px 5px 0 0; }`
+        // so the stage has NO separate bottom border and connects cleanly to the bottom bar's top border.
+        let stage_rect = Rect::from_min_max(
+            Pos2::new(outer_rect.left() + 1.0, outer_rect.top() + 1.0),
+            Pos2::new(outer_rect.right() - 1.0, outer_rect.bottom()),
+        );
         self.last_stage_rect = stage_rect;
 
-        // Draw stage container border & background (#17191e)
-        ui.painter().rect(
-            outer_rect,
-            CornerRadius {
-                nw: 5,
-                ne: 5,
-                sw: 0,
-                se: 0,
-            },
-            BG_STAGE,
+        let stage_corners = CornerRadius {
+            nw: 5,
+            ne: 5,
+            sw: 0,
+            se: 0,
+        };
+        ui.painter()
+            .rect_filled(outer_rect, stage_corners, BG_STAGE);
+        // Extend the stroked frame +2px past outer_rect.bottom() while clipping to outer_rect
+        // so left, top, rounded top corners, and right borders render crisply with border-bottom: 0.
+        let stroke_rect = Rect::from_min_max(
+            outer_rect.min,
+            Pos2::new(outer_rect.right(), outer_rect.bottom() + 2.0),
+        );
+        ui.painter_at(outer_rect).rect_stroke(
+            stroke_rect,
+            stage_corners,
             Stroke::new(1.0_f32, BORDER_STAGE),
             StrokeKind::Inside,
         );
@@ -943,17 +1175,6 @@ impl UpscaleCompareApp {
         let mode = self.state.config.mode;
         let panel = panel_size_for(stage_size, mode);
 
-        // Compute floating toolbar rect ahead of time so pointer interactions avoid stealing toolbar clicks.
-        let toolbar_width = 468.0f32.min(stage_rect.width() - 16.0);
-        let toolbar_height = 38.0f32;
-        let toolbar_rect = Rect::from_center_size(
-            Pos2::new(
-                stage_rect.center().x,
-                stage_rect.bottom() - 14.0 - toolbar_height * 0.5,
-            ),
-            Vec2::new(toolbar_width, toolbar_height),
-        );
-
         let initial_split_x =
             stage_rect.left() + stage_rect.width() * (self.state.config.divider as f32);
         let divider_hit_rect = Rect::from_min_max(
@@ -962,6 +1183,28 @@ impl UpscaleCompareApp {
         );
         let initial_handle_center = Pos2::new(initial_split_x, stage_rect.center().y);
         let handle_radius = 20.0f32;
+
+        // Compute dynamic toolbar dimensions ahead of time so pointer input avoids stealing clicks.
+        let scale_preview = scale_for(self.state.config.view, panel, geom.bounds, dpr);
+        let scaled_hint_preview = (geom.relative_scale - 1.0).abs() > 1e-6;
+        let readout_preview = format_zoom_readout(
+            self.state.config.view.zoom,
+            scale_preview,
+            dpr,
+            scaled_hint_preview,
+        );
+        let toolbar_metrics = measure_inspection_toolbar(ui.painter(), &readout_preview);
+        let toolbar_width = toolbar_metrics
+            .total_width
+            .min((stage_rect.width() - 16.0).max(120.0));
+        let toolbar_height = 39.0f32; // 29px buttons + 4px*2 padding + 1px*2 border
+        let toolbar_rect = Rect::from_center_size(
+            Pos2::new(
+                stage_rect.center().x,
+                stage_rect.bottom() - 14.0 - toolbar_height * 0.5,
+            ),
+            Vec2::new(toolbar_width, toolbar_height),
+        );
 
         // Handle ALL stage pointer input BEFORE building transforms & queueing GPU draws so
         // panning, zooming, and divider dragging render on the exact same frame (zero 1-frame lag).
@@ -1105,7 +1348,7 @@ impl UpscaleCompareApp {
         let split_x = (stage_rect.left() + stage_rect.width() * (self.state.config.divider as f32))
             .clamp(stage_rect.left(), stage_rect.right());
 
-        // Paint GPU image layers via custom wgpu callback!
+        // Paint GPU image layers via custom wgpu callback (with GPU Gaussian blur while a modal is open).
         let layers = match mode {
             CompareMode::Split => {
                 let panel_pos = Point::new(stage_rect.left() as f64, stage_rect.top() as f64);
@@ -1189,7 +1432,11 @@ impl UpscaleCompareApp {
 
         ui.painter().add(egui_wgpu::Callback::new_paint_callback(
             stage_rect,
-            ComparisonPaintCallback { layers },
+            ComparisonPaintCallback {
+                layers,
+                stage_rect,
+                blur_backdrop: modal_open,
+            },
         ));
 
         // Draw Split Divider line & circular handle on top of images using the exact same split_x
@@ -1202,7 +1449,7 @@ impl UpscaleCompareApp {
                     Pos2::new(line_x, stage_rect.top()),
                     Pos2::new(line_x, stage_rect.bottom()),
                 ],
-                Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 80)),
+                Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 0x55)),
             );
             painter.line_segment(
                 [
@@ -1213,21 +1460,33 @@ impl UpscaleCompareApp {
             );
 
             let hc = Pos2::new(line_x, stage_rect.center().y);
-            let handle_bg = if self.divider_drag.is_some() || over_divider {
+            let handle_bg = if !modal_open && (self.divider_drag.is_some() || over_divider) {
                 BG_HANDLE_HOVER
             } else {
                 BG_HANDLE
             };
+            let handle_shadow = Shadow {
+                offset: [0, 2],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x77),
+            };
+            painter.add(handle_shadow.as_shape(
+                Rect::from_center_size(hc, Vec2::splat(handle_radius * 2.0)),
+                CornerRadius::same(20),
+            ));
             painter.circle(
                 hc,
                 handle_radius,
                 handle_bg,
-                Stroke::new(1.5_f32, DIVIDER_LINE),
+                Stroke::new(1.5_f32, Color32::from_rgb(0xee, 0xf6, 0xe5)),
             );
-            let left_chev = Rect::from_center_size(hc - Vec2::new(6.0, 0.0), Vec2::splat(13.0));
-            let right_chev = Rect::from_center_size(hc + Vec2::new(6.0, 0.0), Vec2::splat(13.0));
-            draw_icon(&painter, left_chev, Icon::ChevronLeft, DIVIDER_LINE);
-            draw_icon(&painter, right_chev, Icon::ChevronRight, DIVIDER_LINE);
+            // Match Viewer.tsx `<ChevronLeft size={16} />` + `gap: 2px` + `<ChevronRight size={16} />`
+            let left_chev = Rect::from_center_size(hc - Vec2::new(9.0, 0.0), Vec2::splat(16.0));
+            let right_chev = Rect::from_center_size(hc + Vec2::new(9.0, 0.0), Vec2::splat(16.0));
+            let chev_col = Color32::from_rgb(0xee, 0xf6, 0xe5);
+            draw_icon(&painter, left_chev, Icon::ChevronLeft, chev_col);
+            draw_icon(&painter, right_chev, Icon::ChevronRight, chev_col);
         }
 
         // Overlay Image Badges (top-left A, top-right B)
@@ -1254,9 +1513,18 @@ impl UpscaleCompareApp {
         );
 
         // Floating Inspection Toolbar (bottom center)
-        self.render_inspection_toolbar(ui, toolbar_rect, panel, dpr, scale, geom.relative_scale);
+        self.render_inspection_toolbar(
+            ui,
+            toolbar_rect,
+            panel,
+            dpr,
+            scale,
+            geom.relative_scale,
+            &toolbar_metrics,
+        );
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_inspection_toolbar(
         &mut self,
         ui: &mut Ui,
@@ -1265,6 +1533,7 @@ impl UpscaleCompareApp {
         dpr: f64,
         scale: f64,
         relative_scale: f64,
+        metrics: &ToolbarMetrics,
     ) {
         let scaled_hint = if (relative_scale - 1.0).abs() > 1e-6 {
             Some(format!(
@@ -1287,20 +1556,26 @@ impl UpscaleCompareApp {
             .stroke(Stroke::new(1.0_f32, BORDER_TOOLBAR))
             .corner_radius(CornerRadius::same(8))
             .inner_margin(Margin::same(4))
+            .shadow(Shadow {
+                offset: [0, 3],
+                blur: 12,
+                spread: 0,
+                color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x44),
+            })
             .show(&mut toolbar_ui, |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
 
                 // Fit preset (0)
                 let fit_selected = self.state.config.view.zoom.is_none();
-                if toolbar_text_button(ui, "Fit", fit_selected, 34.0)
+                if toolbar_text_button(ui, "Fit", fit_selected, metrics.fit_w)
                     .on_hover_text("Fit both images (0)")
                     .clicked()
                 {
                     self.state.set_zoom(None);
                 }
 
-                // 100%, 200%, 400%, 600% presets (1, 2, 4, 6)
-                for zoom in ZOOM_PRESETS {
+                // Desktop zoom presets: 100%, 200%, 400% (1, 2, 4) — 600% is mobile-only.
+                for (idx, zoom) in ZOOM_PRESETS.into_iter().enumerate() {
                     let selected = self
                         .state
                         .config
@@ -1320,7 +1595,7 @@ impl UpscaleCompareApp {
                     } else {
                         format!("{label} source-pixel zoom ({key_num})")
                     };
-                    if toolbar_text_button(ui, &label, selected, 42.0)
+                    if toolbar_text_button(ui, &label, selected, metrics.preset_widths[idx])
                         .on_hover_text(tip)
                         .clicked()
                     {
@@ -1330,48 +1605,34 @@ impl UpscaleCompareApp {
 
                 draw_toolbar_separator(ui);
 
-                if toolbar_icon_button(ui, Icon::Minus)
+                if toolbar_icon_button(ui, Icon::Minus, 15.0)
                     .on_hover_text("Zoom out (-)")
                     .clicked()
                 {
                     self.state.step_zoom(1.0 / 1.25, panel, dpr);
                 }
 
-                // Zoom readout
-                let readout = match self.state.config.view.zoom {
-                    None => {
-                        let pct = (scale * dpr * 100.0).round() as i64;
-                        if scaled_hint.is_some() {
-                            format!("{pct}% fit · A")
-                        } else {
-                            format!("{pct}% fit")
-                        }
-                    }
-                    Some(z) => {
-                        let pct = (z * 100.0).round() as i64;
-                        if scaled_hint.is_some() {
-                            format!("{pct}% · A")
-                        } else if (z - 1.0).abs() < 1e-6 {
-                            "100% · 1:1".to_string()
-                        } else {
-                            format!("{pct}%")
-                        }
-                    }
-                };
+                // Zoom readout (min-width: 57px, 9.5px tabular)
+                let readout = format_zoom_readout(
+                    self.state.config.view.zoom,
+                    scale,
+                    dpr,
+                    scaled_hint.is_some(),
+                );
                 let (readout_rect, readout_resp) =
-                    ui.allocate_exact_size(Vec2::new(66.0, 28.0), Sense::hover());
+                    ui.allocate_exact_size(Vec2::new(metrics.readout_w, 29.0), Sense::hover());
                 ui.painter().text(
                     readout_rect.center(),
                     egui::Align2::CENTER_CENTER,
                     readout,
-                    FontId::proportional(10.0),
+                    font_regular(9.5),
                     Color32::from_rgb(0xa1, 0xa8, 0xb4),
                 );
                 if let Some(hint) = &scaled_hint {
                     readout_resp.on_hover_text(hint);
                 }
 
-                if toolbar_icon_button(ui, Icon::Plus)
+                if toolbar_icon_button(ui, Icon::Plus, 15.0)
                     .on_hover_text("Zoom in (+)")
                     .clicked()
                 {
@@ -1385,14 +1646,14 @@ impl UpscaleCompareApp {
                 } else {
                     Icon::Expand
                 };
-                if toolbar_icon_button(ui, fs_icon)
+                if toolbar_icon_button(ui, fs_icon, 16.0)
                     .on_hover_text("Fullscreen (F)")
                     .clicked()
                 {
                     self.toggle_fullscreen(ui.ctx());
                 }
 
-                if toolbar_icon_button(ui, Icon::Info)
+                if toolbar_icon_button(ui, Icon::Info, 16.0)
                     .on_hover_text("Comparison details")
                     .clicked()
                 {
@@ -1404,7 +1665,7 @@ impl UpscaleCompareApp {
                     self.modal = Some(ActiveModal::Metadata);
                 }
 
-                if toolbar_icon_button(ui, Icon::Keyboard)
+                if toolbar_icon_button(ui, Icon::Keyboard, 17.0)
                     .on_hover_text("Keyboard shortcuts (?)")
                     .clicked()
                 {
@@ -1454,11 +1715,16 @@ impl UpscaleCompareApp {
         } else {
             Color32::TRANSPARENT
         };
+        let swap_border = if swap_resp.hovered() {
+            BORDER_HOVER
+        } else {
+            Color32::from_rgb(0x36, 0x3b, 0x45)
+        };
         ui.painter().rect(
             swap_btn_rect,
             CornerRadius::same(5),
             swap_bg,
-            Stroke::new(1.0_f32, Color32::from_rgb(0x36, 0x3b, 0x45)),
+            Stroke::new(1.0_f32, swap_border),
             StrokeKind::Inside,
         );
         draw_icon(
@@ -1468,7 +1734,7 @@ impl UpscaleCompareApp {
             if swap_resp.hovered() {
                 TEXT_PRIMARY
             } else {
-                Color32::from_rgb(0x98, 0x9e, 0xaa)
+                TEXT_TOOLBAR_ICON
             },
         );
         if swap_resp.hovered() {
@@ -1506,15 +1772,16 @@ impl UpscaleCompareApp {
             badge_rect.center(),
             egui::Align2::CENTER_CENTER,
             letter,
-            FontId::proportional(11.5),
+            font_semibold(11.0),
             slot_text,
         );
 
         let fields_left = badge_rect.right() + 11.0;
         let fields_right = inner.right();
+        // Exact CSS `.desktop-image-name { height: 29px; }`
         let top_row = Rect::from_min_max(
             Pos2::new(fields_left, inner.top()),
-            Pos2::new(fields_right, inner.top() + 26.0),
+            Pos2::new(fields_right, inner.top() + 29.0),
         );
 
         let is_editing = self
@@ -1525,21 +1792,51 @@ impl UpscaleCompareApp {
         if is_editing {
             let mut commit = false;
             let mut cancel = false;
-            let edit_rect = Rect::from_min_size(
-                top_row.min,
-                Vec2::new((top_row.width()).min(260.0).max(110.0), 26.0),
-            );
+            let edit_w = self
+                .inline_rename
+                .as_ref()
+                .map(|r| r.width)
+                .unwrap_or(160.0)
+                .min(top_row.width())
+                .max(60.0);
+            let edit_rect = Rect::from_min_size(top_row.min, Vec2::new(edit_w, 29.0));
             let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+            {
+                let v = child_ui.visuals_mut();
+                v.extreme_bg_color = BG_INLINE_INPUT;
+                v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_INLINE_INPUT);
+                v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_HOVER);
+                v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+                v.widgets.inactive.corner_radius = CornerRadius::same(5);
+                v.widgets.hovered.corner_radius = CornerRadius::same(5);
+                v.widgets.active.corner_radius = CornerRadius::same(5);
+            }
             if let Some(rename) = self.inline_rename.as_mut() {
-                let output = egui::TextEdit::singleline(&mut rename.draft)
+                let mut output = egui::TextEdit::singleline(&mut rename.draft)
+                    .id_salt(("inline_rename_input", slot, index))
                     .char_limit(MAX_LABEL_CHARS)
-                    .hint_text("Screenshot label")
-                    .font(FontId::proportional(12.0))
-                    .desired_width(edit_rect.width())
+                    .hint_text(RichText::new("Screenshot label").color(TEXT_PLACEHOLDER))
+                    .font(font_regular(12.0))
+                    .text_color(TEXT_INLINE_INPUT)
+                    .background_color(BG_INLINE_INPUT)
+                    .margin(Margin::symmetric(7, 6))
+                    .min_size(Vec2::new(edit_w, 29.0))
+                    .desired_width(edit_w)
+                    .vertical_align(Align::Center)
+                    .cursor_at_end(false)
                     .show(&mut child_ui);
                 if rename.just_opened {
                     rename.just_opened = false;
+                    let char_count = rename.draft.chars().count();
+                    // Select all with primary cursor at index 0 so long filenames never scroll
+                    // their beginning out of view on open.
+                    output.state.cursor.set_char_range(Some(CCursorRange::two(
+                        CCursor::new(char_count),
+                        CCursor::new(0),
+                    )));
+                    output.state.store(child_ui.ctx(), output.response.id);
                     output.response.request_focus();
+                    child_ui.ctx().request_repaint();
                 }
                 if output.response.lost_focus() {
                     if ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
@@ -1561,37 +1858,60 @@ impl UpscaleCompareApp {
             }
         } else {
             let label = image.display_label();
-            let galley = ui.painter().layout_no_wrap(
-                label.to_string(),
-                FontId::proportional(12.5),
+            // Reserve 26px pencil + 4px gap + trigger padding (2+2) + gap (4) + chevron (14) = 52px
+            let max_label_w = (top_row.width() - 52.0).max(24.0);
+            let measured_galley = layout_truncated(
+                ui.painter(),
+                label,
+                font_semibold(12.0),
                 TEXT_SELECTOR_NAME,
+                max_label_w,
             );
-            let max_label_w = (top_row.width() - 56.0).max(40.0);
-            let trigger_w = (galley.size().x.min(max_label_w) + 22.0).min(top_row.width() - 30.0);
+            let displayed_label_w = measured_galley.size().x;
+            let trigger_w = (2.0 + displayed_label_w + 4.0 + 14.0 + 2.0)
+                .min((top_row.width() - 30.0).max(28.0));
             let trigger_rect =
                 Rect::from_min_size(top_row.min, Vec2::new(trigger_w, top_row.height()));
             let trigger_resp = ui.allocate_rect(trigger_rect, Sense::click());
 
-            let label_clip = Rect::from_min_max(
-                trigger_rect.min,
-                Pos2::new(trigger_rect.right() - 18.0, trigger_rect.bottom()),
-            );
-            ui.painter_at(label_clip).text(
-                Pos2::new(trigger_rect.left(), trigger_rect.center().y),
-                egui::Align2::LEFT_CENTER,
+            if trigger_resp.hovered() {
+                ui.painter()
+                    .rect_filled(trigger_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
+            }
+            let label_col = if trigger_resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_SELECTOR_NAME
+            };
+            let draw_galley = layout_truncated(
+                ui.painter(),
                 label,
-                FontId::proportional(12.5),
+                font_semibold(12.0),
+                label_col,
+                max_label_w,
+            );
+            ui.painter().galley(
+                Pos2::new(
+                    trigger_rect.left() + 2.0,
+                    trigger_rect.center().y - draw_galley.size().y * 0.5,
+                ),
+                draw_galley,
+                label_col,
+            );
+            let chev_rect = Rect::from_center_size(
+                Pos2::new(trigger_rect.right() - 9.0, trigger_rect.center().y),
+                Vec2::splat(14.0),
+            );
+            draw_icon(
+                ui.painter(),
+                chev_rect,
+                Icon::ChevronDown,
                 if trigger_resp.hovered() {
                     TEXT_PRIMARY
                 } else {
-                    TEXT_SELECTOR_NAME
+                    TEXT_MUTED
                 },
             );
-            let chev_rect = Rect::from_center_size(
-                Pos2::new(trigger_rect.right() - 8.0, trigger_rect.center().y + 1.0),
-                Vec2::splat(12.0),
-            );
-            draw_icon(ui.painter(), chev_rect, Icon::ChevronDown, TEXT_MUTED);
             if trigger_resp.hovered() {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
@@ -1603,7 +1923,7 @@ impl UpscaleCompareApp {
                 }
             }
 
-            // Pencil inline-rename button right beside dropdown trigger
+            // Pencil inline-rename button right beside dropdown trigger (26x29, 13px Pencil)
             let pencil_rect = Rect::from_min_size(
                 Pos2::new(trigger_rect.right() + 4.0, top_row.top()),
                 Vec2::new(26.0, top_row.height()),
@@ -1611,6 +1931,10 @@ impl UpscaleCompareApp {
             let pencil_resp = ui
                 .allocate_rect(pencil_rect, Sense::click())
                 .on_hover_text("Edit screenshot label");
+            if pencil_resp.hovered() {
+                ui.painter()
+                    .rect_filled(pencil_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
+            }
             draw_icon(
                 ui.painter(),
                 Rect::from_center_size(pencil_rect.center(), Vec2::splat(13.0)),
@@ -1626,37 +1950,73 @@ impl UpscaleCompareApp {
             }
             if pencil_resp.clicked() {
                 self.open_slot_menu = None;
+                let initial_label = image.display_label().to_string();
+                let full_edit_w = ui
+                    .painter()
+                    .layout_no_wrap(initial_label.clone(), font_regular(12.0), TEXT_INLINE_INPUT)
+                    .size()
+                    .x;
+                // Keep width stable while typing, never shrink narrower than the displayed trigger label,
+                // and expand smoothly up to top_row.width() so the full filename fits when space allows.
+                let stable_w = compute_inline_editor_width(
+                    full_edit_w,
+                    displayed_label_w + 18.0,
+                    top_row.width(),
+                );
                 self.inline_rename = Some(InlineRename {
                     slot,
                     image_index: index,
-                    draft: image.label.clone(),
+                    draft: initial_label,
+                    width: stable_w,
                     just_opened: true,
                 });
             }
 
-            // Choice popup menu anchored above the trigger
+            // Adaptive choice popup menu anchored above the trigger (matches `.desktop-image-choices`)
             if self.open_slot_menu == Some(slot) {
-                let menu_height = self.state.images.len() as f32 * 34.0 + 10.0;
-                let menu_pos = Pos2::new(
-                    trigger_rect.left(),
-                    (trigger_rect.top() - menu_height - 6.0).max(8.0),
+                let images_snapshot = self.state.images.clone();
+                let max_choice_label_w = images_snapshot
+                    .iter()
+                    .map(|item| {
+                        ui.painter()
+                            .layout_no_wrap(
+                                item.display_label().to_string(),
+                                font_semibold(13.0),
+                                TEXT_PRIMARY,
+                            )
+                            .size()
+                            .x
+                    })
+                    .fold(0.0f32, f32::max);
+                let menu_rect = compute_dropdown_menu_rect(
+                    trigger_rect,
+                    max_choice_label_w,
+                    images_snapshot.len(),
+                    ui.ctx().screen_rect(),
                 );
+                let row_w = (menu_rect.width() - 8.0).max(80.0); // 3px padding + 1px border per side
+
                 let area_resp = egui::Area::new(Id::new(("slot_choice_menu", slot)))
-                    .fixed_pos(menu_pos)
+                    .fixed_pos(menu_rect.min)
                     .order(Order::Foreground)
                     .show(ui.ctx(), |ui| {
                         Frame::new()
-                            .fill(BG_MODAL)
-                            .stroke(Stroke::new(1.0_f32, BORDER_MODAL))
-                            .corner_radius(CornerRadius::same(7))
-                            .inner_margin(Margin::same(4))
+                            .fill(BG_SURFACE)
+                            .stroke(Stroke::new(1.0_f32, BORDER_DEFAULT))
+                            .corner_radius(CornerRadius::same(8))
+                            .inner_margin(Margin::same(3))
+                            .shadow(Shadow {
+                                offset: [0, 3],
+                                blur: 12,
+                                spread: 0,
+                                color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x66),
+                            })
                             .show(ui, |ui| {
-                                ui.set_min_width(190.0);
-                                let images_snapshot = self.state.images.clone();
+                                ui.spacing_mut().item_spacing.y = 0.0;
                                 for (i, item) in images_snapshot.iter().enumerate() {
                                     let is_selected = i == index;
                                     let (row_rect, row_resp) = ui.allocate_exact_size(
-                                        Vec2::new(210.0, 32.0),
+                                        Vec2::new(row_w, 34.0),
                                         Sense::click(),
                                     );
                                     let row_bg = if is_selected {
@@ -1666,13 +2026,13 @@ impl UpscaleCompareApp {
                                             SLOT_B_BG
                                         }
                                     } else if row_resp.hovered() {
-                                        BG_BUTTON
+                                        BG_BUTTON_HOVER
                                     } else {
                                         Color32::TRANSPARENT
                                     };
                                     ui.painter().rect_filled(
                                         row_rect,
-                                        CornerRadius::same(5),
+                                        CornerRadius::same(6),
                                         row_bg,
                                     );
                                     let text_col = if is_selected {
@@ -1684,11 +2044,19 @@ impl UpscaleCompareApp {
                                     } else {
                                         TEXT_PRIMARY
                                     };
-                                    ui.painter_at(row_rect.shrink2(Vec2::new(8.0, 0.0))).text(
-                                        Pos2::new(row_rect.left() + 8.0, row_rect.center().y),
-                                        egui::Align2::LEFT_CENTER,
+                                    let text_galley = layout_truncated(
+                                        ui.painter(),
                                         item.display_label(),
-                                        FontId::proportional(12.0),
+                                        font_semibold(13.0),
+                                        text_col,
+                                        (row_w - 20.0).max(40.0),
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            row_rect.left() + 10.0,
+                                            row_rect.center().y - text_galley.size().y * 0.5,
+                                        ),
+                                        text_galley,
                                         text_col,
                                     );
                                     if row_resp.hovered() {
@@ -1711,7 +2079,7 @@ impl UpscaleCompareApp {
             }
         }
 
-        // File info subtitle: "3840 × 2160 · 4.2 MB · PNG"
+        // File info subtitle (`margin-top: 4px; font-size: 9px; color: #777f8e`)
         let info_text = format!(
             "{} × {} · {} · {}",
             image.width,
@@ -1719,11 +2087,16 @@ impl UpscaleCompareApp {
             format_bytes(image.file_size),
             image.format.badge_name()
         );
-        ui.painter().text(
-            Pos2::new(fields_left, top_row.bottom() + 9.0),
-            egui::Align2::LEFT_CENTER,
-            info_text,
-            FontId::proportional(10.0),
+        let info_galley = layout_truncated(
+            ui.painter(),
+            &info_text,
+            font_regular(9.5),
+            TEXT_FILE_INFO,
+            top_row.width(),
+        );
+        ui.painter().galley(
+            Pos2::new(fields_left, top_row.bottom() + 4.0),
+            info_galley,
             TEXT_FILE_INFO,
         );
     }
@@ -1733,24 +2106,82 @@ impl UpscaleCompareApp {
             return;
         };
 
-        // Dimmed backdrop covering the whole window
+        // Darkened backdrop covering the whole window. When a comparison is open, the stage behind
+        // this backdrop is already blurred on the GPU (matching `backdrop-filter: blur(5px)`),
+        // while the surrounding chrome strips receive a slightly deeper dark veil so they recede.
         let screen = ctx.screen_rect();
+        let stage_blurred = self.state.is_ready()
+            && self.last_stage_rect.width() > 1.0
+            && self.last_stage_rect.height() > 1.0;
+        let stage_rect = self.last_stage_rect.intersect(screen);
+
         let backdrop_resp = egui::Area::new(Id::new("modal_backdrop"))
             .fixed_pos(screen.min)
             .order(Order::Middle)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                ui.painter().rect_filled(
-                    rect,
-                    CornerRadius::ZERO,
-                    Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xb3),
-                );
+                if stage_blurred && stage_rect.is_positive() {
+                    let stage_veil = Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xbd);
+                    let chrome_veil = Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xd8);
+                    let p = ui.painter();
+                    // Top strip (header + top gutter)
+                    if stage_rect.top() > rect.top() {
+                        p.rect_filled(
+                            Rect::from_min_max(rect.min, Pos2::new(rect.right(), stage_rect.top())),
+                            CornerRadius::ZERO,
+                            chrome_veil,
+                        );
+                    }
+                    // Bottom strip (image selection bar + bottom gutter)
+                    if stage_rect.bottom() < rect.bottom() {
+                        p.rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(rect.left(), stage_rect.bottom()),
+                                rect.max,
+                            ),
+                            CornerRadius::ZERO,
+                            chrome_veil,
+                        );
+                    }
+                    // Left & right 8px gutters beside the stage
+                    if stage_rect.left() > rect.left() {
+                        p.rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(rect.left(), stage_rect.top()),
+                                Pos2::new(stage_rect.left(), stage_rect.bottom()),
+                            ),
+                            CornerRadius::ZERO,
+                            chrome_veil,
+                        );
+                    }
+                    if stage_rect.right() < rect.right() {
+                        p.rect_filled(
+                            Rect::from_min_max(
+                                Pos2::new(stage_rect.right(), stage_rect.top()),
+                                Pos2::new(rect.right(), stage_rect.bottom()),
+                            ),
+                            CornerRadius::ZERO,
+                            chrome_veil,
+                        );
+                    }
+                    // Blurred comparison stage veil
+                    p.rect_filled(stage_rect, CornerRadius::ZERO, stage_veil);
+                } else {
+                    ui.painter().rect_filled(
+                        rect,
+                        CornerRadius::ZERO,
+                        Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xd4),
+                    );
+                }
                 resp
             })
             .inner;
 
         let wide = matches!(active_modal, ActiveModal::Metadata);
-        let modal_w = (if wide { 740.0 } else { 520.0f32 }).min(screen.width() - 28.0);
+        let modal_w = compute_modal_outer_width(wide, screen.width());
+        let max_modal_h = (screen.height() - 40.0).max(200.0);
+        let inner_w = (modal_w - 50.0).max(200.0); // 24px padding + 1px border per side
+        let max_scroll_h = (max_modal_h - 97.0).max(120.0); // 50px frame + 30px heading + 17px gap
 
         let mut close_clicked = false;
         let window_resp = egui::Area::new(Id::new("modal_card"))
@@ -1762,9 +2193,15 @@ impl UpscaleCompareApp {
                     .stroke(Stroke::new(1.0_f32, BORDER_MODAL))
                     .corner_radius(CornerRadius::same(12))
                     .inner_margin(Margin::same(24))
+                    .shadow(Shadow {
+                        offset: [0, 25],
+                        blur: 90,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x99),
+                    })
                     .show(ui, |ui| {
-                        ui.set_width(modal_w - 48.0);
-                        ui.set_max_height(screen.height() - 96.0);
+                        ui.set_width(inner_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
 
                         let title = match &active_modal {
                             ActiveModal::ManageImages => "Your images",
@@ -1774,30 +2211,48 @@ impl UpscaleCompareApp {
                             ActiveModal::Privacy { .. } => "Your images, your choice",
                         };
 
-                        // Modal header
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(title).size(19.0).strong().color(TEXT_PRIMARY));
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_close_button(ui, !self.loading).clicked() {
-                                    close_clicked = true;
-                                }
-                            });
-                        });
-                        ui.add_space(12.0);
+                        // Compact 30px modal heading row (`.modal-heading { margin-bottom: 17px; }`)
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(inner_w, 30.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.label(
+                                    RichText::new(title)
+                                        .font(font_semibold(19.0))
+                                        .color(TEXT_MODAL),
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    if icon_close_button(ui, 20.0, !self.loading).clicked() {
+                                        close_clicked = true;
+                                    }
+                                });
+                            },
+                        );
+                        ui.add_space(17.0);
 
+                        // ScrollArea shrinks vertically to hug content unless the window is shorter
+                        // than the modal (`max-height: calc(100dvh - 40px)`).
                         egui::ScrollArea::vertical()
+                            .id_salt(("modal_scroll", std::mem::discriminant(&active_modal)))
+                            .max_height(max_scroll_h)
                             .auto_shrink([false, true])
-                            .show(ui, |ui| match active_modal {
-                                ActiveModal::ManageImages => {
-                                    self.render_manage_images_modal(ctx, ui)
-                                }
-                                ActiveModal::AlignmentMismatch(draft) => {
-                                    self.render_alignment_modal(ui, draft)
-                                }
-                                ActiveModal::Metadata => self.render_metadata_modal(ui),
-                                ActiveModal::Help => self.render_help_modal(ctx, ui),
-                                ActiveModal::Privacy { return_to_help } => {
-                                    self.render_privacy_modal(ctx, ui, return_to_help)
+                            .show(ui, |ui| {
+                                ui.set_width(inner_w);
+                                ui.spacing_mut().item_spacing.y = 0.0;
+                                match active_modal {
+                                    ActiveModal::ManageImages => {
+                                        self.render_manage_images_modal(ctx, ui, inner_w)
+                                    }
+                                    ActiveModal::AlignmentMismatch(draft) => {
+                                        self.render_alignment_modal(ui, draft, inner_w)
+                                    }
+                                    ActiveModal::Metadata => {
+                                        self.render_metadata_modal(ui, inner_w)
+                                    }
+                                    ActiveModal::Help => self.render_help_modal(ctx, ui, inner_w),
+                                    ActiveModal::Privacy { return_to_help } => {
+                                        self.render_privacy_modal(ctx, ui, return_to_help, inner_w)
+                                    }
                                 }
                             });
                     });
@@ -1823,26 +2278,26 @@ impl UpscaleCompareApp {
         }
     }
 
-    fn render_manage_images_modal(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+    fn render_manage_images_modal(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
         ui.label(
             RichText::new("Original files are read in place and never modified.")
-                .size(12.0)
+                .font(font_regular(12.0))
                 .color(TEXT_MUTED),
         );
 
-        // Image Alignment radio options when a pair is active
+        // Image Alignment radio options when a pair is active (`.image-alignment { margin-block: 10px; }`)
         if self.state.active_pair().is_some() {
-            ui.add_space(12.0);
+            ui.add_space(14.0);
             ui.label(
                 RichText::new("Image Alignment")
-                    .size(12.0)
-                    .strong()
-                    .color(Color32::from_rgb(0xbf, 0xc3, 0xcb)),
+                    .font(font_semibold(12.0))
+                    .color(TEXT_LABEL),
             );
-            ui.add_space(6.0);
+            ui.add_space(2.0);
             let current = self.state.active_alignment();
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 14.0;
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.spacing_mut().item_spacing.y = 4.0;
                 for mode in AlignmentMode::ALL {
                     let selected = current == mode;
                     if alignment_radio_inline(ui, mode.label(), selected, !self.loading).clicked() {
@@ -1853,91 +2308,132 @@ impl UpscaleCompareApp {
             });
         }
 
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
         if self.state.images.is_empty() {
             ui.label(
                 RichText::new("No images in this comparison.")
-                    .size(12.0)
+                    .font(font_regular(12.0))
                     .color(TEXT_MUTED),
             );
         } else {
             let images_snapshot = self.state.images.clone();
             let mut remove_idx = None;
             let mut replace_idx = None;
+            let replace_w =
+                measure_text_button_width(ui.painter(), "Replace", font_semibold(10.5), 9.0);
+            let card_inner_w = (inner_w - 22.0).max(160.0); // 10px pad + 1px border per side
 
             for (idx, image) in images_snapshot.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(8.0);
+                }
                 Frame::new()
-                    .fill(Color32::from_rgb(0x16, 0x18, 0x1e))
+                    .fill(BG_MODAL)
                     .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
                     .corner_radius(CornerRadius::same(7))
                     .inner_margin(Margin::same(10))
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            // Thumbnail 60x36
-                            let (thumb_rect, _) =
-                                ui.allocate_exact_size(Vec2::new(60.0, 36.0), Sense::hover());
-                            ui.painter().rect_filled(
-                                thumb_rect,
-                                CornerRadius::same(3),
-                                Color32::from_rgb(0x10, 0x12, 0x16),
-                            );
-                            if let Some(tex) = self.thumbnails.get(&image.id) {
-                                let tex_size = tex.size_vec2();
-                                let fit_scale = (thumb_rect.width() / tex_size.x.max(1.0))
-                                    .min(thumb_rect.height() / tex_size.y.max(1.0));
-                                let draw_rect = Rect::from_center_size(
-                                    thumb_rect.center(),
-                                    tex_size * fit_scale,
-                                );
-                                ui.painter().image(
-                                    tex.id(),
-                                    draw_rect,
-                                    Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
-                                    Color32::WHITE,
-                                );
-                            }
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(card_inner_w, 36.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 12.0;
 
-                            ui.add_space(6.0);
-                            ui.vertical(|ui| {
-                                ui.set_max_width((ui.available_width() - 120.0).max(100.0));
-                                ui.label(
-                                    RichText::new(image.display_label())
-                                        .size(12.0)
-                                        .strong()
-                                        .color(TEXT_PRIMARY),
+                                // Thumbnail 60x36 (`object-fit: contain; background: #101216`)
+                                let (thumb_rect, _) =
+                                    ui.allocate_exact_size(Vec2::new(60.0, 36.0), Sense::hover());
+                                ui.painter().rect_filled(
+                                    thumb_rect,
+                                    CornerRadius::same(3),
+                                    Color32::from_rgb(0x10, 0x12, 0x16),
                                 );
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{} × {} · {} · {}",
-                                        image.width,
-                                        image.height,
-                                        format_bytes(image.file_size),
-                                        image.format.badge_name()
-                                    ))
-                                    .size(10.0)
-                                    .color(TEXT_MUTED),
-                                );
-                            });
-
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if icon_close_button(ui, !self.loading).clicked() {
-                                    remove_idx = Some(idx);
+                                if let Some(tex) = self.thumbnails.get(&image.id) {
+                                    let tex_size = tex.size_vec2();
+                                    let fit_scale = (thumb_rect.width() / tex_size.x.max(1.0))
+                                        .min(thumb_rect.height() / tex_size.y.max(1.0));
+                                    let draw_rect = Rect::from_center_size(
+                                        thumb_rect.center(),
+                                        tex_size * fit_scale,
+                                    );
+                                    ui.painter().image(
+                                        tex.id(),
+                                        draw_rect,
+                                        Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)),
+                                        Color32::WHITE,
+                                    );
                                 }
-                                if secondary_button(
+
+                                // Single-line ellipsized label + muted file info (matches `.upload-list-item > div`)
+                                let text_col_w =
+                                    (card_inner_w - 60.0 - replace_w - 32.0 - 36.0).max(80.0);
+                                let (text_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(text_col_w, 36.0),
+                                    Sense::hover(),
+                                );
+                                let title_galley = layout_truncated(
+                                    ui.painter(),
+                                    image.display_label(),
+                                    font_semibold(11.0),
+                                    TEXT_MODAL,
+                                    text_col_w,
+                                );
+                                let meta_text = format!(
+                                    "{} × {} · {} · {}",
+                                    image.width,
+                                    image.height,
+                                    format_bytes(image.file_size),
+                                    image.format.badge_name()
+                                );
+                                let meta_galley = layout_truncated(
+                                    ui.painter(),
+                                    &meta_text,
+                                    font_regular(9.5),
+                                    TEXT_MUTED,
+                                    text_col_w,
+                                );
+                                let block_h = title_galley.size().y + 4.0 + meta_galley.size().y;
+                                let block_top = text_rect.center().y - block_h * 0.5;
+                                let title_h = title_galley.size().y;
+                                ui.painter().galley(
+                                    Pos2::new(text_rect.left(), block_top),
+                                    title_galley,
+                                    TEXT_MODAL,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(text_rect.left(), block_top + title_h + 4.0),
+                                    meta_galley,
+                                    TEXT_MUTED,
+                                );
+
+                                // Replace button (`font-size: 10px; min-height: 30px; padding: 5px 9px`)
+                                if secondary_button_styled(
                                     ui,
                                     "Replace",
-                                    Vec2::new(68.0, 30.0),
+                                    Vec2::new(replace_w, 30.0),
+                                    10.5,
                                     !self.loading,
                                 )
                                 .clicked()
                                 {
                                     replace_idx = Some(idx);
                                 }
-                            });
-                        });
+
+                                // Remove icon button (`width: 32px; min-height: 30px; <X size={16} />`)
+                                if icon_close_button_sized(
+                                    ui,
+                                    Vec2::new(32.0, 30.0),
+                                    16.0,
+                                    !self.loading,
+                                )
+                                .on_hover_text("Remove image")
+                                .clicked()
+                                {
+                                    remove_idx = Some(idx);
+                                }
+                            },
+                        );
                     });
-                ui.add_space(6.0);
             }
 
             if let Some(idx) = remove_idx {
@@ -1952,68 +2448,96 @@ impl UpscaleCompareApp {
             }
         }
 
-        ui.add_space(8.0);
+        ui.add_space(16.0);
         ui.label(
             RichText::new("PNG, JPEG, WebP, BMP · Up to 4 images · 64 MP / 16,384 px per side")
-                .size(10.5)
+                .font(font_regular(10.0))
                 .color(TEXT_MUTED),
         );
 
         if self.loading {
-            ui.add_space(8.0);
-            ui.label(RichText::new("Updating images…").size(12.0).color(ACCENT));
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new("Updating images…")
+                    .font(font_regular(12.0))
+                    .color(ACCENT),
+            );
         }
         if let Some(err) = &self.error_message {
-            ui.add_space(8.0);
+            ui.add_space(12.0);
             ui.label(
                 RichText::new(err)
-                    .size(12.0)
+                    .font(font_regular(12.0))
                     .color(Color32::from_rgb(0xff, 0xb1, 0xa5)),
             );
         }
 
-        ui.add_space(18.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 9.0;
-            let can_add = !self.loading && self.state.images.len() < MAX_IMAGES;
-            if primary_icon_button(
-                ui,
-                Icon::ImagePlus,
-                "Add images",
-                Vec2::new(118.0, 36.0),
-                can_add,
-            )
-            .clicked()
-            {
-                self.request_file_dialog(ctx, LoadAction::Add);
-            }
-            if secondary_button(
-                ui,
-                "Replace all images",
-                Vec2::new(136.0, 36.0),
-                !self.loading,
-            )
-            .clicked()
-            {
-                self.request_file_dialog(ctx, LoadAction::ReplaceAll);
-            }
-            if secondary_button(
-                ui,
-                "Clear comparison",
-                Vec2::new(128.0, 36.0),
-                !self.loading && !self.state.images.is_empty(),
-            )
-            .clicked()
-            {
-                self.state.clear();
-                self.sync_gpu_cache();
-                self.save_session_now();
-                self.modal = None;
-            }
-        });
+        // Compact 36px modal actions row (`.modal-actions { margin-top: 23px; gap: 9px; }`)
+        ui.add_space(23.0);
+        let add_w = measure_icon_button_width(
+            ui.painter(),
+            "Add images",
+            font_semibold(12.0),
+            16.0,
+            8.0,
+            13.0,
+        );
+        let replace_all_w = measure_text_button_width(
+            ui.painter(),
+            "Replace all images",
+            font_semibold(12.0),
+            13.0,
+        );
+        let clear_w =
+            measure_text_button_width(ui.painter(), "Clear comparison", font_semibold(12.0), 13.0);
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 9.0;
+                let can_add = !self.loading && self.state.images.len() < MAX_IMAGES;
+                if primary_icon_button(
+                    ui,
+                    Icon::ImagePlus,
+                    16.0,
+                    "Add images",
+                    Vec2::new(add_w, 36.0),
+                    12.0,
+                    can_add,
+                )
+                .clicked()
+                {
+                    self.request_file_dialog(ctx, LoadAction::Add);
+                }
+                if secondary_button(
+                    ui,
+                    "Replace all images",
+                    Vec2::new(replace_all_w, 36.0),
+                    !self.loading,
+                )
+                .clicked()
+                {
+                    self.request_file_dialog(ctx, LoadAction::ReplaceAll);
+                }
+                if secondary_button(
+                    ui,
+                    "Clear comparison",
+                    Vec2::new(clear_w, 36.0),
+                    !self.loading && !self.state.images.is_empty(),
+                )
+                .clicked()
+                {
+                    self.state.clear();
+                    self.sync_gpu_cache();
+                    self.save_session_now();
+                    self.modal = None;
+                }
+            },
+        );
     }
 
-    fn render_alignment_modal(&mut self, ui: &mut Ui, mut draft: AlignmentMode) {
+    fn render_alignment_modal(&mut self, ui: &mut Ui, mut draft: AlignmentMode, inner_w: f32) {
         let Some((a, b)) = self.state.active_pair() else {
             self.modal = None;
             return;
@@ -2021,56 +2545,65 @@ impl UpscaleCompareApp {
         let a_dims = format!("{} × {}", a.width, a.height);
         let b_dims = format!("{} × {}", b.width, b.height);
 
-        ui.horizontal(|ui| {
-            ui.label(RichText::new("Image A ").size(13.0).color(TEXT_MUTED));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.label(
+                RichText::new("Image A ")
+                    .font(font_regular(13.0))
+                    .color(TEXT_LABEL),
+            );
             ui.label(
                 RichText::new(a_dims)
-                    .size(13.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
+                    .font(font_semibold(13.0))
+                    .color(TEXT_MODAL),
             );
             ui.add_space(16.0);
-            ui.label(RichText::new("Image B ").size(13.0).color(TEXT_MUTED));
+            ui.label(
+                RichText::new("Image B ")
+                    .font(font_regular(13.0))
+                    .color(TEXT_LABEL),
+            );
             ui.label(
                 RichText::new(b_dims)
-                    .size(13.0)
-                    .strong()
-                    .color(TEXT_PRIMARY),
+                    .font(font_semibold(13.0))
+                    .color(TEXT_MODAL),
             );
         });
 
         ui.add_space(14.0);
         ui.label(
             RichText::new("Image Alignment")
-                .size(12.0)
-                .strong()
-                .color(Color32::from_rgb(0xbf, 0xc3, 0xcb)),
+                .font(font_semibold(12.0))
+                .color(TEXT_LABEL),
         );
         ui.add_space(8.0);
 
-        for mode in AlignmentMode::ALL {
+        for (idx, mode) in AlignmentMode::ALL.into_iter().enumerate() {
+            if idx > 0 {
+                ui.add_space(6.0);
+            }
             let selected = draft == mode;
             let border = if selected { ACCENT } else { BORDER_INPUT };
             let resp = Frame::new()
-                .fill(Color32::from_rgb(0x16, 0x18, 0x1e))
+                .fill(BG_MODAL)
                 .stroke(Stroke::new(1.0_f32, border))
-                .corner_radius(CornerRadius::same(6))
-                .inner_margin(Margin::symmetric(12, 10))
+                .corner_radius(CornerRadius::same(5))
+                .inner_margin(Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
+                    ui.set_width((inner_w - 22.0).max(160.0));
                     ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         draw_radio_dot(ui, selected);
-                        ui.add_space(6.0);
                         ui.vertical(|ui| {
+                            ui.spacing_mut().item_spacing.y = 2.0;
                             ui.label(
                                 RichText::new(mode.label())
-                                    .size(12.5)
-                                    .strong()
-                                    .color(TEXT_PRIMARY),
+                                    .font(font_semibold(12.0))
+                                    .color(TEXT_MODAL),
                             );
                             ui.label(
                                 RichText::new(mode.description())
-                                    .size(11.5)
+                                    .font(font_regular(11.5))
                                     .color(TEXT_MUTED),
                             );
                         });
@@ -2084,22 +2617,26 @@ impl UpscaleCompareApp {
             if resp.clicked() {
                 draft = mode;
             }
-            ui.add_space(6.0);
         }
 
         self.modal = Some(ActiveModal::AlignmentMismatch(draft));
 
-        ui.add_space(14.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if primary_button(ui, "Apply", Vec2::new(88.0, 36.0), true).clicked() {
-                self.state.set_alignment(draft);
-                self.save_session_now();
-                self.modal = None;
-            }
-        });
+        ui.add_space(23.0);
+        let apply_w = measure_text_button_width(ui.painter(), "Apply", font_semibold(12.0), 13.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                if primary_button(ui, "Apply", Vec2::new(apply_w.max(72.0), 36.0), true).clicked() {
+                    self.state.set_alignment(draft);
+                    self.save_session_now();
+                    self.modal = None;
+                }
+            },
+        );
     }
 
-    fn render_metadata_modal(&mut self, ui: &mut Ui) {
+    fn render_metadata_modal(&mut self, ui: &mut Ui, inner_w: f32) {
         let Some(draft) = self.metadata_draft.as_mut() else {
             self.modal = None;
             return;
@@ -2109,11 +2646,14 @@ impl UpscaleCompareApp {
             RichText::new(
                 "All fields are optional. Image dimensions are read from the original files.",
             )
-            .size(12.0)
+            .font(font_regular(12.0))
             .color(TEXT_MUTED),
         );
-        ui.add_space(14.0);
+        ui.add_space(16.0);
 
+        // Two-column top grid (`.form-grid { gap: 14px; }`)
+        let prev_x_spacing = ui.spacing().item_spacing.x;
+        ui.spacing_mut().item_spacing.x = 14.0;
         ui.columns(2, |cols| {
             labeled_input(
                 &mut cols[0],
@@ -2130,37 +2670,68 @@ impl UpscaleCompareApp {
                 160,
             );
         });
+        ui.spacing_mut().item_spacing.x = prev_x_spacing;
 
-        ui.add_space(12.0);
+        ui.add_space(17.0);
+        let card_inner_w = (inner_w - 30.0).max(200.0); // 14px padding + 1px border per side
         for image in &mut draft.images {
             Frame::new()
-                .fill(Color32::from_rgb(0x16, 0x18, 0x1e))
+                .fill(BG_MODAL)
                 .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
                 .corner_radius(CornerRadius::same(7))
                 .inner_margin(Margin::same(14))
                 .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.label(
-                            RichText::new(image.display_label())
-                                .size(12.5)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.label(
-                                RichText::new(format!(
-                                    "{} × {} · {} · {}",
-                                    image.width,
-                                    image.height,
-                                    format_bytes(image.file_size),
-                                    image.format.badge_name()
-                                ))
-                                .size(10.5)
-                                .color(TEXT_MUTED),
+                    ui.set_width(card_inner_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    // Compact 20px screenshot heading row (`.metadata-image-heading { margin-bottom: 13px; }`)
+                    let meta_summary = format!(
+                        "{} × {} · {} · {}",
+                        image.width,
+                        image.height,
+                        format_bytes(image.file_size),
+                        image.format.badge_name()
+                    );
+                    let meta_w = ui
+                        .painter()
+                        .layout_no_wrap(meta_summary.clone(), font_regular(10.0), TEXT_MUTED)
+                        .size()
+                        .x;
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(card_inner_w, 20.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            let label_max_w = (card_inner_w - meta_w - 16.0).max(80.0);
+                            let (label_rect, _) = ui
+                                .allocate_exact_size(Vec2::new(label_max_w, 20.0), Sense::hover());
+                            let label_galley = layout_truncated(
+                                ui.painter(),
+                                image.display_label(),
+                                font_semibold(12.0),
+                                TEXT_MODAL,
+                                label_max_w,
                             );
-                        });
-                    });
-                    ui.add_space(10.0);
+                            ui.painter().galley(
+                                Pos2::new(
+                                    label_rect.left(),
+                                    label_rect.center().y - label_galley.size().y * 0.5,
+                                ),
+                                label_galley,
+                                TEXT_MODAL,
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                ui.label(
+                                    RichText::new(meta_summary)
+                                        .font(font_regular(10.0))
+                                        .color(TEXT_MUTED),
+                                );
+                            });
+                        },
+                    );
+                    ui.add_space(13.0);
+
+                    let prev_x = ui.spacing().item_spacing.x;
+                    ui.spacing_mut().item_spacing.x = 10.0;
                     ui.columns(3, |cols| {
                         labeled_input(
                             &mut cols[0],
@@ -2184,35 +2755,43 @@ impl UpscaleCompareApp {
                             80,
                         );
                     });
+                    ui.spacing_mut().item_spacing.x = prev_x;
                 });
-            ui.add_space(10.0);
+            ui.add_space(17.0);
         }
 
         labeled_multiline(ui, "Graphics settings", &mut draft.metadata.settings, 2000);
-        ui.add_space(10.0);
+        ui.add_space(17.0);
         labeled_multiline(ui, "Description", &mut draft.metadata.description, 2000);
 
         if !draft.error.is_empty() {
-            ui.add_space(8.0);
+            ui.add_space(14.0);
             ui.label(
                 RichText::new(&draft.error)
-                    .size(12.0)
+                    .font(font_regular(12.0))
                     .color(Color32::from_rgb(0xff, 0xb1, 0xa5)),
             );
         }
 
-        ui.add_space(18.0);
+        ui.add_space(23.0);
+        let save_w =
+            measure_text_button_width(ui.painter(), "Save details", font_semibold(12.0), 13.0);
+        let cancel_w = measure_text_button_width(ui.painter(), "Cancel", font_semibold(12.0), 13.0);
         let mut save = false;
         let mut cancel = false;
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 9.0;
-            if primary_button(ui, "Save details", Vec2::new(112.0, 36.0), true).clicked() {
-                save = true;
-            }
-            if secondary_button(ui, "Cancel", Vec2::new(82.0, 36.0), true).clicked() {
-                cancel = true;
-            }
-        });
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = 9.0;
+                if primary_button(ui, "Save details", Vec2::new(save_w, 36.0), true).clicked() {
+                    save = true;
+                }
+                if secondary_button(ui, "Cancel", Vec2::new(cancel_w, 36.0), true).clicked() {
+                    cancel = true;
+                }
+            },
+        );
 
         if save {
             if let Some(mut draft) = self.metadata_draft.take() {
@@ -2237,20 +2816,17 @@ impl UpscaleCompareApp {
         }
     }
 
-    fn render_help_modal(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+    fn render_help_modal(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
         ui.label(
             RichText::new("Drag the image to pan. Scroll to zoom at the cursor. Double-click to toggle Fit and 100%.")
-                .size(12.0)
+                .font(font_regular(12.0))
                 .color(TEXT_MUTED),
         );
-        ui.add_space(16.0);
+        ui.add_space(20.0);
 
         let shortcuts = [
             ("0", "Fit the complete images"),
-            (
-                "1 / 2 / 4 / 6",
-                "100% / 200% / 400% / 600% source-pixel zoom",
-            ),
+            ("1 / 2 / 4", "100% / 200% / 400% source-pixel zoom"),
             ("+ / −", "Zoom in / out"),
             ("Arrow keys", "Pan the images"),
             ("S / V", "Split Screen / Side-by-Side"),
@@ -2262,109 +2838,104 @@ impl UpscaleCompareApp {
 
         egui::Grid::new("shortcuts_grid")
             .num_columns(2)
-            .spacing([18.0, 10.0])
+            .min_col_width(80.0)
+            .spacing([12.0, 12.0])
             .show(ui, |ui| {
                 for (keys, desc) in shortcuts {
                     ui.label(
                         RichText::new(keys)
-                            .monospace()
-                            .size(11.5)
+                            .font(font_mono(11.0))
                             .color(Color32::from_rgb(0xc9, 0xd5, 0xbf)),
                     );
                     ui.label(
                         RichText::new(desc)
-                            .size(12.0)
+                            .font(font_regular(12.0))
                             .color(Color32::from_rgb(0xb3, 0xb9, 0xc6)),
                     );
                     ui.end_row();
                 }
             });
 
-        ui.add_space(16.0);
+        ui.add_space(20.0);
         ui.label(
             RichText::new(
                 "At 100%, one source pixel of image A maps to one physical display pixel on your monitor, accounting for Windows DPI scaling. In Original Size this also applies to B. Match Width and Match Height scale B proportionally from the same top-left origin.",
             )
-            .size(11.0)
+            .font(font_regular(10.5))
             .color(TEXT_MUTED),
         );
 
-        ui.add_space(20.0);
-        ui.horizontal(|ui| {
-            let link = ui.add(
-                egui::Label::new(
-                    RichText::new("Source code · AGPL-3.0 ↗")
-                        .size(11.5)
-                        .color(ACCENT),
-                )
-                .sense(Sense::click()),
-            );
-            if link.hovered() {
-                ctx.set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if link.clicked() {
-                ctx.open_url(egui::OpenUrl::new_tab(SOURCE_URL));
-            }
+        ui.add_space(23.0);
+        let got_it_w = measure_text_button_width(ui.painter(), "Got it", font_semibold(12.0), 13.0);
+        let privacy_w =
+            measure_text_button_width(ui.painter(), "Privacy", font_semibold(12.0), 13.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                if inline_text_link(ui, "Source code · AGPL-3.0 ↗", 11.0).clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(SOURCE_URL));
+                }
 
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 9.0;
-                if primary_button(ui, "Got it", Vec2::new(82.0, 36.0), true).clicked() {
-                    self.modal = None;
-                }
-                if secondary_button(ui, "Privacy", Vec2::new(82.0, 36.0), true).clicked() {
-                    self.modal = Some(ActiveModal::Privacy {
-                        return_to_help: true,
-                    });
-                }
-            });
-        });
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    if primary_button(ui, "Got it", Vec2::new(got_it_w, 36.0), true).clicked() {
+                        self.modal = None;
+                    }
+                    if secondary_button(ui, "Privacy", Vec2::new(privacy_w, 36.0), true).clicked() {
+                        self.modal = Some(ActiveModal::Privacy {
+                            return_to_help: true,
+                        });
+                    }
+                });
+            },
+        );
     }
 
-    fn render_privacy_modal(&mut self, ctx: &egui::Context, ui: &mut Ui, return_to_help: bool) {
+    fn render_privacy_modal(
+        &mut self,
+        ctx: &egui::Context,
+        ui: &mut Ui,
+        return_to_help: bool,
+        inner_w: f32,
+    ) {
         ui.label(
             RichText::new("Compare privately")
-                .size(13.5)
-                .strong()
-                .color(TEXT_PRIMARY),
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
         );
         ui.add_space(6.0);
         ui.label(
             RichText::new(
                 "This native Windows app reads your screenshots directly from disk in read-only mode. Original image bytes are never altered, recompressed, copied into cache folders, or uploaded anywhere. Only lightweight session metadata (file paths, labels, alignment, and view settings) is stored locally so your last comparison can reopen automatically. Use Clear comparison in Manage Images to remove the saved session.",
             )
-            .size(12.0)
+            .font(font_regular(12.0))
             .color(Color32::from_rgb(0x96, 0x9e, 0xac)),
         );
 
-        ui.add_space(20.0);
-        ui.horizontal(|ui| {
-            let link = ui.add(
-                egui::Label::new(
-                    RichText::new("Privacy documentation ↗")
-                        .size(11.5)
-                        .color(ACCENT),
-                )
-                .sense(Sense::click()),
-            );
-            if link.hovered() {
-                ctx.set_cursor_icon(CursorIcon::PointingHand);
-            }
-            if link.clicked() {
-                ctx.open_url(egui::OpenUrl::new_tab(format!(
-                    "{SOURCE_URL}/blob/main/docs/PRIVACY.md"
-                )));
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if primary_button(ui, "Close", Vec2::new(82.0, 36.0), true).clicked() {
-                    self.modal = if return_to_help {
-                        Some(ActiveModal::Help)
-                    } else {
-                        None
-                    };
+        ui.add_space(23.0);
+        let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                if inline_text_link(ui, "Privacy documentation ↗", 11.0).clicked() {
+                    ctx.open_url(egui::OpenUrl::new_tab(format!(
+                        "{SOURCE_URL}/blob/main/docs/PRIVACY.md"
+                    )));
                 }
-            });
-        });
+
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if primary_button(ui, "Close", Vec2::new(close_w, 36.0), true).clicked() {
+                        self.modal = if return_to_help {
+                            Some(ActiveModal::Help)
+                        } else {
+                            None
+                        };
+                    }
+                });
+            },
+        );
     }
 
     fn render_overlays(&mut self, ctx: &egui::Context) {
@@ -2380,13 +2951,14 @@ impl UpscaleCompareApp {
                         .fill(LOADING_BG)
                         .stroke(Stroke::new(1.0_f32, LOADING_BORDER))
                         .corner_radius(CornerRadius::same(7))
-                        .inner_margin(Margin::symmetric(16, 10))
+                        .inner_margin(Margin::symmetric(17, 11))
                         .show(ui, |ui| {
                             ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = 9.0;
                                 ui.spinner();
                                 ui.label(
                                     RichText::new("Loading original images…")
-                                        .size(12.0)
+                                        .font(font_regular(12.0))
                                         .color(LOADING_TEXT),
                                 );
                             });
@@ -2394,7 +2966,7 @@ impl UpscaleCompareApp {
                 });
         }
 
-        // Error toast
+        // Error toast (`box-shadow: 0 6px 24px #0005`, `<X size={16} />`)
         if !managing {
             if let Some(err) = self.error_message.clone() {
                 let mut dismiss = false;
@@ -2406,12 +2978,27 @@ impl UpscaleCompareApp {
                             .fill(TOAST_ERR_BG)
                             .stroke(Stroke::new(1.0_f32, TOAST_ERR_BORDER))
                             .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::symmetric(14, 10))
+                            .inner_margin(Margin {
+                                left: 17,
+                                right: 11,
+                                top: 11,
+                                bottom: 11,
+                            })
+                            .shadow(Shadow {
+                                offset: [0, 6],
+                                blur: 24,
+                                spread: 0,
+                                color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x55),
+                            })
                             .show(ui, |ui| {
                                 ui.horizontal(|ui| {
-                                    ui.label(RichText::new(err).size(12.0).color(TOAST_ERR_TEXT));
-                                    ui.add_space(8.0);
-                                    if icon_close_button(ui, true).clicked() {
+                                    ui.spacing_mut().item_spacing.x = 14.0;
+                                    ui.label(
+                                        RichText::new(err)
+                                            .font(font_regular(12.0))
+                                            .color(TOAST_ERR_TEXT),
+                                    );
+                                    if icon_close_button(ui, 16.0, true).clicked() {
                                         dismiss = true;
                                     }
                                 });
@@ -2423,7 +3010,7 @@ impl UpscaleCompareApp {
             }
         }
 
-        // Drag-and-drop overlay
+        // Drag-and-drop overlay (`border: 2px dashed #a7d986; border-radius: 10px`)
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovering_files {
             let screen = ctx.screen_rect().shrink(10.0);
@@ -2433,17 +3020,23 @@ impl UpscaleCompareApp {
                 .interactable(false)
                 .show(ctx, |ui| {
                     let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
-                    ui.painter().rect(
+                    ui.painter().rect_filled(
                         rect,
                         CornerRadius::same(10),
-                        Color32::from_rgba_unmultiplied(0x15, 0x1d, 0x14, 0xf2),
+                        Color32::from_rgba_unmultiplied(0x15, 0x1d, 0x14, 0xf5),
+                    );
+                    draw_dashed_rounded_rect(
+                        ui.painter(),
+                        rect.shrink(1.0),
+                        10.0,
                         Stroke::new(2.0_f32, Color32::from_rgb(0xa7, 0xd9, 0x86)),
-                        StrokeKind::Inside,
+                        8.0,
+                        6.0,
                     );
                     let c = rect.center();
                     draw_icon(
                         ui.painter(),
-                        Rect::from_center_size(c - Vec2::new(0.0, 34.0), Vec2::splat(36.0)),
+                        Rect::from_center_size(c - Vec2::new(0.0, 36.0), Vec2::splat(35.0)),
                         Icon::Upload,
                         ACCENT,
                     );
@@ -2451,7 +3044,7 @@ impl UpscaleCompareApp {
                         c + Vec2::new(0.0, 8.0),
                         egui::Align2::CENTER_CENTER,
                         "Drop your screenshots",
-                        FontId::proportional(22.0),
+                        font_semibold(23.0),
                         ACCENT,
                     );
                     let subtitle = if self.state.is_ready() || managing {
@@ -2460,10 +3053,10 @@ impl UpscaleCompareApp {
                         "2–4 images · PNG, JPEG, WebP, or BMP"
                     };
                     ui.painter().text(
-                        c + Vec2::new(0.0, 34.0),
+                        c + Vec2::new(0.0, 36.0),
                         egui::Align2::CENTER_CENTER,
                         subtitle,
-                        FontId::proportional(12.5),
+                        font_regular(12.0),
                         Color32::from_rgb(0x9d, 0xb5, 0x8c),
                     );
                 });
@@ -2515,6 +3108,125 @@ enum Shortcut {
     SetDivider(f64),
 }
 
+struct ToolbarMetrics {
+    fit_w: f32,
+    preset_widths: [f32; ZOOM_PRESETS.len()],
+    readout_w: f32,
+    total_width: f32,
+}
+
+fn format_zoom_readout(zoom: Option<f64>, scale: f64, dpr: f64, scaled_hint: bool) -> String {
+    match zoom {
+        None => {
+            let pct = (scale * dpr * 100.0).round() as i64;
+            if scaled_hint {
+                format!("{pct}% fit · A")
+            } else {
+                format!("{pct}% fit")
+            }
+        }
+        Some(z) => {
+            let pct = (z * 100.0).round() as i64;
+            if scaled_hint {
+                format!("{pct}% · A")
+            } else if (z - 1.0).abs() < 1e-6 {
+                "100% · 1:1".to_string()
+            } else {
+                format!("{pct}%")
+            }
+        }
+    }
+}
+
+fn measure_inspection_toolbar(painter: &egui::Painter, readout: &str) -> ToolbarMetrics {
+    let preset_font = font_semibold(10.0);
+    let fit_w = measure_text_button_width(painter, "Fit", preset_font.clone(), 9.0);
+    let mut preset_widths = [0.0f32; ZOOM_PRESETS.len()];
+    for (idx, zoom) in ZOOM_PRESETS.into_iter().enumerate() {
+        let label = format!("{}%", (zoom * 100.0).round() as i64);
+        preset_widths[idx] = measure_text_button_width(painter, &label, preset_font.clone(), 9.0);
+    }
+    let readout_w = painter
+        .layout_no_wrap(readout.to_string(), font_regular(9.5), TEXT_TOOLBAR)
+        .size()
+        .x
+        .ceil()
+        .max(57.0);
+
+    // Items: Fit + 3 presets + 2 separators (7px each) + 5 icon buttons (30px each) + readout
+    let item_count = 1 + ZOOM_PRESETS.len() + 2 + 5 + 1;
+    let items_sum = fit_w + preset_widths.iter().sum::<f32>() + 2.0 * 7.0 + 5.0 * 30.0 + readout_w;
+    let gaps = (item_count.saturating_sub(1)) as f32 * 2.0;
+    let frame_chrome = 10.0; // (4px padding + 1px border) * 2
+    ToolbarMetrics {
+        fit_w,
+        preset_widths,
+        readout_w,
+        total_width: (items_sum + gaps + frame_chrome).ceil(),
+    }
+}
+
+/// Loads native Windows UI typography (`Segoe UI` Regular, `Segoe UI Semibold`, `Consolas`)
+/// with egui's bundled fonts kept as Unicode fallbacks so typography weights and proportions
+/// match the desktop web UI (`font-family: Inter, system-ui, 'Segoe UI', sans-serif`).
+fn configure_fonts(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let default_prop = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    #[allow(unused_mut)]
+    let mut semibold_chain = default_prop.clone();
+
+    #[cfg(target_os = "windows")]
+    {
+        let fonts_dir = std::env::var_os("SystemRoot")
+            .map(|root| PathBuf::from(root).join("Fonts"))
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows\Fonts"));
+
+        if let Ok(bytes) = std::fs::read(fonts_dir.join("segoeui.ttf")) {
+            fonts.font_data.insert(
+                "segoe_ui_regular".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "segoe_ui_regular".to_owned());
+            semibold_chain.insert(0, "segoe_ui_regular".to_owned());
+        }
+
+        let semibold_bytes = std::fs::read(fonts_dir.join("seguisb.ttf"))
+            .or_else(|_| std::fs::read(fonts_dir.join("segoeuib.ttf")));
+        if let Ok(bytes) = semibold_bytes {
+            fonts.font_data.insert(
+                "segoe_ui_semibold".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            semibold_chain.insert(0, "segoe_ui_semibold".to_owned());
+        }
+
+        if let Ok(bytes) = std::fs::read(fonts_dir.join("consola.ttf")) {
+            fonts.font_data.insert(
+                "consolas".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "consolas".to_owned());
+        }
+    }
+
+    fonts
+        .families
+        .insert(FontFamily::Name(SEMIBOLD_FAMILY.into()), semibold_chain);
+    ctx.set_fonts(fonts);
+}
+
 fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_ROOT;
@@ -2525,11 +3237,201 @@ fn configure_visuals(ctx: &egui::Context) {
     visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.inactive.bg_fill = BG_INPUT;
     visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_INPUT);
+    visuals.widgets.inactive.corner_radius = CornerRadius::same(5);
     visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_HOVER);
+    visuals.widgets.hovered.corner_radius = CornerRadius::same(5);
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
+    visuals.widgets.active.corner_radius = CornerRadius::same(5);
     ctx.set_visuals(visuals);
 }
 
+/// Lays out single-line text truncated cleanly with `…` when wider than `max_width`.
+fn layout_truncated(
+    painter: &egui::Painter,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    max_width: f32,
+) -> Arc<egui::Galley> {
+    let mut job = LayoutJob::single_section(text.to_string(), TextFormat::simple(font_id, color));
+    job.wrap = TextWrapping::truncate_at_width(max_width.max(1.0));
+    painter.layout_job(job)
+}
+
+/// Draws single-line text with explicit CSS `letter-spacing` centered vertically at `left_center.y`
+/// and returns its total rendered width.
+fn draw_tracked_text(
+    painter: &egui::Painter,
+    left_center: Pos2,
+    text: &str,
+    font_id: FontId,
+    color: Color32,
+    letter_spacing: f32,
+) -> f32 {
+    let mut x = left_center.x;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let galley = painter.layout_no_wrap(ch.to_string(), font_id.clone(), color);
+        let w = galley.size().x;
+        let h = galley.size().y;
+        painter.galley(Pos2::new(x, left_center.y - h * 0.5), galley, color);
+        x += w;
+        if chars.peek().is_some() {
+            x += letter_spacing;
+        }
+    }
+    x - left_center.x
+}
+
+/// Draws a dashed rounded rectangle matching CSS `border: 2px dashed #a7d986; border-radius: 10px`.
+fn draw_dashed_rounded_rect(
+    painter: &egui::Painter,
+    rect: Rect,
+    radius: f32,
+    stroke: Stroke,
+    dash_len: f32,
+    gap_len: f32,
+) {
+    let r = radius.min(rect.width() * 0.5).min(rect.height() * 0.5);
+    let mut pts = Vec::with_capacity(64);
+    let corner_steps = 6usize;
+    let corners = [
+        (
+            Pos2::new(rect.right() - r, rect.top() + r),
+            -std::f32::consts::FRAC_PI_2,
+            0.0_f32,
+        ),
+        (
+            Pos2::new(rect.right() - r, rect.bottom() - r),
+            0.0_f32,
+            std::f32::consts::FRAC_PI_2,
+        ),
+        (
+            Pos2::new(rect.left() + r, rect.bottom() - r),
+            std::f32::consts::FRAC_PI_2,
+            std::f32::consts::PI,
+        ),
+        (
+            Pos2::new(rect.left() + r, rect.top() + r),
+            std::f32::consts::PI,
+            std::f32::consts::PI * 1.5,
+        ),
+    ];
+    for (center, start_a, end_a) in corners {
+        for i in 0..=corner_steps {
+            let t = i as f32 / corner_steps as f32;
+            let a = start_a + (end_a - start_a) * t;
+            pts.push(Pos2::new(center.x + r * a.cos(), center.y + r * a.sin()));
+        }
+    }
+    if let Some(&first) = pts.first() {
+        pts.push(first);
+    }
+
+    let period = dash_len + gap_len;
+    let mut dist = 0.0f32;
+    for pair in pts.windows(2) {
+        let a = pair[0];
+        let b = pair[1];
+        let seg_vec = b - a;
+        let seg_len = seg_vec.length();
+        if seg_len <= 1e-4 {
+            continue;
+        }
+        let dir = seg_vec / seg_len;
+        let mut s = 0.0f32;
+        while s < seg_len {
+            let phase = (dist + s) % period;
+            if phase < dash_len {
+                let run = (dash_len - phase).min(seg_len - s);
+                painter.line_segment([a + dir * s, a + dir * (s + run)], stroke);
+                s += run;
+            } else {
+                let skip = (period - phase).min(seg_len - s);
+                s += skip;
+            }
+        }
+        dist += seg_len;
+    }
+}
+
+fn measure_text_button_width(
+    painter: &egui::Painter,
+    label: &str,
+    font_id: FontId,
+    pad_x: f32,
+) -> f32 {
+    let text_w = painter
+        .layout_no_wrap(label.to_string(), font_id, TEXT_PRIMARY)
+        .size()
+        .x;
+    (text_w + pad_x * 2.0 + 2.0).ceil()
+}
+
+fn measure_icon_button_width(
+    painter: &egui::Painter,
+    label: &str,
+    font_id: FontId,
+    icon_size: f32,
+    gap: f32,
+    pad_x: f32,
+) -> f32 {
+    let text_w = painter
+        .layout_no_wrap(label.to_string(), font_id, TEXT_PRIMARY)
+        .size()
+        .x;
+    (icon_size + gap + text_w + pad_x * 2.0 + 2.0).ceil()
+}
+
+fn paint_primary_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    icon: Icon,
+    icon_size: f32,
+    label: &str,
+    font_size: f32,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.allocate_rect(rect, sense);
+    let bg = if !enabled {
+        Color32::from_rgb(0x5a, 0x6f, 0x4b)
+    } else if resp.hovered() {
+        ACCENT_HOVER
+    } else {
+        ACCENT
+    };
+    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
+    let galley =
+        ui.painter()
+            .layout_no_wrap(label.to_string(), font_semibold(font_size), ACCENT_INK);
+    let gap = 8.0;
+    let content_w = icon_size + gap + galley.size().x;
+    let content_left = rect.center().x - content_w * 0.5;
+    let icon_rect = Rect::from_center_size(
+        Pos2::new(content_left + icon_size * 0.5, rect.center().y),
+        Vec2::splat(icon_size),
+    );
+    draw_icon(ui.painter(), icon_rect, icon, ACCENT_INK);
+    ui.painter().galley(
+        Pos2::new(
+            content_left + icon_size + gap,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
+        ACCENT_INK,
+    );
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_image_badge(
     painter: egui::Painter,
     anchor: Pos2,
@@ -2540,10 +3442,15 @@ fn draw_image_badge(
     chip_bg: Color32,
     chip_text: Color32,
 ) {
-    let galley =
-        painter.layout_no_wrap(label.to_string(), FontId::proportional(11.5), TEXT_PRIMARY);
-    let text_w = galley.size().x.min((max_width - 44.0).max(40.0));
-    let badge_w = 5.0 + 21.0 + 8.0 + text_w + 10.0;
+    let max_text_w = (max_width - 44.0).max(40.0);
+    let galley = layout_truncated(
+        &painter,
+        label,
+        font_regular(11.0),
+        TEXT_PRIMARY,
+        max_text_w,
+    );
+    let badge_w = 5.0 + 21.0 + 8.0 + galley.size().x + 10.0;
     let badge_h = 30.0;
     let rect = if align_right {
         Rect::from_min_size(
@@ -2571,19 +3478,16 @@ fn draw_image_badge(
         chip_rect.center(),
         egui::Align2::CENTER_CENTER,
         letter,
-        FontId::proportional(10.5),
+        font_semibold(10.0),
         chip_text,
     );
 
-    let text_clip = Rect::from_min_max(
-        Pos2::new(chip_rect.right() + 8.0, rect.top()),
-        Pos2::new(rect.right() - 8.0, rect.bottom()),
-    );
-    painter.with_clip_rect(text_clip).text(
-        Pos2::new(chip_rect.right() + 8.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(11.5),
+    painter.galley(
+        Pos2::new(
+            chip_rect.right() + 8.0,
+            rect.center().y - galley.size().y * 0.5,
+        ),
+        galley,
         TEXT_PRIMARY,
     );
 }
@@ -2593,7 +3497,7 @@ fn toolbar_text_button(ui: &mut Ui, label: &str, selected: bool, width: f32) -> 
     let bg = if selected {
         BG_TOOLBAR_SELECTED
     } else if resp.hovered() {
-        BG_BUTTON
+        BG_BUTTON_HOVER
     } else {
         Color32::TRANSPARENT
     };
@@ -2609,7 +3513,7 @@ fn toolbar_text_button(ui: &mut Ui, label: &str, selected: bool, width: f32) -> 
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.0),
+        font_semibold(10.0),
         text_color,
     );
     if resp.hovered() {
@@ -2618,21 +3522,21 @@ fn toolbar_text_button(ui: &mut Ui, label: &str, selected: bool, width: f32) -> 
     resp
 }
 
-fn toolbar_icon_button(ui: &mut Ui, icon: Icon) -> Response {
+fn toolbar_icon_button(ui: &mut Ui, icon: Icon, icon_size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(30.0, 29.0), Sense::click());
     if resp.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(4), BG_BUTTON);
+            .rect_filled(rect, CornerRadius::same(4), BG_BUTTON_HOVER);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     draw_icon(
         ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(15.0)),
+        Rect::from_center_size(rect.center(), Vec2::splat(icon_size)),
         icon,
         if resp.hovered() {
             TEXT_PRIMARY
         } else {
-            TEXT_TOOLBAR
+            TEXT_TOOLBAR_ICON
         },
     );
     resp
@@ -2668,7 +3572,7 @@ fn primary_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> Respon
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(12.0),
+        font_semibold(12.0),
         ACCENT_INK,
     );
     if enabled && resp.hovered() {
@@ -2680,43 +3584,27 @@ fn primary_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> Respon
 fn primary_icon_button(
     ui: &mut Ui,
     icon: Icon,
+    icon_size: f32,
     label: &str,
     size: Vec2,
+    font_size: f32,
     enabled: bool,
 ) -> Response {
-    let sense = if enabled {
-        Sense::click()
-    } else {
-        Sense::hover()
-    };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
-    let bg = if !enabled {
-        Color32::from_rgb(0x5a, 0x6f, 0x4b)
-    } else if resp.hovered() {
-        ACCENT_HOVER
-    } else {
-        ACCENT
-    };
-    ui.painter().rect_filled(rect, CornerRadius::same(6), bg);
-    let icon_rect = Rect::from_center_size(
-        Pos2::new(rect.left() + 20.0, rect.center().y),
-        Vec2::splat(16.0),
-    );
-    draw_icon(ui.painter(), icon_rect, icon, ACCENT_INK);
-    ui.painter().text(
-        Pos2::new(rect.left() + 34.0, rect.center().y),
-        egui::Align2::LEFT_CENTER,
-        label,
-        FontId::proportional(12.0),
-        ACCENT_INK,
-    );
-    if enabled && resp.hovered() {
-        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-    }
-    resp
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    paint_primary_icon_button(ui, rect, icon, icon_size, label, font_size, enabled)
 }
 
 fn secondary_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> Response {
+    secondary_button_styled(ui, label, size, 12.0, enabled)
+}
+
+fn secondary_button_styled(
+    ui: &mut Ui,
+    label: &str,
+    size: Vec2,
+    font_size: f32,
+    enabled: bool,
+) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
@@ -2741,7 +3629,7 @@ fn secondary_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> Resp
         rect.center(),
         egui::Align2::CENTER_CENTER,
         label,
-        FontId::proportional(11.5),
+        font_semibold(font_size),
         text_color,
     );
     if enabled && resp.hovered() {
@@ -2750,28 +3638,53 @@ fn secondary_button(ui: &mut Ui, label: &str, size: Vec2, enabled: bool) -> Resp
     resp
 }
 
-fn icon_close_button(ui: &mut Ui, enabled: bool) -> Response {
+fn icon_close_button(ui: &mut Ui, icon_size: f32, enabled: bool) -> Response {
+    icon_close_button_sized(ui, Vec2::splat(30.0), icon_size, enabled)
+}
+
+fn icon_close_button_sized(ui: &mut Ui, size: Vec2, icon_size: f32, enabled: bool) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), sense);
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
     if enabled && resp.hovered() {
         ui.painter()
-            .rect_filled(rect, CornerRadius::same(5), BG_BUTTON_HOVER);
+            .rect_filled(rect, CornerRadius::same(6), BG_BUTTON_HOVER);
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     draw_icon(
         ui.painter(),
-        Rect::from_center_size(rect.center(), Vec2::splat(14.0)),
+        Rect::from_center_size(rect.center(), Vec2::splat(icon_size)),
         Icon::Close,
         if enabled && resp.hovered() {
             TEXT_PRIMARY
         } else {
-            TEXT_MUTED
+            TEXT_TOOLBAR_ICON
         },
     );
+    resp
+}
+
+fn inline_text_link(ui: &mut Ui, label: &str, font_size: f32) -> Response {
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_regular(font_size), ACCENT);
+    let size = galley.size();
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size.x, 24.0), Sense::click());
+    let text_pos = Pos2::new(rect.left(), rect.center().y - size.y * 0.5);
+    ui.painter().galley(text_pos, galley, ACCENT);
+    if resp.hovered() {
+        ui.painter().line_segment(
+            [
+                Pos2::new(text_pos.x, text_pos.y + size.y),
+                Pos2::new(text_pos.x + size.x, text_pos.y + size.y),
+            ],
+            Stroke::new(1.0_f32, ACCENT),
+        );
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
     resp
 }
 
@@ -2794,29 +3707,25 @@ fn alignment_radio_inline(ui: &mut Ui, label: &str, selected: bool, enabled: boo
     } else {
         Sense::hover()
     };
-    let galley =
-        ui.painter()
-            .layout_no_wrap(label.to_string(), FontId::proportional(12.0), TEXT_PRIMARY);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(24.0 + galley.size().x, 30.0), sense);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_regular(12.0), TEXT_LABEL);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(22.0 + galley.size().x, 32.0), sense);
     let c = Pos2::new(rect.left() + 8.0, rect.center().y);
     ui.painter().circle_stroke(
         c,
-        6.5,
+        7.0,
         Stroke::new(1.5_f32, if selected { ACCENT } else { BORDER_HOVER }),
     );
     if selected {
-        ui.painter().circle_filled(c, 3.4, ACCENT);
+        ui.painter().circle_filled(c, 3.8, ACCENT);
     }
     ui.painter().text(
-        Pos2::new(rect.left() + 21.0, rect.center().y),
+        Pos2::new(rect.left() + 22.0, rect.center().y),
         egui::Align2::LEFT_CENTER,
         label,
-        FontId::proportional(12.0),
-        if selected {
-            TEXT_PRIMARY
-        } else {
-            Color32::from_rgb(0xbf, 0xc3, 0xcb)
-        },
+        font_regular(12.0),
+        if selected { TEXT_PRIMARY } else { TEXT_LABEL },
     );
     if enabled && resp.hovered() {
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -2827,27 +3736,41 @@ fn alignment_radio_inline(ui: &mut Ui, label: &str, selected: bool, enabled: boo
 fn labeled_input(ui: &mut Ui, label: &str, value: &mut String, hint: &str, max_chars: usize) {
     ui.label(
         RichText::new(label)
-            .size(11.5)
-            .color(Color32::from_rgb(0xbf, 0xc3, 0xcb)),
+            .font(font_semibold(12.0))
+            .color(TEXT_LABEL),
     );
-    ui.add_space(4.0);
-    ui.add(
-        egui::TextEdit::singleline(value)
-            .hint_text(hint)
-            .char_limit(max_chars)
-            .desired_width(f32::INFINITY),
-    );
+    ui.add_space(7.0);
+    // Exact CSS `input { border: 1px solid #383c45; background: #111318; border-radius: 5px; padding: 9px 10px; font-size: 13px; }`
+    let mut edit = egui::TextEdit::singleline(value)
+        .font(font_regular(13.0))
+        .text_color(TEXT_PRIMARY)
+        .background_color(BG_INPUT)
+        .margin(Margin::symmetric(10, 9))
+        .min_size(Vec2::new(0.0, 36.0))
+        .vertical_align(Align::Center)
+        .char_limit(max_chars)
+        .desired_width(f32::INFINITY);
+    if !hint.is_empty() {
+        edit = edit.hint_text(RichText::new(hint).color(TEXT_PLACEHOLDER));
+    }
+    ui.add(edit);
 }
 
 fn labeled_multiline(ui: &mut Ui, label: &str, value: &mut String, max_chars: usize) {
     ui.label(
         RichText::new(label)
-            .size(11.5)
-            .color(Color32::from_rgb(0xbf, 0xc3, 0xcb)),
+            .font(font_semibold(12.0))
+            .color(TEXT_LABEL),
     );
-    ui.add_space(4.0);
+    ui.add_space(7.0);
+    // Exact CSS `textarea { border: 1px solid #383c45; background: #111318; border-radius: 5px; padding: 9px 10px; font-size: 13px; }` with rows=3
     ui.add(
         egui::TextEdit::multiline(value)
+            .font(font_regular(13.0))
+            .text_color(TEXT_PRIMARY)
+            .background_color(BG_INPUT)
+            .margin(Margin::symmetric(10, 9))
+            .min_size(Vec2::new(0.0, 76.0))
             .char_limit(max_chars)
             .desired_rows(3)
             .desired_width(f32::INFINITY),
