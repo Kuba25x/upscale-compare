@@ -36,7 +36,7 @@ rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "a
 naga = { version = "24.0", features = ["wgsl-in", "hlsl-out"] }
 
 [profile.release]
-lto = "thin"
-codegen-units = 1
-strip = true
+# Keep standard unstripped multi-CGU release codegen (no `strip = true` / single-CGU LTO
+# packing) so the unsigned Windows PE retains normal MSVC metadata and avoids Defender ML
+# false positives while preserving full `-O3` runtime performance.
 opt-level = 3
