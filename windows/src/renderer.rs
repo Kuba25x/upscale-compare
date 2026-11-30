@@ -8,10 +8,11 @@ pub const IMAGE_SHADER_WGSL: &str = r#"
 struct TileUniforms {
     origin_phys: vec2<f32>,
     tile_size: vec2<f32>,
+    stage_bounds_phys: vec4<f32>,
     phys_scale: f32,
+    top_corner_radius_phys: f32,
     nearest: u32,
     _pad0: u32,
-    _pad1: u32,
 };
 
 @group(0) @binding(0) var<uniform> u: TileUniforms;
@@ -41,16 +42,38 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     if (src_px.x < 0.0 || src_px.y < 0.0 || src_px.x >= u.tile_size.x || src_px.y >= u.tile_size.y) {
         discard;
     }
+
+    // Clip only the upper-left and upper-right rounded corners of the stage (matching CSS
+    // `.viewer-content { border-radius: 5px 5px 0 0; overflow: hidden; }`). Bottom corners
+    // remain sharp 90° and all pixels outside the two top-corner arcs stay untouched.
+    var corner_alpha = 1.0;
+    let r = u.top_corner_radius_phys;
+    if (r > 0.0 && frag_pos.y < u.stage_bounds_phys.y + r) {
+        if (frag_pos.x < u.stage_bounds_phys.x + r) {
+            let d = length(frag_pos.xy - vec2<f32>(u.stage_bounds_phys.x + r, u.stage_bounds_phys.y + r)) - r;
+            corner_alpha = clamp(0.5 - d, 0.0, 1.0);
+        } else if (frag_pos.x > u.stage_bounds_phys.z - r) {
+            let d = length(frag_pos.xy - vec2<f32>(u.stage_bounds_phys.z - r, u.stage_bounds_phys.y + r)) - r;
+            corner_alpha = clamp(0.5 - d, 0.0, 1.0);
+        }
+        if (corner_alpha <= 0.0) {
+            discard;
+        }
+    }
+
+    var color: vec4<f32>;
     if (u.nearest != 0u) {
         let coord = clamp(
             vec2<i32>(floor(src_px)),
             vec2<i32>(0, 0),
             vec2<i32>(u.tile_size) - vec2<i32>(1, 1),
         );
-        return textureLoad(t_image, coord, 0);
+        color = textureLoad(t_image, coord, 0);
+    } else {
+        let uv = src_px / u.tile_size;
+        color = textureSampleLevel(t_image, s_linear, uv, 0.0);
     }
-    let uv = src_px / u.tile_size;
-    return textureSampleLevel(t_image, s_linear, uv, 0.0);
+    return vec4<f32>(color.rgb, color.a * corner_alpha);
 }
 "#;
 
@@ -107,10 +130,11 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
 struct TileUniforms {
     origin_phys: [f32; 2],
     tile_size: [f32; 2],
+    stage_bounds_phys: [f32; 4],
     phys_scale: f32,
+    top_corner_radius_phys: f32,
     nearest: u32,
     _pad0: u32,
-    _pad1: u32,
 }
 
 #[repr(C)]
@@ -780,6 +804,8 @@ pub struct ImageLayerDraw {
 /// Pure 1:1 physical-pixel comparison image renderer used during normal (non-modal) viewing.
 pub struct ComparisonPaintCallback {
     pub layers: Vec<ImageLayerDraw>,
+    pub stage_rect: egui::Rect,
+    pub top_corner_radius: f32,
 }
 
 impl CallbackTrait for ComparisonPaintCallback {
@@ -802,6 +828,14 @@ impl CallbackTrait for ComparisonPaintCallback {
         store.prepared_draws.clear();
         store.prepared_blur_blit = None;
         store.blur_resources = None;
+
+        let stage_bounds_phys = [
+            (self.stage_rect.min.x as f64 * ppp) as f32,
+            (self.stage_rect.min.y as f64 * ppp) as f32,
+            (self.stage_rect.max.x as f64 * ppp) as f32,
+            (self.stage_rect.max.y as f64 * ppp) as f32,
+        ];
+        let top_corner_radius_phys = (self.top_corner_radius as f64 * ppp) as f32;
 
         let GpuImageStore {
             uniform_bgl,
@@ -848,10 +882,11 @@ impl CallbackTrait for ComparisonPaintCallback {
                 let uniforms = TileUniforms {
                     origin_phys: [tile_origin_x as f32, tile_origin_y as f32],
                     tile_size: [tile.width as f32, tile.height as f32],
+                    stage_bounds_phys,
                     phys_scale: layer.transform.phys_scale as f32,
+                    top_corner_radius_phys,
                     nearest: u32::from(layer.transform.nearest),
                     _pad0: 0,
-                    _pad1: 0,
                 };
                 queue.write_buffer(
                     &uniform_pool[slot_index].buffer,
@@ -970,6 +1005,7 @@ pub struct FullUiBackdropBlurCallback {
     pub before_stage: Vec<egui::epaint::ClippedPrimitive>,
     pub stage_layers: Vec<ImageLayerDraw>,
     pub stage_rect: egui::Rect,
+    pub top_corner_radius: f32,
     pub after_stage: Vec<egui::epaint::ClippedPrimitive>,
     pub font_image: Option<egui::epaint::FontImage>,
     pub font_gen: u64,
@@ -1004,6 +1040,14 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
         let half_scale = 0.5f64;
         let off_w = ((screen_w as f64 * half_scale).ceil() as u32).max(1);
         let off_h = ((screen_h as f64 * half_scale).ceil() as u32).max(1);
+
+        let stage_bounds_half = [
+            (self.stage_rect.min.x as f64 * ppp * half_scale) as f32,
+            (self.stage_rect.min.y as f64 * ppp * half_scale) as f32,
+            (self.stage_rect.max.x as f64 * ppp * half_scale) as f32,
+            (self.stage_rect.max.y as f64 * ppp * half_scale) as f32,
+        ];
+        let top_corner_radius_half = (self.top_corner_radius as f64 * ppp * half_scale) as f32;
 
         match store.blur_resources.as_mut() {
             Some(blur) => {
@@ -1107,11 +1151,12 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
                 let uniforms = TileUniforms {
                     origin_phys: [tile_origin_x as f32, tile_origin_y as f32],
                     tile_size: [tile.width as f32, tile.height as f32],
+                    stage_bounds_phys: stage_bounds_half,
                     phys_scale: phys_scale_h as f32,
+                    top_corner_radius_phys: top_corner_radius_half,
                     // Always use linear sampling when downsampling into the blur buffer.
                     nearest: 0,
                     _pad0: 0,
-                    _pad1: 0,
                 };
                 queue.write_buffer(
                     &uniform_pool[slot_index].buffer,

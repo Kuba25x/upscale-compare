@@ -13,6 +13,7 @@ use crate::session::{
     default_session_path, load_session_from, BackgroundSessionWriter, SavedSession,
 };
 use crate::state::ComparisonState;
+use crate::win32_move::{set_pan_cursor, PanCursor};
 use eframe::egui::epaint::text::TextWrapping;
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob};
 use eframe::egui::{
@@ -103,6 +104,9 @@ const LOADING_TEXT: Color32 = Color32::from_rgb(0xc8, 0xe4, 0xb7);
 
 const SOURCE_URL: &str = "https://github.com/Kuba25x/upscale-compare";
 const SEMIBOLD_FAMILY: &str = "semibold";
+/// Inner top-corner clip radius for the comparison stage (`5px` outer border-radius minus
+/// `1px` `.viewer-content` border = `4px`, matching CSS `border-radius: 5px 5px 0 0; overflow: hidden`).
+const STAGE_TOP_CORNER_RADIUS: f32 = 4.0;
 
 fn font_regular(size: f32) -> FontId {
     FontId::proportional(size)
@@ -251,6 +255,7 @@ pub struct UpscaleCompareApp {
     inline_rename: Option<InlineRename>,
     open_slot_menu: Option<usize>,
     divider_drag: Option<DividerDrag>,
+    desired_pan_cursor: PanCursor,
     fullscreen: bool,
     last_stage_rect: Rect,
     session_path: Option<PathBuf>,
@@ -297,6 +302,7 @@ impl UpscaleCompareApp {
             inline_rename: None,
             open_slot_menu: None,
             divider_drag: None,
+            desired_pan_cursor: PanCursor::Default,
             fullscreen: false,
             last_stage_rect: Rect::from_min_size(Pos2::ZERO, Vec2::new(1000.0, 600.0)),
             session_path,
@@ -1195,18 +1201,6 @@ impl UpscaleCompareApp {
         };
         ui.painter()
             .rect_filled(outer_rect, stage_corners, BG_STAGE);
-        // Extend the stroked frame +2px past outer_rect.bottom() while clipping to outer_rect
-        // so left, top, rounded top corners, and right borders render crisply with border-bottom: 0.
-        let stroke_rect = Rect::from_min_max(
-            outer_rect.min,
-            Pos2::new(outer_rect.right(), outer_rect.bottom() + 2.0),
-        );
-        ui.painter_at(outer_rect).rect_stroke(
-            stroke_rect,
-            stage_corners,
-            Stroke::new(1.0_f32, BORDER_STAGE),
-            StrokeKind::Inside,
-        );
 
         let dpr = ui.ctx().pixels_per_point() as f64;
         let stage_size = Size::new(stage_rect.width() as f64, stage_rect.height() as f64);
@@ -1304,79 +1298,101 @@ impl UpscaleCompareApp {
             }
 
             // Stage pan & double-click (when not dragging divider or clicking toolbar)
-            if self.divider_drag.is_none() && !over_toolbar {
-                if stage_resp.dragged_by(egui::PointerButton::Primary) {
-                    let press_on_toolbar = ui.ctx().input(|i| {
-                        i.pointer
-                            .press_origin()
-                            .is_some_and(|p| toolbar_rect.contains(p))
-                    });
-                    if !press_on_toolbar {
+            if self.divider_drag.is_none() {
+                let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
+                let press_on_toolbar = ui.ctx().input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .is_some_and(|p| toolbar_rect.contains(p))
+                });
+                let stage_pan_active = !press_on_toolbar
+                    && (stage_resp.dragged_by(egui::PointerButton::Primary)
+                        || (stage_resp.is_pointer_button_down_on() && primary_down));
+
+                if stage_pan_active {
+                    if stage_resp.dragged_by(egui::PointerButton::Primary) {
                         let delta = stage_resp.drag_delta();
                         if delta != Vec2::ZERO {
                             self.state
                                 .pan(Point::new(delta.x as f64, delta.y as f64), panel, dpr);
                             self.last_session_dirty = Some(Instant::now());
                         }
+                    }
+                    #[cfg(target_os = "windows")]
+                    {
+                        self.desired_pan_cursor = PanCursor::Grabbing;
+                    }
+                    #[cfg(not(target_os = "windows"))]
+                    {
                         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                     }
-                } else if over_divider {
-                    ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
-                } else if stage_resp.hovered() {
-                    ui.ctx().set_cursor_icon(CursorIcon::Grab);
-                }
+                } else if !over_toolbar {
+                    if over_divider {
+                        ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
+                    } else if stage_resp.hovered() {
+                        #[cfg(target_os = "windows")]
+                        {
+                            self.desired_pan_cursor = PanCursor::Grab;
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            ui.ctx().set_cursor_icon(CursorIcon::Grab);
+                        }
+                    }
 
-                if stage_resp.double_clicked() && !over_divider {
-                    let next = if self
-                        .state
-                        .config
-                        .view
-                        .zoom
-                        .is_some_and(|z| (z - 1.0).abs() < 1e-6)
-                    {
-                        None
-                    } else {
-                        Some(1.0)
-                    };
-                    self.state.set_zoom(next);
-                    self.last_session_dirty = Some(Instant::now());
-                }
-
-                // Smooth cursor-anchored mouse wheel & trackpad pinch zoom
-                if let Some(pos) = pointer_pos {
-                    if stage_rect.contains(pos) {
-                        let (scroll_y, pinch_zoom) = ui
-                            .ctx()
-                            .input(|i| (i.raw_scroll_delta.y as f64, i.zoom_delta() as f64));
-                        let zoom_mul = if (pinch_zoom - 1.0).abs() > 1e-4 {
-                            pinch_zoom
-                        } else if scroll_y.abs() > 1e-4 {
-                            (scroll_y * 0.0028).exp()
+                    if stage_resp.double_clicked() && !over_divider {
+                        let next = if self
+                            .state
+                            .config
+                            .view
+                            .zoom
+                            .is_some_and(|z| (z - 1.0).abs() < 1e-6)
+                        {
+                            None
                         } else {
-                            1.0
+                            Some(1.0)
                         };
-                        if (zoom_mul - 1.0).abs() > 1e-4 {
-                            let mut local_x = (pos.x - stage_rect.left()) as f64;
-                            let right_panel = mode == CompareMode::Side && local_x > panel.width;
-                            if right_panel {
-                                local_x -= panel.width + 1.0;
+                        self.state.set_zoom(next);
+                        self.last_session_dirty = Some(Instant::now());
+                    }
+
+                    // Smooth cursor-anchored mouse wheel & trackpad pinch zoom
+                    if let Some(pos) = pointer_pos {
+                        if stage_rect.contains(pos) {
+                            let (scroll_y, pinch_zoom) = ui
+                                .ctx()
+                                .input(|i| (i.raw_scroll_delta.y as f64, i.zoom_delta() as f64));
+                            let zoom_mul = if (pinch_zoom - 1.0).abs() > 1e-4 {
+                                pinch_zoom
+                            } else if scroll_y.abs() > 1e-4 {
+                                (scroll_y * 0.0028).exp()
+                            } else {
+                                1.0
+                            };
+                            if (zoom_mul - 1.0).abs() > 1e-4 {
+                                let mut local_x = (pos.x - stage_rect.left()) as f64;
+                                let right_panel =
+                                    mode == CompareMode::Side && local_x > panel.width;
+                                if right_panel {
+                                    local_x -= panel.width + 1.0;
+                                }
+                                let offset = Point::new(
+                                    local_x - panel.width / 2.0,
+                                    (pos.y - stage_rect.top()) as f64 - panel.height / 2.0,
+                                );
+                                let panel_pos = Point::new(
+                                    stage_rect.left() as f64
+                                        + if right_panel { panel.width + 1.0 } else { 0.0 },
+                                    stage_rect.top() as f64,
+                                );
+                                self.state
+                                    .wheel_zoom(zoom_mul, offset, panel, panel_pos, dpr);
+                                self.last_session_dirty = Some(Instant::now());
                             }
-                            let offset = Point::new(
-                                local_x - panel.width / 2.0,
-                                (pos.y - stage_rect.top()) as f64 - panel.height / 2.0,
-                            );
-                            let panel_pos = Point::new(
-                                stage_rect.left() as f64
-                                    + if right_panel { panel.width + 1.0 } else { 0.0 },
-                                stage_rect.top() as f64,
-                            );
-                            self.state
-                                .wheel_zoom(zoom_mul, offset, panel, panel_pos, dpr);
-                            self.last_session_dirty = Some(Instant::now());
                         }
                     }
                 }
-            } else if self.divider_drag.is_some() {
+            } else {
                 ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
             }
         }
@@ -1481,31 +1497,73 @@ impl UpscaleCompareApp {
             self.pending_backdrop_stage_layers = Some(layers.clone());
             ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                 stage_rect,
-                ComparisonPaintCallback { layers },
+                ComparisonPaintCallback {
+                    layers,
+                    stage_rect,
+                    top_corner_radius: STAGE_TOP_CORNER_RADIUS,
+                },
             ));
         }
+
+        // Draw the 1px rounded stage border AFTER the image callback so it wraps cleanly
+        // around the shader-clipped top-left and top-right rounded corners (border-bottom: 0).
+        let stroke_rect = Rect::from_min_max(
+            outer_rect.min,
+            Pos2::new(outer_rect.right(), outer_rect.bottom() + 2.0),
+        );
+        ui.painter_at(outer_rect).rect_stroke(
+            stroke_rect,
+            stage_corners,
+            Stroke::new(1.0_f32, BORDER_STAGE),
+            StrokeKind::Inside,
+        );
 
         // Draw Split Divider line & circular handle on top of images using the exact same split_x
         if mode == CompareMode::Split {
             let line_x = split_x;
             let painter = ui.painter_at(stage_rect);
-            // Subtle dark halo behind 1px divider line for contrast on bright screenshots
-            painter.line_segment(
-                [
-                    Pos2::new(line_x, stage_rect.top()),
-                    Pos2::new(line_x, stage_rect.bottom()),
-                ],
-                Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 0x55)),
-            );
-            painter.line_segment(
-                [
-                    Pos2::new(line_x, stage_rect.top()),
-                    Pos2::new(line_x, stage_rect.bottom()),
-                ],
-                Stroke::new(1.0_f32, DIVIDER_LINE),
-            );
-
             let hc = Pos2::new(line_x, stage_rect.center().y);
+
+            // Split the vertical divider line into top and bottom segments terminating at the
+            // circular handle rim so no vertical line cuts through the translucent handle fill.
+            let top_end = (hc.y - handle_radius).max(stage_rect.top());
+            let bottom_start = (hc.y + handle_radius).min(stage_rect.bottom());
+            let halo_stroke = Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 0x55));
+            let line_stroke = Stroke::new(1.0_f32, DIVIDER_LINE);
+
+            if top_end > stage_rect.top() {
+                painter.line_segment(
+                    [
+                        Pos2::new(line_x, stage_rect.top()),
+                        Pos2::new(line_x, top_end),
+                    ],
+                    halo_stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(line_x, stage_rect.top()),
+                        Pos2::new(line_x, (top_end + 0.5).min(hc.y)),
+                    ],
+                    line_stroke,
+                );
+            }
+            if bottom_start < stage_rect.bottom() {
+                painter.line_segment(
+                    [
+                        Pos2::new(line_x, bottom_start),
+                        Pos2::new(line_x, stage_rect.bottom()),
+                    ],
+                    halo_stroke,
+                );
+                painter.line_segment(
+                    [
+                        Pos2::new(line_x, (bottom_start - 0.5).max(hc.y)),
+                        Pos2::new(line_x, stage_rect.bottom()),
+                    ],
+                    line_stroke,
+                );
+            }
+
             let handle_bg = if !modal_open && (self.divider_drag.is_some() || over_divider) {
                 BG_HANDLE_HOVER
             } else {
@@ -1521,15 +1579,23 @@ impl UpscaleCompareApp {
                 Rect::from_center_size(hc, Vec2::splat(handle_radius * 2.0)),
                 CornerRadius::same(20),
             ));
-            painter.circle(
+            // Match CSS `.divider-handle` (`width: 40px; height: 40px; box-sizing: border-box;
+            // border: 1.5px solid #eef6e5; background: #1c211bd9;`). Because epaint strokes
+            // circles outside `radius`, inset the stroke radius so the outer rim stays strictly
+            // at 40px diameter with a crisp, subtle ring matching the desktop web render.
+            let ring_stroke_w = 1.15_f32;
+            painter.circle_filled(hc, handle_radius - 0.5, handle_bg);
+            painter.circle_stroke(
                 hc,
-                handle_radius,
-                handle_bg,
-                Stroke::new(1.5_f32, Color32::from_rgb(0xee, 0xf6, 0xe5)),
+                handle_radius - ring_stroke_w,
+                Stroke::new(
+                    ring_stroke_w,
+                    Color32::from_rgba_unmultiplied(0xee, 0xf6, 0xe5, 0xdd),
+                ),
             );
             // Match Viewer.tsx `<ChevronLeft size={16} />` + `gap: 2px` + `<ChevronRight size={16} />`
-            let left_chev = Rect::from_center_size(hc - Vec2::new(9.0, 0.0), Vec2::splat(16.0));
-            let right_chev = Rect::from_center_size(hc + Vec2::new(9.0, 0.0), Vec2::splat(16.0));
+            let left_chev = Rect::from_center_size(hc - Vec2::new(9.25, 0.0), Vec2::splat(16.0));
+            let right_chev = Rect::from_center_size(hc + Vec2::new(9.25, 0.0), Vec2::splat(16.0));
             let chev_col = Color32::from_rgb(0xee, 0xf6, 0xe5);
             draw_icon(&painter, left_chev, Icon::ChevronLeft, chev_col);
             draw_icon(&painter, right_chev, Icon::ChevronRight, chev_col);
@@ -2042,9 +2108,12 @@ impl UpscaleCompareApp {
                 );
                 let row_w = (menu_rect.width() - 8.0).max(80.0); // 3px padding + 1px border per side
 
-                let area_resp = egui::Area::new(Id::new(("slot_choice_menu", slot)))
+                let menu_id = Id::new(("slot_choice_menu", slot));
+                let menu_was_sized = ui.ctx().memory(|m| m.area_rect(menu_id).is_some());
+                let area_resp = egui::Area::new(menu_id)
                     .fixed_pos(menu_rect.min)
                     .order(Order::Foreground)
+                    .fade_in(false)
                     .show(ui.ctx(), |ui| {
                         Frame::new()
                             .fill(BG_SURFACE)
@@ -2115,6 +2184,9 @@ impl UpscaleCompareApp {
                                 }
                             });
                     });
+                if !menu_was_sized {
+                    ui.ctx().request_discard("slot menu sizing pass");
+                }
 
                 if ui.ctx().input(|i| i.pointer.any_click())
                     && !area_resp.response.hovered()
@@ -2197,11 +2269,15 @@ impl UpscaleCompareApp {
             None
         };
 
+        let modal_before = self.modal.clone();
         let screen = ctx.screen_rect();
         let stage_rect = self.last_stage_rect.intersect(screen);
-        let backdrop_resp = egui::Area::new(Id::new("modal_backdrop"))
+        let backdrop_id = Id::new("modal_backdrop");
+        let backdrop_was_sized = ctx.memory(|m| m.area_rect(backdrop_id).is_some());
+        let backdrop_resp = egui::Area::new(backdrop_id)
             .fixed_pos(screen.min)
             .order(Order::Middle)
+            .fade_in(false)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
                 ui.painter().add(egui_wgpu::Callback::new_paint_callback(
@@ -2210,6 +2286,7 @@ impl UpscaleCompareApp {
                         before_stage,
                         stage_layers,
                         stage_rect,
+                        top_corner_radius: STAGE_TOP_CORNER_RADIUS,
                         after_stage,
                         font_image,
                         font_gen: self.backdrop_font_gen,
@@ -2223,6 +2300,9 @@ impl UpscaleCompareApp {
                 resp
             })
             .inner;
+        if !backdrop_was_sized {
+            ctx.request_discard("modal backdrop sizing pass");
+        }
 
         let modal_key = active_modal.key();
         let reset_scroll = self.last_modal_key != Some(modal_key);
@@ -2245,9 +2325,6 @@ impl UpscaleCompareApp {
                 }
             },
         );
-        if !ctx.will_discard() {
-            self.last_modal_key = Some(modal_key);
-        }
 
         if modal_resp.close_clicked || (backdrop_resp.clicked() && !modal_resp.hovered) {
             match self.modal.clone() {
@@ -2266,6 +2343,18 @@ impl UpscaleCompareApp {
                 }
                 _ => self.modal = None,
             }
+        }
+
+        if self.modal != modal_before {
+            if self.modal.is_none() && self.last_modal_key.take().is_some() {
+                GpuImageStore::release_backdrop_blur(&self.render_state);
+            }
+            ctx.request_discard("modal state transition");
+            if !ctx.will_discard() {
+                ctx.request_repaint();
+            }
+        } else if !ctx.will_discard() {
+            self.last_modal_key = Some(modal_key);
         }
     }
 
@@ -2939,6 +3028,7 @@ impl UpscaleCompareApp {
             egui::Area::new(Id::new("loading_pill"))
                 .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 78.0))
                 .order(Order::Foreground)
+                .fade_in(false)
                 .show(ctx, |ui| {
                     Frame::new()
                         .fill(LOADING_BG)
@@ -2966,6 +3056,7 @@ impl UpscaleCompareApp {
                 egui::Area::new(Id::new("error_toast"))
                     .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -96.0))
                     .order(Order::Foreground)
+                    .fade_in(false)
                     .show(ctx, |ui| {
                         Frame::new()
                             .fill(TOAST_ERR_BG)
@@ -3011,6 +3102,7 @@ impl UpscaleCompareApp {
                 .fixed_pos(screen.min)
                 .order(Order::Tooltip)
                 .interactable(false)
+                .fade_in(false)
                 .show(ctx, |ui| {
                     let (rect, _) = ui.allocate_exact_size(screen.size(), Sense::hover());
                     ui.painter().rect_filled(
@@ -3063,6 +3155,7 @@ impl eframe::App for UpscaleCompareApp {
             self.fullscreen = fs;
         }
 
+        self.desired_pan_cursor = PanCursor::Default;
         self.pending_backdrop_stage_layers = None;
         let cur_ppp = ctx.pixels_per_point();
         if (cur_ppp - self.last_ppp).abs() > 1e-4 {
@@ -3087,6 +3180,17 @@ impl eframe::App for UpscaleCompareApp {
         self.render_modals(ctx);
         self.render_overlays(ctx);
         self.maybe_debounce_session_save(ctx);
+
+        if !ctx.will_discard() {
+            let pan_cursor = if self.modal.is_some() {
+                PanCursor::Default
+            } else {
+                self.desired_pan_cursor
+            };
+            let pointer_in_window =
+                ctx.input(|i| i.pointer.hover_pos().is_some() || i.pointer.primary_down());
+            set_pan_cursor(pan_cursor, pointer_in_window);
+        }
     }
 
     fn on_exit(&mut self) {
@@ -3119,6 +3223,8 @@ pub struct ModalCardResponse {
 ///   height ratchet so a modal can always expand up to `max_modal_h` when its content grows,
 ///   while `auto_shrink([false, true])` still collapses tightly to `content_size.y` whenever
 ///   the content fits without a scrollbar.
+/// - `.fade_in(false)` plus `ctx.request_discard` on the initial sizing pass or dynamic size
+///   change guarantees instant, 100%-opaque modal opens and switches in a single presented frame.
 pub fn show_modal_card(
     ctx: &egui::Context,
     modal_key: &'static str,
@@ -3143,6 +3249,7 @@ pub fn show_modal_card(
         .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
         .default_size(Vec2::new(modal_w, max_modal_h))
         .order(Order::Foreground)
+        .fade_in(false)
         .show(ctx, |ui| {
             Frame::new()
                 .fill(BG_MODAL)
@@ -3198,10 +3305,17 @@ pub fn show_modal_card(
         });
 
     let cur_rect = window_resp.response.rect;
-    if let Some(prev) = prev_size {
-        if (prev.x - cur_rect.width()).abs() > 0.5 || (prev.y - cur_rect.height()).abs() > 0.5 {
-            // Re-center immediately when dynamic content (e.g. adding/removing images)
-            // or a viewport resize changes the modal's dimensions.
+    let needs_layout_pass = match prev_size {
+        None => true,
+        Some(prev) => {
+            (prev.x - cur_rect.width()).abs() > 0.5 || (prev.y - cur_rect.height()).abs() > 0.5
+        }
+    };
+    if needs_layout_pass {
+        // Complete the initial sizing pass or re-center after a dynamic height/viewport
+        // change within the same frame so modals appear instantaneously with zero flicker.
+        ctx.request_discard("modal layout pass");
+        if !ctx.will_discard() {
             ctx.request_repaint();
         }
     }
@@ -3347,7 +3461,7 @@ pub fn configure_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-fn configure_visuals(ctx: &egui::Context) {
+pub fn configure_visuals(ctx: &egui::Context) {
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_ROOT;
     visuals.window_fill = BG_MODAL;
@@ -3363,6 +3477,12 @@ fn configure_visuals(ctx: &egui::Context) {
     visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.widgets.active.corner_radius = CornerRadius::same(5);
     ctx.set_visuals(visuals);
+    // Allow up to 3 UI passes per frame so switching directly from one modal to a
+    // never-before-opened modal completes state switch + sizing pass + centered render
+    // within a single presented frame (zero blank-backdrop or transition flicker).
+    ctx.options_mut(|o| {
+        o.max_passes = std::num::NonZeroUsize::new(3).expect("3 is non-zero");
+    });
 }
 
 /// Lays out single-line text truncated cleanly with `…` when wider than `max_width`.

@@ -31,11 +31,17 @@ fn main() {
     let version_comma = format!("{major},{minor},{patch},0");
 
     let ico_path = out_dir.join("app.ico");
+    let grab_cur_path = out_dir.join("grab.cur");
+    let grabbing_cur_path = out_dir.join("grabbing.cur");
     let manifest_path = out_dir.join("app.manifest");
     let rc_path = out_dir.join("app.rc");
 
     fs::write(&ico_path, build_brand_ico(&[16, 32, 48, 64]))
         .expect("failed to write Windows application icon");
+    fs::write(&grab_cur_path, build_hand_cur(&[32, 40, 48, 64], false))
+        .expect("failed to write Windows grab cursor");
+    fs::write(&grabbing_cur_path, build_hand_cur(&[32, 40, 48, 64], true))
+        .expect("failed to write Windows grabbing cursor");
     fs::write(&manifest_path, build_manifest(&version_dot))
         .expect("failed to write Windows application manifest");
     fs::write(&rc_path, build_rc(&version_dot, &version_comma))
@@ -102,6 +108,8 @@ fn build_manifest(version_dot: &str) -> String {
 fn build_rc(version_dot: &str, version_comma: &str) -> String {
     format!(
         r#"1 ICON "app.ico"
+101 CURSOR "grab.cur"
+102 CURSOR "grabbing.cur"
 1 24 "app.manifest"
 
 1 VERSIONINFO
@@ -273,7 +281,8 @@ fn find_in_path(program: &str) -> Option<PathBuf> {
 fn build_brand_ico(sizes: &[u32]) -> Vec<u8> {
     let mut payloads: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
     for &size in sizes {
-        payloads.push((size, encode_ico_dib(size)));
+        let rgba = render_brand_rgba(size);
+        payloads.push((size, encode_rgba_dib(size, &rgba)));
     }
 
     let header_size = 6 + 16 * payloads.len();
@@ -306,14 +315,53 @@ fn build_brand_ico(sizes: &[u32]) -> Vec<u8> {
     ico
 }
 
-fn encode_ico_dib(size: u32) -> Vec<u8> {
-    let rgba = render_brand_rgba(size);
+/// Builds a standard multi-resolution 32-bit BGRA `.cur` cursor file for CSS `grab`
+/// (open hand, `closed = false`) or `grabbing` (closed grasping hand, `closed = true`).
+fn build_hand_cur(sizes: &[u32], closed: bool) -> Vec<u8> {
+    let mut payloads: Vec<(u32, Vec<u8>)> = Vec::with_capacity(sizes.len());
+    for &size in sizes {
+        let rgba = render_hand_cursor_rgba(size, closed);
+        payloads.push((size, encode_rgba_dib(size, &rgba)));
+    }
+
+    let header_size = 6 + 16 * payloads.len();
+    let total_size = header_size + payloads.iter().map(|(_, p)| p.len()).sum::<usize>();
+    let mut cur = Vec::with_capacity(total_size);
+
+    // ICONDIR (idType = 2 for Win32 CUR resources)
+    cur.extend_from_slice(&0u16.to_le_bytes()); // reserved
+    cur.extend_from_slice(&2u16.to_le_bytes()); // type = CUR
+    cur.extend_from_slice(&(payloads.len() as u16).to_le_bytes());
+
+    let mut offset = header_size as u32;
+    for (size, payload) in &payloads {
+        let dim = if *size >= 256 { 0u8 } else { *size as u8 };
+        let hotspot = (*size / 2) as u16;
+        cur.push(dim); // width
+        cur.push(dim); // height
+        cur.push(0); // color count
+        cur.push(0); // reserved
+        cur.extend_from_slice(&hotspot.to_le_bytes()); // xHotspot
+        cur.extend_from_slice(&hotspot.to_le_bytes()); // yHotspot
+        cur.extend_from_slice(&(payload.len() as u32).to_le_bytes());
+        cur.extend_from_slice(&offset.to_le_bytes());
+        offset += payload.len() as u32;
+    }
+
+    for (_, payload) in payloads {
+        cur.extend_from_slice(&payload);
+    }
+
+    cur
+}
+
+fn encode_rgba_dib(size: u32, rgba: &[u8]) -> Vec<u8> {
     let and_row_bytes = size.div_ceil(32) * 4;
     let and_mask_len = (and_row_bytes * size) as usize;
     let xor_len = (size * size * 4) as usize;
 
     let mut buf = Vec::with_capacity(40 + xor_len + and_mask_len);
-    // BITMAPINFOHEADER (40 bytes); biHeight is doubled for XOR + AND masks per ICO spec.
+    // BITMAPINFOHEADER (40 bytes); biHeight is doubled for XOR + AND masks per ICO/CUR spec.
     buf.extend_from_slice(&40u32.to_le_bytes());
     buf.extend_from_slice(&(size as i32).to_le_bytes());
     buf.extend_from_slice(&((size * 2) as i32).to_le_bytes());
@@ -350,6 +398,109 @@ fn encode_ico_dib(size: u32) -> Vec<u8> {
     }
 
     buf
+}
+
+fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let wx = px - ax;
+    let wy = py - ay;
+    let c1 = vx * wx + vy * wy;
+    if c1 <= 0.0 {
+        return (px - ax).hypot(py - ay);
+    }
+    let c2 = vx * vx + vy * vy;
+    if c2 <= c1 {
+        return (px - bx).hypot(py - by);
+    }
+    let t = c1 / c2;
+    (px - (ax + t * vx)).hypot(py - (ay + t * vy))
+}
+
+fn capsule_sdf(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> f32 {
+    seg_dist(px, py, ax, ay, bx, by) - r
+}
+
+fn rbox_sdf(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
+    let qx = (px - cx).abs() - (hx - r);
+    let qy = (py - cy).abs() - (hy - r);
+    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+}
+
+fn smin(a: f32, b: f32, k: f32) -> f32 {
+    let h = (k - (a - b).abs()).max(0.0) / k;
+    a.min(b) - h * h * k * 0.25
+}
+
+fn grab_hand_sdf(u: f32, v: f32) -> (f32, f32) {
+    let palm = rbox_sdf(u, v, 16.5, 19.6, 5.2, 4.4, 3.0);
+    let wrist = rbox_sdf(u, v, 16.8, 22.8, 3.8, 2.5, 1.6);
+    let body = smin(palm, wrist, 1.8);
+
+    let thumb = capsule_sdf(u, v, 12.2, 20.6, 8.3, 15.6, 1.55);
+    let f1 = capsule_sdf(u, v, 12.4, 16.2, 11.4, 8.5, 1.45);
+    let f2 = capsule_sdf(u, v, 15.5, 15.8, 15.3, 7.0, 1.45);
+    let f3 = capsule_sdf(u, v, 18.6, 16.0, 19.0, 7.9, 1.45);
+    let f4 = capsule_sdf(u, v, 21.5, 17.2, 22.2, 10.6, 1.38);
+
+    let d = smin(body, thumb, 1.2).min(f1).min(f2).min(f3).min(f4);
+    let creases = seg_dist(u, v, 13.85, 12.0, 14.0, 16.4)
+        .min(seg_dist(u, v, 17.05, 11.5, 17.05, 16.4))
+        .min(seg_dist(u, v, 20.1, 12.4, 20.0, 17.0));
+    (d, creases)
+}
+
+fn grabbing_hand_sdf(u: f32, v: f32) -> (f32, f32) {
+    let palm = rbox_sdf(u, v, 16.4, 18.6, 5.1, 3.9, 2.8);
+    let wrist = rbox_sdf(u, v, 16.6, 21.4, 3.7, 2.2, 1.5);
+    let body = smin(palm, wrist, 1.6);
+
+    let thumb = capsule_sdf(u, v, 12.0, 19.4, 9.6, 15.3, 1.55);
+    let k1 = capsule_sdf(u, v, 12.2, 15.2, 12.2, 12.2, 1.55);
+    let k2 = capsule_sdf(u, v, 15.2, 14.9, 15.2, 11.6, 1.55);
+    let k3 = capsule_sdf(u, v, 18.2, 15.1, 18.2, 12.0, 1.55);
+    let k4 = capsule_sdf(u, v, 21.0, 15.9, 21.0, 13.3, 1.45);
+
+    let d = smin(body, thumb, 1.0).min(k1).min(k2).min(k3).min(k4);
+    let creases = seg_dist(u, v, 13.7, 12.1, 13.7, 15.7)
+        .min(seg_dist(u, v, 16.7, 11.8, 16.7, 15.6))
+        .min(seg_dist(u, v, 19.65, 12.4, 19.65, 16.0))
+        .min(seg_dist(u, v, 11.3, 15.6, 12.5, 18.0));
+    (d, creases)
+}
+
+fn render_hand_cursor_rgba(size: u32, closed: bool) -> Vec<u8> {
+    let mut rgba = vec![0u8; (size * size * 4) as usize];
+    let scale = 32.0 / size as f32;
+    let outline_w = 1.45_f32;
+    let crease_r = 0.55_f32;
+    let aa = 0.85 * scale;
+
+    for y in 0..size {
+        for x in 0..size {
+            let u = (x as f32 + 0.5) * scale;
+            let v = (y as f32 + 0.5) * scale;
+            let (d, crease) = if closed {
+                grabbing_hand_sdf(u, v)
+            } else {
+                grab_hand_sdf(u, v)
+            };
+            let outer_a = ((outline_w - d) / aa + 0.5).clamp(0.0, 1.0);
+            if outer_a <= 0.001 {
+                continue;
+            }
+            let white_fill = ((-d) / aa + 0.5).clamp(0.0, 1.0);
+            let crease_dark = ((crease_r - crease) / aa + 0.5).clamp(0.0, 1.0);
+            let lum = (255.0 * white_fill * (1.0 - 0.88 * crease_dark)).round() as u8;
+            let alpha = (255.0 * outer_a).round() as u8;
+            let idx = ((y * size + x) * 4) as usize;
+            rgba[idx] = lum;
+            rgba[idx + 1] = lum;
+            rgba[idx + 2] = lum;
+            rgba[idx + 3] = alpha;
+        }
+    }
+    rgba
 }
 
 fn render_brand_rgba(size: u32) -> Vec<u8> {

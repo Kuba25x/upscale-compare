@@ -598,6 +598,196 @@ fn modal_card_expands_dynamically_and_clamps_to_viewport_max_height() {
     assert!(!restored.scroll_overflow);
 }
 
+#[test]
+fn modal_card_opens_and_switches_instantly_in_single_frame_with_full_opacity() {
+    use eframe::egui::{self, Color32, Pos2, Rect, Shape, Vec2};
+    use upscale_compare::ui::{configure_fonts, configure_visuals, show_modal_card};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+    configure_visuals(&ctx);
+
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let bg_modal = Color32::from_rgb(0x1a, 0x1c, 0x22);
+
+    let has_opaque_modal_fill = |shapes: &[egui::epaint::ClippedShape]| -> bool {
+        fn visit(shape: &Shape, target: Color32) -> bool {
+            match shape {
+                Shape::Rect(r) => r.fill == target,
+                Shape::Vec(v) => v.iter().any(|s| visit(s, target)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, bg_modal))
+    };
+
+    // 1) First-ever open of Help modal must complete sizing + centered opaque render in ONE frame.
+    let mut help_resp = None;
+    let first_open = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            time: Some(0.0),
+            ..Default::default()
+        },
+        |ctx| {
+            help_resp = Some(show_modal_card(
+                ctx,
+                "help",
+                "A closer look at every pixel",
+                false,
+                true,
+                true,
+                |ui, w| {
+                    ui.allocate_exact_size(Vec2::new(w, 460.0), egui::Sense::hover());
+                },
+            ));
+        },
+    );
+    let help = help_resp.expect("Help modal must render");
+    assert!(
+        !first_open.platform_output.requested_discard(),
+        "First-open modal must settle within max_passes in a single frame"
+    );
+    assert!(help.rect.height() >= 550.0);
+    assert!(!help.scroll_overflow);
+    assert!((help.rect.center().y - vp.center().y).abs() <= 2.0);
+    assert!(
+        has_opaque_modal_fill(&first_open.shapes),
+        "Modal must render at 100% opacity on frame 1 (no fade-in)"
+    );
+
+    // 2) Switching directly from Help -> never-before-opened Privacy (Pass 1 switch, Pass 2 size,
+    //    Pass 3 final centered render) must settle completely inside ONE presented frame.
+    let mut active = "help";
+    let mut switched = false;
+    let mut switch_resp = None;
+    let direct_switch = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            time: Some(0.016),
+            ..Default::default()
+        },
+        |ctx| {
+            let before = active;
+            let (title, body_h) = if active == "help" {
+                ("A closer look at every pixel", 460.0)
+            } else {
+                ("Your images, your choice", 140.0)
+            };
+            switch_resp = Some(show_modal_card(
+                ctx,
+                active,
+                title,
+                false,
+                true,
+                false,
+                |ui, w| {
+                    ui.allocate_exact_size(Vec2::new(w, body_h), egui::Sense::hover());
+                    if active == "help" && !switched {
+                        switched = true;
+                        active = "privacy";
+                    }
+                },
+            ));
+            if active != before {
+                ctx.request_discard("modal state transition");
+            }
+        },
+    );
+    let privacy = switch_resp.expect("Privacy modal must render");
+    assert_eq!(active, "privacy");
+    assert_eq!(direct_switch.platform_output.num_completed_passes, 3);
+    assert!(
+        !direct_switch.platform_output.requested_discard(),
+        "Direct switch to never-opened modal must settle in 1 frame via 3 passes"
+    );
+    assert!(privacy.rect.height() <= 260.0);
+    assert!(!privacy.scroll_overflow);
+    assert!((privacy.rect.center().y - vp.center().y).abs() <= 2.0);
+    assert!(
+        has_opaque_modal_fill(&direct_switch.shapes),
+        "Switched modal must render at 100% opacity immediately"
+    );
+
+    // 3) Re-opening a previously sized modal settles in 1 single pass at 100% opacity.
+    let mut reopen_resp = None;
+    let reopen = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            time: Some(0.032),
+            ..Default::default()
+        },
+        |ctx| {
+            reopen_resp = Some(show_modal_card(
+                ctx,
+                "help",
+                "A closer look at every pixel",
+                false,
+                true,
+                true,
+                |ui, w| {
+                    ui.allocate_exact_size(Vec2::new(w, 460.0), egui::Sense::hover());
+                },
+            ));
+        },
+    );
+    assert_eq!(reopen.platform_output.num_completed_passes, 1);
+    assert!(has_opaque_modal_fill(&reopen.shapes));
+    assert!((reopen_resp.unwrap().rect.height() - help.rect.height()).abs() <= 1.0);
+}
+
+#[test]
+fn pan_cursor_transitions_resync_only_across_default_boundary() {
+    use upscale_compare::win32_move::PanCursor;
+
+    assert_eq!(PanCursor::from_u8(0), PanCursor::Default);
+    assert_eq!(PanCursor::from_u8(1), PanCursor::Grab);
+    assert_eq!(PanCursor::from_u8(2), PanCursor::Grabbing);
+    assert_eq!(PanCursor::from_u8(255), PanCursor::Default);
+
+    // Entering or leaving custom hand cursors crosses the winit cursor boundary -> resync.
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Default,
+        PanCursor::Grab
+    ));
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Grab,
+        PanCursor::Default
+    ));
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Default,
+        PanCursor::Grabbing
+    ));
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Grabbing,
+        PanCursor::Default
+    ));
+
+    // Pressing/releasing directly between Grab and Grabbing swaps HCURSOR immediately without resync.
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grab,
+        PanCursor::Grabbing
+    ));
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grabbing,
+        PanCursor::Grab
+    ));
+
+    // No-op transitions never resync.
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Default,
+        PanCursor::Default
+    ));
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grab,
+        PanCursor::Grab
+    ));
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grabbing,
+        PanCursor::Grabbing
+    ));
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_build_compiles_and_enumerates_dx12_backend() {

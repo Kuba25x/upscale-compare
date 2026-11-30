@@ -67,14 +67,15 @@ pub fn draw_icon_with_stroke(
 
     let pt = |x: f32, y: f32| Pos2::new(origin.x + x * scale, origin.y + y * scale);
 
-    // Draws an open polyline with round endcaps and smooth round-looking joins.
+    // Draws an open polyline with round endcaps and round joins (matching Lucide SVG).
     let draw_open = |pts: &[Pos2]| {
         if pts.len() < 2 {
             return;
         }
         painter.line(pts.to_vec(), stroke);
-        painter.circle_filled(pts[0], cap_r, color);
-        painter.circle_filled(*pts.last().unwrap(), cap_r, color);
+        for &p in pts {
+            painter.circle_filled(p, cap_r, color);
+        }
     };
 
     // Draws a closed polyline loop.

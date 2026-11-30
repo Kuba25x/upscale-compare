@@ -113,20 +113,108 @@ impl MoveDragFilter {
     }
 }
 
+/// Stage pan cursor override used on Windows where `winit` maps `CursorIcon::Grab` and
+/// `CursorIcon::Grabbing` to `IDC_SIZEALL` (4-way arrows) instead of open/closed hands.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum PanCursor {
+    #[default]
+    Default = 0,
+    Grab = 1,
+    Grabbing = 2,
+}
+
+impl PanCursor {
+    pub fn from_u8(raw: u8) -> Self {
+        match raw {
+            1 => Self::Grab,
+            2 => Self::Grabbing,
+            _ => Self::Default,
+        }
+    }
+
+    /// Returns whether a transition between `prev` and `next` crosses the boundary between
+    /// our custom hand cursor and `winit`'s standard cursor set (requiring a `WM_SETCURSOR`
+    /// resync after `egui-winit` finishes updating its cursor).
+    pub fn needs_setcursor_resync(prev: Self, next: Self) -> bool {
+        prev != next && (prev == Self::Default || next == Self::Default)
+    }
+}
+
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::MoveDragFilter;
+    use super::{MoveDragFilter, PanCursor};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetWindowRect, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS,
-        WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_NCDESTROY, WM_PAINT, WM_SIZE,
-        WM_SIZING, WM_WINDOWPOSCHANGED,
+        DefWindowProcW, GetWindowRect, LoadImageW, PostMessageW, SetCursor, HCURSOR, HTCLIENT,
+        IMAGE_CURSOR, LR_DEFAULTSIZE, LR_SHARED, SM_CXCURSOR, SM_CYCURSOR, SWP_NOACTIVATE,
+        SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
+        WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SIZING,
+        WM_WINDOWPOSCHANGED,
     };
 
     const SUBCLASS_ID: usize = 0x5553_434D; // "USCM"
+    const GRAB_CURSOR_RES_ID: usize = 101;
+    const GRABBING_CURSOR_RES_ID: usize = 102;
+
+    static PAN_CURSOR: AtomicU8 = AtomicU8::new(PanCursor::Default as u8);
+    static ROOT_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static GRAB_CURSOR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+    static GRABBING_CURSOR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    unsafe fn load_cursor_resource(hwnd: HWND, res_id: usize) -> HCURSOR {
+        let hinst = GetModuleHandleW(std::ptr::null());
+        if hinst.is_null() {
+            return std::ptr::null_mut();
+        }
+        let dpi = GetDpiForWindow(hwnd);
+        let (cx, cy, flags) = if dpi > 0 {
+            let cx = GetSystemMetricsForDpi(SM_CXCURSOR, dpi);
+            let cy = GetSystemMetricsForDpi(SM_CYCURSOR, dpi);
+            if cx > 0 && cy > 0 {
+                (cx, cy, LR_SHARED)
+            } else {
+                (0, 0, LR_DEFAULTSIZE | LR_SHARED)
+            }
+        } else {
+            (0, 0, LR_DEFAULTSIZE | LR_SHARED)
+        };
+        let cursor = LoadImageW(hinst, res_id as *const u16, IMAGE_CURSOR, cx, cy, flags);
+        if !cursor.is_null() || (cx == 0 && cy == 0) {
+            cursor
+        } else {
+            LoadImageW(
+                hinst,
+                res_id as *const u16,
+                IMAGE_CURSOR,
+                0,
+                0,
+                LR_DEFAULTSIZE | LR_SHARED,
+            )
+        }
+    }
+
+    unsafe fn refresh_cursor_resources(hwnd: HWND) {
+        let grab = load_cursor_resource(hwnd, GRAB_CURSOR_RES_ID);
+        let grabbing = load_cursor_resource(hwnd, GRABBING_CURSOR_RES_ID);
+        GRAB_CURSOR.store(grab, Ordering::Release);
+        GRABBING_CURSOR.store(grabbing, Ordering::Release);
+    }
+
+    fn cursor_handle_for(mode: PanCursor) -> HCURSOR {
+        match mode {
+            PanCursor::Default => std::ptr::null_mut(),
+            PanCursor::Grab => GRAB_CURSOR.load(Ordering::Acquire),
+            PanCursor::Grabbing => GRABBING_CURSOR.load(Ordering::Acquire),
+        }
+    }
 
     unsafe extern "system" fn move_drag_subclass_proc(
         hwnd: HWND,
@@ -142,6 +230,10 @@ mod imp {
         }
 
         if msg == WM_NCDESTROY {
+            ROOT_HWND.store(std::ptr::null_mut(), Ordering::Release);
+            PAN_CURSOR.store(PanCursor::Default as u8, Ordering::Release);
+            GRAB_CURSOR.store(std::ptr::null_mut(), Ordering::Release);
+            GRABBING_CURSOR.store(std::ptr::null_mut(), Ordering::Release);
             let _ = RemoveWindowSubclass(hwnd, Some(move_drag_subclass_proc), uid_subclass);
             drop(Box::from_raw(state_ptr));
             return DefSubclassProc(hwnd, msg, wparam, lparam);
@@ -153,8 +245,26 @@ mod imp {
                 state.on_enter_size_move();
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
-            WM_SIZING | WM_SIZE | WM_DPICHANGED => {
+            WM_DPICHANGED => {
                 state.on_size_or_dpi_change();
+                let res = DefSubclassProc(hwnd, msg, wparam, lparam);
+                refresh_cursor_resources(hwnd);
+                res
+            }
+            WM_SIZING | WM_SIZE => {
+                state.on_size_or_dpi_change();
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_SETCURSOR => {
+                let hit_test = (lparam as u32) & 0xFFFF;
+                if hit_test == HTCLIENT {
+                    let mode = PanCursor::from_u8(PAN_CURSOR.load(Ordering::Acquire));
+                    let hcursor = cursor_handle_for(mode);
+                    if !hcursor.is_null() {
+                        SetCursor(hcursor);
+                        return 1;
+                    }
+                }
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
             WM_WINDOWPOSCHANGED => {
@@ -242,12 +352,44 @@ mod imp {
             unsafe {
                 drop(Box::from_raw(state_ptr));
             }
+        } else {
+            ROOT_HWND.store(hwnd, Ordering::Release);
+            unsafe {
+                refresh_cursor_resources(hwnd);
+            }
+        }
+    }
+
+    pub fn set_pan_cursor(cursor: PanCursor, pointer_in_window: bool) {
+        let prev = PanCursor::from_u8(PAN_CURSOR.swap(cursor as u8, Ordering::AcqRel));
+        if prev == cursor || !pointer_in_window {
+            return;
+        }
+
+        let hcursor = cursor_handle_for(cursor);
+        if !hcursor.is_null() {
+            unsafe {
+                SetCursor(hcursor);
+            }
+        }
+
+        if PanCursor::needs_setcursor_resync(prev, cursor) {
+            let hwnd = ROOT_HWND.load(Ordering::Acquire);
+            if !hwnd.is_null() {
+                let lparam = (((WM_MOUSEMOVE & 0xFFFF) << 16) | (HTCLIENT & 0xFFFF)) as LPARAM;
+                unsafe {
+                    let _ = PostMessageW(hwnd, WM_SETCURSOR, hwnd as WPARAM, lparam);
+                }
+            }
         }
     }
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::install_smooth_move_subclass;
+pub use imp::{install_smooth_move_subclass, set_pan_cursor};
 
 #[cfg(not(target_os = "windows"))]
 pub fn install_smooth_move_subclass(_cc: &eframe::CreationContext<'_>) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn set_pan_cursor(_cursor: PanCursor, _pointer_in_window: bool) {}
