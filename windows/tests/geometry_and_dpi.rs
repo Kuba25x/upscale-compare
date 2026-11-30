@@ -449,6 +449,155 @@ fn inline_editor_width_never_shrinks_below_displayed_label_and_fits_long_names()
     assert_eq!(clamped_w, 520.0);
 }
 
+#[test]
+fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bleed() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{configure_fonts, show_modal_card, ModalCardResponse};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+
+    let run_modal = |viewport: Rect,
+                     key: &'static str,
+                     title: &str,
+                     wide: bool,
+                     body_height: f32|
+     -> ModalCardResponse {
+        let mut last = None;
+        for i in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                last = Some(show_modal_card(
+                    ctx,
+                    key,
+                    title,
+                    wide,
+                    true,
+                    i == 0,
+                    |ui, w| {
+                        ui.allocate_exact_size(Vec2::new(w, body_height), egui::Sense::hover());
+                    },
+                ));
+            });
+        }
+        last.expect("modal must render")
+    };
+
+    // Help modal (~557px total) on 1280x720 must fit without clipping at egui's 400px default.
+    let vp_720 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let help = run_modal(vp_720, "help", "A closer look at every pixel", false, 460.0);
+    assert!(
+        help.rect.height() >= 550.0,
+        "Help modal clipped unexpectedly: height={}",
+        help.rect.height()
+    );
+    assert!(
+        !help.scroll_overflow,
+        "Help modal must not scroll when it fits"
+    );
+    assert!((help.rect.width() - 520.0).abs() <= 2.0);
+    assert!((help.rect.center().y - vp_720.center().y).abs() <= 2.0);
+
+    // Wide Metadata modal (~777px total) on 1920x1080 must fit completely without scrolling.
+    let vp_1080 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let meta_before = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
+    assert!(
+        meta_before.rect.height() >= 770.0,
+        "Metadata modal clipped unexpectedly: height={}",
+        meta_before.rect.height()
+    );
+    assert!(!meta_before.scroll_overflow);
+    assert!((meta_before.rect.width() - 760.0).abs() <= 2.0);
+
+    // Compact Privacy modal (~237px total) must hug its own compact content.
+    let privacy = run_modal(vp_1080, "privacy", "Your images, your choice", false, 140.0);
+    assert!(
+        privacy.rect.height() <= 260.0,
+        "Privacy modal stretched unexpectedly: height={}",
+        privacy.rect.height()
+    );
+    assert!(!privacy.scroll_overflow);
+
+    // Re-opening Metadata AFTER Privacy must preserve its full height with zero cross-modal bleed.
+    let meta_after = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
+    assert!(
+        (meta_after.rect.height() - meta_before.rect.height()).abs() <= 1.0,
+        "Metadata height shrank after Privacy modal: before={}, after={}",
+        meta_before.rect.height(),
+        meta_after.rect.height()
+    );
+    assert!(!meta_after.scroll_overflow);
+}
+
+#[test]
+fn modal_card_expands_dynamically_and_clamps_to_viewport_max_height() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{configure_fonts, show_modal_card, ModalCardResponse};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+
+    let run_manage = |viewport: Rect, body_height: f32| -> ModalCardResponse {
+        let mut last = None;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                last = Some(show_modal_card(
+                    ctx,
+                    "manage_images",
+                    "Your images",
+                    false,
+                    true,
+                    false,
+                    |ui, w| {
+                        ui.allocate_exact_size(Vec2::new(w, body_height), egui::Sense::hover());
+                    },
+                ));
+            });
+        }
+        last.expect("modal must render")
+    };
+
+    let vp_900 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0));
+    let two_images = run_manage(vp_900, 200.0);
+    assert!(two_images.rect.height() <= 320.0);
+    assert!(!two_images.scroll_overflow);
+
+    // Dynamically growing the same modal from 2 to 4 images must expand instead of ratcheting.
+    let four_images = run_manage(vp_900, 540.0);
+    assert!(
+        four_images.rect.height() >= 630.0,
+        "Modal ratcheted to smaller previous height: {}",
+        four_images.rect.height()
+    );
+    assert!(!four_images.scroll_overflow);
+    assert!((four_images.rect.center().y - vp_900.center().y).abs() <= 2.0);
+
+    // On a short viewport (420px), modal must clamp to <= 380px (calc(100dvh - 40px)) and scroll.
+    let vp_short = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 420.0));
+    let clamped = run_manage(vp_short, 540.0);
+    assert!(
+        clamped.rect.height() <= 382.0,
+        "Modal exceeded calc(100dvh - 40px): {}",
+        clamped.rect.height()
+    );
+    assert!(
+        clamped.scroll_overflow,
+        "Modal must scroll when content exceeds viewport max-height"
+    );
+
+    // Expanding the viewport back to 900px restores full unclipped height without scrolling.
+    let restored = run_manage(vp_900, 540.0);
+    assert!(restored.rect.height() >= 630.0);
+    assert!(!restored.scroll_overflow);
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_build_compiles_and_enumerates_dx12_backend() {

@@ -5,7 +5,10 @@ use crate::model::{
     format_bytes, format_physical_zoom, sanitize_text, AlignmentMode, CompareMode,
     ComparisonMetadata, ImageEntry, Point, Size, MAX_IMAGES, MAX_LABEL_CHARS, ZOOM_PRESETS,
 };
-use crate::renderer::{ComparisonPaintCallback, GpuImageStore, ImageLayerDraw};
+use crate::renderer::{
+    BackdropStageSlot, ComparisonPaintCallback, FullUiBackdropBlurCallback, GpuImageStore,
+    ImageLayerDraw,
+};
 use crate::session::{
     default_session_path, load_session_from, BackgroundSessionWriter, SavedSession,
 };
@@ -179,6 +182,32 @@ enum ActiveModal {
     Privacy { return_to_help: bool },
 }
 
+impl ActiveModal {
+    fn key(&self) -> &'static str {
+        match self {
+            ActiveModal::ManageImages => "manage_images",
+            ActiveModal::AlignmentMismatch(_) => "alignment_mismatch",
+            ActiveModal::Metadata => "metadata",
+            ActiveModal::Help => "help",
+            ActiveModal::Privacy { .. } => "privacy",
+        }
+    }
+
+    fn title(&self) -> &'static str {
+        match self {
+            ActiveModal::ManageImages => "Your images",
+            ActiveModal::AlignmentMismatch(_) => "Image size mismatch",
+            ActiveModal::Metadata => "Edit comparison details",
+            ActiveModal::Help => "A closer look at every pixel",
+            ActiveModal::Privacy { .. } => "Your images, your choice",
+        }
+    }
+
+    fn is_wide(&self) -> bool {
+        matches!(self, ActiveModal::Metadata)
+    }
+}
+
 struct DividerDrag {
     grab: f64,
     initial_split: f64,
@@ -214,6 +243,10 @@ pub struct UpscaleCompareApp {
     loading: bool,
     error_message: Option<String>,
     modal: Option<ActiveModal>,
+    last_modal_key: Option<&'static str>,
+    pending_backdrop_stage_layers: Option<Vec<ImageLayerDraw>>,
+    backdrop_font_gen: u64,
+    last_ppp: f32,
     metadata_draft: Option<MetadataDraft>,
     inline_rename: Option<InlineRename>,
     open_slot_menu: Option<usize>,
@@ -256,6 +289,10 @@ impl UpscaleCompareApp {
             loading: false,
             error_message: None,
             modal: None,
+            last_modal_key: None,
+            pending_backdrop_stage_layers: None,
+            backdrop_font_gen: 1,
+            last_ppp: cc.egui_ctx.pixels_per_point(),
             metadata_draft: None,
             inline_rename: None,
             open_slot_menu: None,
@@ -402,6 +439,7 @@ impl UpscaleCompareApp {
         let keep_ids: Vec<String> = self.state.images.iter().map(|i| i.id.clone()).collect();
         GpuImageStore::retain_images(&self.render_state, &keep_ids);
         self.thumbnails.retain(|id, _| keep_ids.contains(id));
+        self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
     }
 
     fn poll_async(&mut self, ctx: &egui::Context) {
@@ -1430,14 +1468,22 @@ impl UpscaleCompareApp {
             }
         };
 
-        ui.painter().add(egui_wgpu::Callback::new_paint_callback(
-            stage_rect,
-            ComparisonPaintCallback {
-                layers,
+        if modal_open {
+            self.pending_backdrop_stage_layers = Some(layers);
+            ui.painter().add(egui::Shape::Callback(egui::PaintCallback {
+                rect: stage_rect,
+                callback: Arc::new(BackdropStageSlot),
+            }));
+        } else {
+            // Keep a lightweight copy (at most 2 layers) so if a toolbar button opens a modal
+            // later in this same frame, render_modals can blur the full UI immediately with zero
+            // 1-frame flicker.
+            self.pending_backdrop_stage_layers = Some(layers.clone());
+            ui.painter().add(egui_wgpu::Callback::new_paint_callback(
                 stage_rect,
-                blur_backdrop: modal_open,
-            },
-        ));
+                ComparisonPaintCallback { layers },
+            ));
+        }
 
         // Draw Split Divider line & circular handle on top of images using the exact same split_x
         if mode == CompareMode::Split {
@@ -2103,162 +2149,107 @@ impl UpscaleCompareApp {
 
     fn render_modals(&mut self, ctx: &egui::Context) {
         let Some(active_modal) = self.modal.clone() else {
+            if self.last_modal_key.take().is_some() {
+                GpuImageStore::release_backdrop_blur(&self.render_state);
+            }
             return;
         };
 
-        // Darkened backdrop covering the whole window. When a comparison is open, the stage behind
-        // this backdrop is already blurred on the GPU (matching `backdrop-filter: blur(5px)`),
-        // while the surrounding chrome strips receive a slightly deeper dark veil so they recede.
-        let screen = ctx.screen_rect();
-        let stage_blurred = self.state.is_ready()
-            && self.last_stage_rect.width() > 1.0
-            && self.last_stage_rect.height() > 1.0;
-        let stage_rect = self.last_stage_rect.intersect(screen);
+        // Drain EVERY background shape painted so far (top bar, comparison stage frame,
+        // split divider & handle, A/B badges, floating zoom bar, bottom bar, or landing screen)
+        // so the entire interface blurs cohesively on the GPU behind the modal, matching CSS
+        // `.modal::backdrop { background: #050609b3; backdrop-filter: blur(5px); }`.
+        let area_order: Vec<egui::LayerId> = ctx.memory(|m| m.layer_ids().collect());
+        let bg_shapes = ctx.graphics_mut(|g| g.drain(&area_order, &Default::default()));
+        let bg_primitives = ctx.tessellate(bg_shapes, ctx.pixels_per_point());
 
+        let mut before_stage = Vec::with_capacity(bg_primitives.len());
+        let mut after_stage = Vec::new();
+        let mut saw_stage = false;
+        for prim in bg_primitives {
+            if !saw_stage && matches!(prim.primitive, egui::epaint::Primitive::Callback(_)) {
+                saw_stage = true;
+                continue;
+            }
+            if saw_stage {
+                after_stage.push(prim);
+            } else {
+                before_stage.push(prim);
+            }
+        }
+        let stage_layers = if saw_stage {
+            self.pending_backdrop_stage_layers
+                .take()
+                .unwrap_or_default()
+        } else {
+            self.pending_backdrop_stage_layers = None;
+            Vec::new()
+        };
+
+        let font_size = ctx.fonts(|f| f.font_image_size());
+        let font_image = if GpuImageStore::needs_backdrop_font_sync(
+            &self.render_state,
+            font_size,
+            self.backdrop_font_gen,
+        ) {
+            Some(ctx.fonts(|f| f.image()))
+        } else {
+            None
+        };
+
+        let screen = ctx.screen_rect();
+        let stage_rect = self.last_stage_rect.intersect(screen);
         let backdrop_resp = egui::Area::new(Id::new("modal_backdrop"))
             .fixed_pos(screen.min)
             .order(Order::Middle)
             .show(ctx, |ui| {
                 let (rect, resp) = ui.allocate_exact_size(screen.size(), Sense::click());
-                if stage_blurred && stage_rect.is_positive() {
-                    let stage_veil = Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xbd);
-                    let chrome_veil = Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xd8);
-                    let p = ui.painter();
-                    // Top strip (header + top gutter)
-                    if stage_rect.top() > rect.top() {
-                        p.rect_filled(
-                            Rect::from_min_max(rect.min, Pos2::new(rect.right(), stage_rect.top())),
-                            CornerRadius::ZERO,
-                            chrome_veil,
-                        );
-                    }
-                    // Bottom strip (image selection bar + bottom gutter)
-                    if stage_rect.bottom() < rect.bottom() {
-                        p.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(rect.left(), stage_rect.bottom()),
-                                rect.max,
-                            ),
-                            CornerRadius::ZERO,
-                            chrome_veil,
-                        );
-                    }
-                    // Left & right 8px gutters beside the stage
-                    if stage_rect.left() > rect.left() {
-                        p.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(rect.left(), stage_rect.top()),
-                                Pos2::new(stage_rect.left(), stage_rect.bottom()),
-                            ),
-                            CornerRadius::ZERO,
-                            chrome_veil,
-                        );
-                    }
-                    if stage_rect.right() < rect.right() {
-                        p.rect_filled(
-                            Rect::from_min_max(
-                                Pos2::new(stage_rect.right(), stage_rect.top()),
-                                Pos2::new(rect.right(), stage_rect.bottom()),
-                            ),
-                            CornerRadius::ZERO,
-                            chrome_veil,
-                        );
-                    }
-                    // Blurred comparison stage veil
-                    p.rect_filled(stage_rect, CornerRadius::ZERO, stage_veil);
-                } else {
-                    ui.painter().rect_filled(
-                        rect,
-                        CornerRadius::ZERO,
-                        Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xd4),
-                    );
-                }
+                ui.painter().add(egui_wgpu::Callback::new_paint_callback(
+                    rect,
+                    FullUiBackdropBlurCallback {
+                        before_stage,
+                        stage_layers,
+                        stage_rect,
+                        after_stage,
+                        font_image,
+                        font_gen: self.backdrop_font_gen,
+                    },
+                ));
+                ui.painter().rect_filled(
+                    rect,
+                    CornerRadius::ZERO,
+                    Color32::from_rgba_unmultiplied(0x05, 0x06, 0x09, 0xb3),
+                );
                 resp
             })
             .inner;
 
-        let wide = matches!(active_modal, ActiveModal::Metadata);
-        let modal_w = compute_modal_outer_width(wide, screen.width());
-        let max_modal_h = (screen.height() - 40.0).max(200.0);
-        let inner_w = (modal_w - 50.0).max(200.0); // 24px padding + 1px border per side
-        let max_scroll_h = (max_modal_h - 97.0).max(120.0); // 50px frame + 30px heading + 17px gap
+        let modal_key = active_modal.key();
+        let reset_scroll = self.last_modal_key != Some(modal_key);
+        let modal_resp = show_modal_card(
+            ctx,
+            modal_key,
+            active_modal.title(),
+            active_modal.is_wide(),
+            !self.loading,
+            reset_scroll,
+            |ui, body_w| match active_modal {
+                ActiveModal::ManageImages => self.render_manage_images_modal(ctx, ui, body_w),
+                ActiveModal::AlignmentMismatch(draft) => {
+                    self.render_alignment_modal(ui, draft, body_w)
+                }
+                ActiveModal::Metadata => self.render_metadata_modal(ui, body_w),
+                ActiveModal::Help => self.render_help_modal(ctx, ui, body_w),
+                ActiveModal::Privacy { return_to_help } => {
+                    self.render_privacy_modal(ctx, ui, return_to_help, body_w)
+                }
+            },
+        );
+        if !ctx.will_discard() {
+            self.last_modal_key = Some(modal_key);
+        }
 
-        let mut close_clicked = false;
-        let window_resp = egui::Area::new(Id::new("modal_card"))
-            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
-            .order(Order::Foreground)
-            .show(ctx, |ui| {
-                Frame::new()
-                    .fill(BG_MODAL)
-                    .stroke(Stroke::new(1.0_f32, BORDER_MODAL))
-                    .corner_radius(CornerRadius::same(12))
-                    .inner_margin(Margin::same(24))
-                    .shadow(Shadow {
-                        offset: [0, 25],
-                        blur: 90,
-                        spread: 0,
-                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x99),
-                    })
-                    .show(ui, |ui| {
-                        ui.set_width(inner_w);
-                        ui.spacing_mut().item_spacing.y = 0.0;
-
-                        let title = match &active_modal {
-                            ActiveModal::ManageImages => "Your images",
-                            ActiveModal::AlignmentMismatch(_) => "Image size mismatch",
-                            ActiveModal::Metadata => "Edit comparison details",
-                            ActiveModal::Help => "A closer look at every pixel",
-                            ActiveModal::Privacy { .. } => "Your images, your choice",
-                        };
-
-                        // Compact 30px modal heading row (`.modal-heading { margin-bottom: 17px; }`)
-                        ui.allocate_ui_with_layout(
-                            Vec2::new(inner_w, 30.0),
-                            Layout::left_to_right(Align::Center),
-                            |ui| {
-                                ui.label(
-                                    RichText::new(title)
-                                        .font(font_semibold(19.0))
-                                        .color(TEXT_MODAL),
-                                );
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if icon_close_button(ui, 20.0, !self.loading).clicked() {
-                                        close_clicked = true;
-                                    }
-                                });
-                            },
-                        );
-                        ui.add_space(17.0);
-
-                        // ScrollArea shrinks vertically to hug content unless the window is shorter
-                        // than the modal (`max-height: calc(100dvh - 40px)`).
-                        egui::ScrollArea::vertical()
-                            .id_salt(("modal_scroll", std::mem::discriminant(&active_modal)))
-                            .max_height(max_scroll_h)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                ui.set_width(inner_w);
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                match active_modal {
-                                    ActiveModal::ManageImages => {
-                                        self.render_manage_images_modal(ctx, ui, inner_w)
-                                    }
-                                    ActiveModal::AlignmentMismatch(draft) => {
-                                        self.render_alignment_modal(ui, draft, inner_w)
-                                    }
-                                    ActiveModal::Metadata => {
-                                        self.render_metadata_modal(ui, inner_w)
-                                    }
-                                    ActiveModal::Help => self.render_help_modal(ctx, ui, inner_w),
-                                    ActiveModal::Privacy { return_to_help } => {
-                                        self.render_privacy_modal(ctx, ui, return_to_help, inner_w)
-                                    }
-                                }
-                            });
-                    });
-            });
-
-        if close_clicked || (backdrop_resp.clicked() && !window_resp.response.hovered()) {
+        if modal_resp.close_clicked || (backdrop_resp.clicked() && !modal_resp.hovered) {
             match self.modal.clone() {
                 Some(ActiveModal::ManageImages) => self.close_manage_images(),
                 Some(ActiveModal::AlignmentMismatch(_)) => {
@@ -2302,6 +2293,7 @@ impl UpscaleCompareApp {
                     let selected = current == mode;
                     if alignment_radio_inline(ui, mode.label(), selected, !self.loading).clicked() {
                         self.state.set_alignment(mode);
+                        self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
                         self.save_session_now();
                     }
                 }
@@ -2440,6 +2432,7 @@ impl UpscaleCompareApp {
                 if let Some(removed) = self.state.remove_image(idx) {
                     GpuImageStore::remove_image(&self.render_state, &removed.id);
                     self.thumbnails.remove(&removed.id);
+                    self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
                     self.save_session_now();
                 }
             }
@@ -3070,11 +3063,21 @@ impl eframe::App for UpscaleCompareApp {
             self.fullscreen = fs;
         }
 
+        self.pending_backdrop_stage_layers = None;
+        let cur_ppp = ctx.pixels_per_point();
+        if (cur_ppp - self.last_ppp).abs() > 1e-4 {
+            self.last_ppp = cur_ppp;
+            self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
+        }
+
         self.poll_async(ctx);
         self.handle_file_drops(ctx);
         self.handle_global_shortcuts(ctx);
 
         self.render_header(ctx);
+        if self.modal.is_some() {
+            self.open_slot_menu = None;
+        }
         if self.state.is_ready() {
             self.render_comparison(ctx);
         } else {
@@ -3091,6 +3094,123 @@ impl eframe::App for UpscaleCompareApp {
         if let Some(writer) = &self.session_writer {
             writer.flush();
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ModalCardResponse {
+    pub rect: Rect,
+    pub hovered: bool,
+    pub close_clicked: bool,
+    pub scroll_overflow: bool,
+}
+
+/// Renders a centered desktop modal card matching CSS `.modal` (`520px` / `.wide` `760px`,
+/// `max-width: calc(100vw - 28px)`, `max-height: calc(100dvh - 40px)`).
+///
+/// Key layout invariants:
+/// - Each modal uses its own `Area` ID (`("modal_card", modal_key)`) so a compact modal
+///   (e.g. Privacy) never persists a shrunk `AreaState.size` into another modal.
+/// - `default_size` is initialized to `(modal_w, max_modal_h)` instead of egui's default
+///   `(600, 400)` so tall modals are never clamped to 400px on first open.
+/// - `ScrollArea::vertical()` sets both `max_height(max_scroll_h)` and
+///   `min_scrolled_height(max_scroll_h)` with `auto_shrink([false, true])`. In egui 0.31,
+///   `inner_size.y = outer_size.y.max(min_scrolled_size.y)` breaks `Area`'s previous-frame
+///   height ratchet so a modal can always expand up to `max_modal_h` when its content grows,
+///   while `auto_shrink([false, true])` still collapses tightly to `content_size.y` whenever
+///   the content fits without a scrollbar.
+pub fn show_modal_card(
+    ctx: &egui::Context,
+    modal_key: &'static str,
+    title: &str,
+    wide: bool,
+    close_enabled: bool,
+    reset_scroll: bool,
+    add_body: impl FnOnce(&mut Ui, f32),
+) -> ModalCardResponse {
+    let screen = ctx.screen_rect();
+    let modal_w = compute_modal_outer_width(wide, screen.width());
+    let max_modal_h = (screen.height() - 40.0).max(200.0);
+    let inner_w = (modal_w - 50.0).max(200.0); // 24px padding + 1px border per side
+    let max_scroll_h = (max_modal_h - 97.0).max(120.0); // 50px frame + 30px heading + 17px gap
+
+    let area_id = Id::new(("modal_card", modal_key));
+    let prev_size = ctx.memory(|m| m.area_rect(area_id).map(|r| r.size()));
+
+    let mut close_clicked = false;
+    let mut scroll_overflow = false;
+    let window_resp = egui::Area::new(area_id)
+        .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+        .default_size(Vec2::new(modal_w, max_modal_h))
+        .order(Order::Foreground)
+        .show(ctx, |ui| {
+            Frame::new()
+                .fill(BG_MODAL)
+                .stroke(Stroke::new(1.0_f32, BORDER_MODAL))
+                .corner_radius(CornerRadius::same(12))
+                .inner_margin(Margin::same(24))
+                .shadow(Shadow {
+                    offset: [0, 25],
+                    blur: 90,
+                    spread: 0,
+                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x99),
+                })
+                .show(ui, |ui| {
+                    ui.set_width(inner_w);
+                    ui.spacing_mut().item_spacing.y = 0.0;
+
+                    // Compact 30px modal heading row (`.modal-heading { margin-bottom: 17px; }`)
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(inner_w, 30.0),
+                        Layout::left_to_right(Align::Center),
+                        |ui| {
+                            ui.label(
+                                RichText::new(title)
+                                    .font(font_semibold(19.0))
+                                    .color(TEXT_MODAL),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if icon_close_button(ui, 20.0, close_enabled).clicked() {
+                                    close_clicked = true;
+                                }
+                            });
+                        },
+                    );
+                    ui.add_space(17.0);
+
+                    let mut scroll = egui::ScrollArea::vertical()
+                        .id_salt(("modal_scroll", modal_key))
+                        .max_height(max_scroll_h)
+                        .min_scrolled_height(max_scroll_h)
+                        .auto_shrink([false, true]);
+                    if reset_scroll {
+                        scroll = scroll.vertical_scroll_offset(0.0);
+                    }
+                    let scroll_out = scroll.show(ui, |ui| {
+                        let body_w = ui.available_width().max(160.0);
+                        ui.set_width(body_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        add_body(ui, body_w);
+                    });
+                    scroll_overflow =
+                        scroll_out.content_size.y > scroll_out.inner_rect.height() + 0.5;
+                });
+        });
+
+    let cur_rect = window_resp.response.rect;
+    if let Some(prev) = prev_size {
+        if (prev.x - cur_rect.width()).abs() > 0.5 || (prev.y - cur_rect.height()).abs() > 0.5 {
+            // Re-center immediately when dynamic content (e.g. adding/removing images)
+            // or a viewport resize changes the modal's dimensions.
+            ctx.request_repaint();
+        }
+    }
+
+    ModalCardResponse {
+        rect: cur_rect,
+        hovered: window_resp.response.hovered(),
+        close_clicked,
+        scroll_overflow,
     }
 }
 
@@ -3169,7 +3289,7 @@ fn measure_inspection_toolbar(painter: &egui::Painter, readout: &str) -> Toolbar
 /// Loads native Windows UI typography (`Segoe UI` Regular, `Segoe UI Semibold`, `Consolas`)
 /// with egui's bundled fonts kept as Unicode fallbacks so typography weights and proportions
 /// match the desktop web UI (`font-family: Inter, system-ui, 'Segoe UI', sans-serif`).
-fn configure_fonts(ctx: &egui::Context) {
+pub fn configure_fonts(ctx: &egui::Context) {
     let mut fonts = egui::FontDefinitions::default();
     let default_prop = fonts
         .families

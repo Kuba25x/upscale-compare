@@ -91,7 +91,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     var acc = vec4<f32>(0.0);
     var weight_sum = 0.0;
     let inv_two_sigma_sq = 0.5 / (b.sigma_taps * b.sigma_taps);
-    for (var i: i32 = -6; i <= 6; i = i + 1) {
+    for (var i: i32 = -8; i <= 8; i = i + 1) {
         let fi = f32(i);
         let w = exp(-(fi * fi) * inv_two_sigma_sq);
         let sample_uv = clamp(uv + b.step_uv * fi, vec2<f32>(0.0), vec2<f32>(1.0));
@@ -140,8 +140,9 @@ struct UniformSlot {
     bind_group: wgpu::BindGroup,
 }
 
-/// Quarter-resolution ping-pong blur targets allocated lazily only while a modal is open
-/// and dropped immediately once the modal closes (0 bytes VRAM during normal comparison).
+/// Half-resolution full-UI backdrop blur targets and auxiliary `egui_wgpu::Renderer`.
+/// Allocated lazily ONLY while a modal is open and dropped immediately when the modal closes
+/// (0 bytes VRAM and 0 CPU/GPU overhead during normal comparison viewing).
 struct BlurResources {
     size: [u32; 2],
     _tex_a: wgpu::Texture,
@@ -153,9 +154,52 @@ struct BlurResources {
     h_uniform: UniformSlot,
     v_uniform: UniformSlot,
     blit_uniform: UniformSlot,
+    egui_renderer: egui_wgpu::Renderer,
+    font_size: [usize; 2],
+    font_gen: u64,
 }
 
 impl BlurResources {
+    fn create_target(
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        texture_bgl: &wgpu::BindGroupLayout,
+        linear_sampler: &wgpu::Sampler,
+        size: [u32; 2],
+        label: &str,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::BindGroup) {
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some(label),
+            size: wgpu::Extent3d {
+                width: size[0],
+                height: size[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some(label),
+            layout: texture_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(linear_sampler),
+                },
+            ],
+        });
+        (tex, view, bg)
+    }
+
     fn new(
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
@@ -164,40 +208,6 @@ impl BlurResources {
         linear_sampler: &wgpu::Sampler,
         size: [u32; 2],
     ) -> Self {
-        let make_target = |label: &str| {
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some(label),
-                size: wgpu::Extent3d {
-                    width: size[0],
-                    height: size[1],
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format,
-                usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                    | wgpu::TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            });
-            let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some(label),
-                layout: texture_bgl,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::Sampler(linear_sampler),
-                    },
-                ],
-            });
-            (tex, view, bg)
-        };
-
         let make_uniform = |label: &str| {
             let buffer = device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
@@ -216,8 +226,22 @@ impl BlurResources {
             UniformSlot { buffer, bind_group }
         };
 
-        let (tex_a, view_a, tex_a_bg) = make_target("modal-backdrop-blur-a");
-        let (tex_b, view_b, tex_b_bg) = make_target("modal-backdrop-blur-b");
+        let (tex_a, view_a, tex_a_bg) = Self::create_target(
+            device,
+            format,
+            texture_bgl,
+            linear_sampler,
+            size,
+            "modal-backdrop-blur-a",
+        );
+        let (tex_b, view_b, tex_b_bg) = Self::create_target(
+            device,
+            format,
+            texture_bgl,
+            linear_sampler,
+            size,
+            "modal-backdrop-blur-b",
+        );
 
         Self {
             size,
@@ -230,7 +254,46 @@ impl BlurResources {
             h_uniform: make_uniform("blur-h-uniform"),
             v_uniform: make_uniform("blur-v-uniform"),
             blit_uniform: make_uniform("blur-blit-uniform"),
+            egui_renderer: egui_wgpu::Renderer::new(device, format, None, 1, false),
+            font_size: [0, 0],
+            font_gen: 0,
         }
+    }
+
+    fn resize(
+        &mut self,
+        device: &wgpu::Device,
+        format: wgpu::TextureFormat,
+        texture_bgl: &wgpu::BindGroupLayout,
+        linear_sampler: &wgpu::Sampler,
+        size: [u32; 2],
+    ) {
+        if self.size == size {
+            return;
+        }
+        let (tex_a, view_a, tex_a_bg) = Self::create_target(
+            device,
+            format,
+            texture_bgl,
+            linear_sampler,
+            size,
+            "modal-backdrop-blur-a",
+        );
+        let (tex_b, view_b, tex_b_bg) = Self::create_target(
+            device,
+            format,
+            texture_bgl,
+            linear_sampler,
+            size,
+            "modal-backdrop-blur-b",
+        );
+        self.size = size;
+        self._tex_a = tex_a;
+        self.view_a = view_a;
+        self.tex_a_bg = tex_a_bg;
+        self._tex_b = tex_b;
+        self.view_b = view_b;
+        self.tex_b_bg = tex_b_bg;
     }
 }
 
@@ -529,6 +592,33 @@ impl GpuImageStore {
         }
     }
 
+    /// Returns `true` when the auxiliary modal-backdrop renderer needs the latest egui font atlas
+    /// uploaded (on first modal open, after font atlas resize, or after UI text/DPI changes).
+    pub fn needs_backdrop_font_sync(
+        render_state: &egui_wgpu::RenderState,
+        font_size: [usize; 2],
+        font_gen: u64,
+    ) -> bool {
+        let renderer = render_state.renderer.read();
+        let Some(store) = renderer.callback_resources.get::<GpuImageStore>() else {
+            return true;
+        };
+        store
+            .blur_resources
+            .as_ref()
+            .is_none_or(|b| b.font_size != font_size || b.font_gen != font_gen)
+    }
+
+    /// Immediately drops temporary modal-backdrop blur textures and auxiliary egui renderer so
+    /// 0 bytes of blur VRAM remain once all modals are closed.
+    pub fn release_backdrop_blur(render_state: &egui_wgpu::RenderState) {
+        let mut renderer = render_state.renderer.write();
+        if let Some(store) = renderer.callback_resources.get_mut::<GpuImageStore>() {
+            store.blur_resources = None;
+            store.prepared_blur_blit = None;
+        }
+    }
+
     fn ensure_uniform_slot(
         uniform_pool: &mut Vec<UniformSlot>,
         uniform_bgl: &wgpu::BindGroupLayout,
@@ -658,7 +748,7 @@ pub fn select_wgpu_presentation_config(
     build_wgpu_presentation_fallbacks(is_windows, env_backends)[0]
 }
 
-fn stage_clear_color(target_format: wgpu::TextureFormat) -> wgpu::Color {
+fn root_clear_color(target_format: wgpu::TextureFormat) -> wgpu::Color {
     let conv = |v: u8| -> f64 {
         let s = v as f64 / 255.0;
         if target_format.is_srgb() {
@@ -672,9 +762,9 @@ fn stage_clear_color(target_format: wgpu::TextureFormat) -> wgpu::Color {
         }
     };
     wgpu::Color {
-        r: conv(0x17),
-        g: conv(0x19),
-        b: conv(0x1e),
+        r: conv(0x10),
+        g: conv(0x11),
+        b: conv(0x14),
         a: 1.0,
     }
 }
@@ -687,12 +777,9 @@ pub struct ImageLayerDraw {
     pub clip_rect: egui::Rect,
 }
 
+/// Pure 1:1 physical-pixel comparison image renderer used during normal (non-modal) viewing.
 pub struct ComparisonPaintCallback {
     pub layers: Vec<ImageLayerDraw>,
-    pub stage_rect: egui::Rect,
-    /// When `true` (a modal dialog is open), renders the stage through a quarter-resolution
-    /// 2-pass separable Gaussian blur matching CSS `backdrop-filter: blur(5px)`.
-    pub blur_backdrop: bool,
 }
 
 impl CallbackTrait for ComparisonPaintCallback {
@@ -701,7 +788,7 @@ impl CallbackTrait for ComparisonPaintCallback {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         screen_descriptor: &ScreenDescriptor,
-        egui_encoder: &mut wgpu::CommandEncoder,
+        _egui_encoder: &mut wgpu::CommandEncoder,
         callback_resources: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
         let Some(store) = callback_resources.get_mut::<GpuImageStore>() else {
@@ -714,268 +801,6 @@ impl CallbackTrait for ComparisonPaintCallback {
         store.screen_size_px = [screen_w, screen_h];
         store.prepared_draws.clear();
         store.prepared_blur_blit = None;
-
-        if self.blur_backdrop {
-            let st_x0 =
-                ((self.stage_rect.min.x as f64 * ppp).round().max(0.0) as u32).min(screen_w);
-            let st_y0 =
-                ((self.stage_rect.min.y as f64 * ppp).round().max(0.0) as u32).min(screen_h);
-            let st_x1 =
-                ((self.stage_rect.max.x as f64 * ppp).round().max(0.0) as u32).min(screen_w);
-            let st_y1 =
-                ((self.stage_rect.max.y as f64 * ppp).round().max(0.0) as u32).min(screen_h);
-            if st_x1 <= st_x0 || st_y1 <= st_y0 {
-                return Vec::new();
-            }
-            let st_w = st_x1 - st_x0;
-            let st_h = st_y1 - st_y0;
-            let q_scale = 0.25f64;
-            let blur_w = ((st_w as f64 * q_scale).ceil() as u32).max(1);
-            let blur_h = ((st_h as f64 * q_scale).ceil() as u32).max(1);
-
-            let needs_alloc = store
-                .blur_resources
-                .as_ref()
-                .is_none_or(|b| b.size != [blur_w, blur_h]);
-            if needs_alloc {
-                store.blur_resources = Some(BlurResources::new(
-                    device,
-                    store.target_format,
-                    &store.uniform_bgl,
-                    &store.texture_bgl,
-                    &store.linear_sampler,
-                    [blur_w, blur_h],
-                ));
-            }
-
-            let GpuImageStore {
-                pipeline,
-                blur_pipeline,
-                uniform_bgl,
-                images,
-                uniform_pool,
-                prepared_draws,
-                blur_resources,
-                target_format,
-                ..
-            } = store;
-
-            let mut slot_index = 0usize;
-            for layer in &self.layers {
-                let lx0 = ((layer.clip_rect.min.x as f64 * ppp)
-                    .round()
-                    .max(st_x0 as f64) as u32)
-                    .min(st_x1);
-                let ly0 = ((layer.clip_rect.min.y as f64 * ppp)
-                    .round()
-                    .max(st_y0 as f64) as u32)
-                    .min(st_y1);
-                let lx1 = ((layer.clip_rect.max.x as f64 * ppp)
-                    .round()
-                    .max(st_x0 as f64) as u32)
-                    .min(st_x1);
-                let ly1 = ((layer.clip_rect.max.y as f64 * ppp)
-                    .round()
-                    .max(st_y0 as f64) as u32)
-                    .min(st_y1);
-                if lx1 <= lx0 || ly1 <= ly0 {
-                    continue;
-                }
-                let qx0 = (((lx0 - st_x0) as f64 * q_scale).floor() as u32).min(blur_w);
-                let qy0 = (((ly0 - st_y0) as f64 * q_scale).floor() as u32).min(blur_h);
-                let qx1 = (((lx1 - st_x0) as f64 * q_scale).ceil() as u32).min(blur_w);
-                let qy1 = (((ly1 - st_y0) as f64 * q_scale).ceil() as u32).min(blur_h);
-                if qx1 <= qx0 || qy1 <= qy0 {
-                    continue;
-                }
-                let scissor = [qx0, qy0, qx1 - qx0, qy1 - qy0];
-
-                let Some(img) = images.get(&layer.image_id) else {
-                    continue;
-                };
-
-                for (tile_index, tile) in img.tiles.iter().enumerate() {
-                    let tile_origin_x = (layer.transform.origin_phys.x
-                        + tile.offset_x as f64 * layer.transform.phys_scale
-                        - st_x0 as f64)
-                        * q_scale;
-                    let tile_origin_y = (layer.transform.origin_phys.y
-                        + tile.offset_y as f64 * layer.transform.phys_scale
-                        - st_y0 as f64)
-                        * q_scale;
-                    let phys_scale_q = layer.transform.phys_scale * q_scale;
-                    let tile_end_x = tile_origin_x + tile.width as f64 * phys_scale_q;
-                    let tile_end_y = tile_origin_y + tile.height as f64 * phys_scale_q;
-
-                    if tile_end_x <= qx0 as f64
-                        || tile_origin_x >= qx1 as f64
-                        || tile_end_y <= qy0 as f64
-                        || tile_origin_y >= qy1 as f64
-                    {
-                        continue;
-                    }
-
-                    GpuImageStore::ensure_uniform_slot(
-                        uniform_pool,
-                        uniform_bgl,
-                        device,
-                        slot_index,
-                    );
-                    let uniforms = TileUniforms {
-                        origin_phys: [tile_origin_x as f32, tile_origin_y as f32],
-                        tile_size: [tile.width as f32, tile.height as f32],
-                        phys_scale: phys_scale_q as f32,
-                        // Always use linear sampling when downsampling into the blur buffer.
-                        nearest: 0,
-                        _pad0: 0,
-                        _pad1: 0,
-                    };
-                    queue.write_buffer(
-                        &uniform_pool[slot_index].buffer,
-                        0,
-                        bytemuck::bytes_of(&uniforms),
-                    );
-                    prepared_draws.push(PreparedDraw {
-                        image_id: layer.image_id.clone(),
-                        tile_index,
-                        uniform_slot: slot_index,
-                        scissor,
-                    });
-                    slot_index += 1;
-                }
-            }
-
-            let Some(blur) = blur_resources.as_ref() else {
-                return Vec::new();
-            };
-
-            // Pass 0: render current comparison stage into quarter-res `view_a`.
-            {
-                let mut rpass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("modal-blur-downsample-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &blur.view_a,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(stage_clear_color(*target_format)),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                rpass.set_pipeline(pipeline);
-                rpass.set_viewport(0.0, 0.0, blur_w as f32, blur_h as f32, 0.0, 1.0);
-                for draw in prepared_draws.iter() {
-                    let Some(gpu_img) = images.get(&draw.image_id) else {
-                        continue;
-                    };
-                    let Some(tile) = gpu_img.tiles.get(draw.tile_index) else {
-                        continue;
-                    };
-                    rpass.set_scissor_rect(
-                        draw.scissor[0],
-                        draw.scissor[1],
-                        draw.scissor[2],
-                        draw.scissor[3],
-                    );
-                    rpass.set_bind_group(0, &uniform_pool[draw.uniform_slot].bind_group, &[]);
-                    rpass.set_bind_group(1, &tile.bind_group, &[]);
-                    rpass.draw(0..3, 0..1);
-                }
-            }
-            prepared_draws.clear();
-
-            // Match CSS `backdrop-filter: blur(5px)` scaled to quarter-res texels.
-            let sigma_q = (5.0 * ppp * q_scale) as f32;
-            let tap_stride = (sigma_q / 2.4).max(1.0);
-            let sigma_taps = (sigma_q / tap_stride).max(0.6);
-
-            let h_uniforms = BlurUniforms {
-                dst_rect: [0.0, 0.0, blur_w as f32, blur_h as f32],
-                step_uv: [tap_stride / blur_w as f32, 0.0],
-                sigma_taps,
-                _pad: 0.0,
-            };
-            let v_uniforms = BlurUniforms {
-                dst_rect: [0.0, 0.0, blur_w as f32, blur_h as f32],
-                step_uv: [0.0, tap_stride / blur_h as f32],
-                sigma_taps,
-                _pad: 0.0,
-            };
-            let blit_uniforms = BlurUniforms {
-                dst_rect: [
-                    st_x0 as f32,
-                    st_y0 as f32,
-                    (blur_w as f64 / q_scale) as f32,
-                    (blur_h as f64 / q_scale) as f32,
-                ],
-                step_uv: [0.0, 0.0],
-                sigma_taps: 0.0,
-                _pad: 0.0,
-            };
-            queue.write_buffer(&blur.h_uniform.buffer, 0, bytemuck::bytes_of(&h_uniforms));
-            queue.write_buffer(&blur.v_uniform.buffer, 0, bytemuck::bytes_of(&v_uniforms));
-            queue.write_buffer(
-                &blur.blit_uniform.buffer,
-                0,
-                bytemuck::bytes_of(&blit_uniforms),
-            );
-
-            // Pass 1: horizontal Gaussian blur (`view_a` -> `view_b`).
-            {
-                let mut rpass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("modal-blur-horizontal-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &blur.view_b,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                rpass.set_pipeline(blur_pipeline);
-                rpass.set_viewport(0.0, 0.0, blur_w as f32, blur_h as f32, 0.0, 1.0);
-                rpass.set_scissor_rect(0, 0, blur_w, blur_h);
-                rpass.set_bind_group(0, &blur.h_uniform.bind_group, &[]);
-                rpass.set_bind_group(1, &blur.tex_a_bg, &[]);
-                rpass.draw(0..3, 0..1);
-            }
-
-            // Pass 2: vertical Gaussian blur (`view_b` -> `view_a`).
-            {
-                let mut rpass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                    label: Some("modal-blur-vertical-pass"),
-                    color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                        view: &blur.view_a,
-                        resolve_target: None,
-                        ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
-                            store: wgpu::StoreOp::Store,
-                        },
-                    })],
-                    depth_stencil_attachment: None,
-                    timestamp_writes: None,
-                    occlusion_query_set: None,
-                });
-                rpass.set_pipeline(blur_pipeline);
-                rpass.set_viewport(0.0, 0.0, blur_w as f32, blur_h as f32, 0.0, 1.0);
-                rpass.set_scissor_rect(0, 0, blur_w, blur_h);
-                rpass.set_bind_group(0, &blur.v_uniform.bind_group, &[]);
-                rpass.set_bind_group(1, &blur.tex_b_bg, &[]);
-                rpass.draw(0..3, 0..1);
-            }
-
-            store.prepared_blur_blit = Some([st_x0, st_y0, st_w, st_h]);
-            return Vec::new();
-        }
-
-        // Release temporary blur buffers immediately when no modal is open.
         store.blur_resources = None;
 
         let GpuImageStore {
@@ -1056,23 +881,6 @@ impl CallbackTrait for ComparisonPaintCallback {
             return;
         };
 
-        if let (Some(scissor), Some(blur)) = (store.prepared_blur_blit, &store.blur_resources) {
-            render_pass.set_pipeline(&store.blur_pipeline);
-            render_pass.set_viewport(
-                0.0,
-                0.0,
-                store.screen_size_px[0] as f32,
-                store.screen_size_px[1] as f32,
-                0.0,
-                1.0,
-            );
-            render_pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
-            render_pass.set_bind_group(0, &blur.blit_uniform.bind_group, &[]);
-            render_pass.set_bind_group(1, &blur.tex_a_bg, &[]);
-            render_pass.draw(0..3, 0..1);
-            return;
-        }
-
         if store.prepared_draws.is_empty() {
             return;
         }
@@ -1104,5 +912,382 @@ impl CallbackTrait for ComparisonPaintCallback {
             render_pass.set_bind_group(1, &tile.bind_group, &[]);
             render_pass.draw(0..3, 0..1);
         }
+    }
+}
+
+/// Zero-sized marker callback inserted into `CentralPanel` while a modal is open so the
+/// drained background primitive stream can be split at the exact Z-order where the GPU
+/// comparison images sit (above stage background/seam, below split divider/badges/toolbar).
+pub struct BackdropStageSlot;
+
+struct BackdropTileDraw {
+    uniform_bg: wgpu::BindGroup,
+    tile_bg: wgpu::BindGroup,
+    scissor: [u32; 4],
+}
+
+struct BackdropStageDrawCallback {
+    pipeline: wgpu::RenderPipeline,
+    draws: Vec<BackdropTileDraw>,
+    off_size: [u32; 2],
+}
+
+impl CallbackTrait for BackdropStageDrawCallback {
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        _callback_resources: &CallbackResources,
+    ) {
+        render_pass.set_pipeline(&self.pipeline);
+        render_pass.set_viewport(
+            0.0,
+            0.0,
+            self.off_size[0] as f32,
+            self.off_size[1] as f32,
+            0.0,
+            1.0,
+        );
+        for draw in &self.draws {
+            render_pass.set_scissor_rect(
+                draw.scissor[0],
+                draw.scissor[1],
+                draw.scissor[2],
+                draw.scissor[3],
+            );
+            render_pass.set_bind_group(0, &draw.uniform_bg, &[]);
+            render_pass.set_bind_group(1, &draw.tile_bg, &[]);
+            render_pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+/// Renders the ENTIRE background interface (top bar, comparison images, split divider line &
+/// handle, A/B corner pills, floating zoom toolbar, bottom image bar, or landing screen) into
+/// a half-resolution offscreen target, blurs it via a 2-pass 17-tap separable Gaussian shader
+/// matching CSS `backdrop-filter: blur(5px)`, and blits it seamlessly behind the open modal.
+pub struct FullUiBackdropBlurCallback {
+    pub before_stage: Vec<egui::epaint::ClippedPrimitive>,
+    pub stage_layers: Vec<ImageLayerDraw>,
+    pub stage_rect: egui::Rect,
+    pub after_stage: Vec<egui::epaint::ClippedPrimitive>,
+    pub font_image: Option<egui::epaint::FontImage>,
+    pub font_gen: u64,
+}
+
+impl CallbackTrait for FullUiBackdropBlurCallback {
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        screen_descriptor: &ScreenDescriptor,
+        egui_encoder: &mut wgpu::CommandEncoder,
+        callback_resources: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let Some(store) = callback_resources.get_mut::<GpuImageStore>() else {
+            return Vec::new();
+        };
+
+        let screen_w = screen_descriptor.size_in_pixels[0];
+        let screen_h = screen_descriptor.size_in_pixels[1];
+        if screen_w == 0 || screen_h == 0 {
+            store.prepared_blur_blit = None;
+            return Vec::new();
+        }
+        let ppp = screen_descriptor.pixels_per_point as f64;
+        store.screen_size_px = [screen_w, screen_h];
+        store.prepared_draws.clear();
+        store.prepared_blur_blit = None;
+
+        // Half-resolution offscreen target preserves thin 1px UI lines/borders/text smoothly
+        // while keeping GPU fillrate and transient VRAM low.
+        let half_scale = 0.5f64;
+        let off_w = ((screen_w as f64 * half_scale).ceil() as u32).max(1);
+        let off_h = ((screen_h as f64 * half_scale).ceil() as u32).max(1);
+
+        match store.blur_resources.as_mut() {
+            Some(blur) => {
+                blur.resize(
+                    device,
+                    store.target_format,
+                    &store.texture_bgl,
+                    &store.linear_sampler,
+                    [off_w, off_h],
+                );
+            }
+            None => {
+                store.blur_resources = Some(BlurResources::new(
+                    device,
+                    store.target_format,
+                    &store.uniform_bgl,
+                    &store.texture_bgl,
+                    &store.linear_sampler,
+                    [off_w, off_h],
+                ));
+            }
+        }
+
+        let GpuImageStore {
+            pipeline,
+            blur_pipeline,
+            uniform_bgl,
+            images,
+            uniform_pool,
+            blur_resources,
+            target_format,
+            ..
+        } = store;
+
+        let Some(blur) = blur_resources.as_mut() else {
+            return Vec::new();
+        };
+
+        // Sync egui's font atlas to the auxiliary renderer only when newly created or changed.
+        if let Some(font_image) = &self.font_image {
+            let font_size = font_image.size;
+            let delta = egui::epaint::ImageDelta::full(
+                egui::ImageData::Font(font_image.clone()),
+                egui::TextureOptions::LINEAR,
+            );
+            blur.egui_renderer
+                .update_texture(device, queue, egui::TextureId::default(), &delta);
+            blur.font_size = font_size;
+            blur.font_gen = self.font_gen;
+        }
+
+        // Prepare half-resolution comparison image tile draws in exact alignment with off_desc.
+        let mut slot_index = 0usize;
+        let mut backdrop_tile_draws = Vec::new();
+        for layer in &self.stage_layers {
+            let hx0 = ((layer.clip_rect.min.x as f64 * ppp * half_scale)
+                .floor()
+                .max(0.0) as u32)
+                .min(off_w);
+            let hy0 = ((layer.clip_rect.min.y as f64 * ppp * half_scale)
+                .floor()
+                .max(0.0) as u32)
+                .min(off_h);
+            let hx1 = ((layer.clip_rect.max.x as f64 * ppp * half_scale)
+                .ceil()
+                .max(0.0) as u32)
+                .min(off_w);
+            let hy1 = ((layer.clip_rect.max.y as f64 * ppp * half_scale)
+                .ceil()
+                .max(0.0) as u32)
+                .min(off_h);
+            if hx1 <= hx0 || hy1 <= hy0 {
+                continue;
+            }
+            let scissor = [hx0, hy0, hx1 - hx0, hy1 - hy0];
+
+            let Some(img) = images.get(&layer.image_id) else {
+                continue;
+            };
+
+            for tile in &img.tiles {
+                let tile_origin_x = (layer.transform.origin_phys.x
+                    + tile.offset_x as f64 * layer.transform.phys_scale)
+                    * half_scale;
+                let tile_origin_y = (layer.transform.origin_phys.y
+                    + tile.offset_y as f64 * layer.transform.phys_scale)
+                    * half_scale;
+                let phys_scale_h = layer.transform.phys_scale * half_scale;
+                let tile_end_x = tile_origin_x + tile.width as f64 * phys_scale_h;
+                let tile_end_y = tile_origin_y + tile.height as f64 * phys_scale_h;
+
+                if tile_end_x <= hx0 as f64
+                    || tile_origin_x >= hx1 as f64
+                    || tile_end_y <= hy0 as f64
+                    || tile_origin_y >= hy1 as f64
+                {
+                    continue;
+                }
+
+                GpuImageStore::ensure_uniform_slot(uniform_pool, uniform_bgl, device, slot_index);
+                let uniforms = TileUniforms {
+                    origin_phys: [tile_origin_x as f32, tile_origin_y as f32],
+                    tile_size: [tile.width as f32, tile.height as f32],
+                    phys_scale: phys_scale_h as f32,
+                    // Always use linear sampling when downsampling into the blur buffer.
+                    nearest: 0,
+                    _pad0: 0,
+                    _pad1: 0,
+                };
+                queue.write_buffer(
+                    &uniform_pool[slot_index].buffer,
+                    0,
+                    bytemuck::bytes_of(&uniforms),
+                );
+                backdrop_tile_draws.push(BackdropTileDraw {
+                    uniform_bg: uniform_pool[slot_index].bind_group.clone(),
+                    tile_bg: tile.bind_group.clone(),
+                    scissor,
+                });
+                slot_index += 1;
+            }
+        }
+
+        // Build one combined primitive list preserving exact Z-order:
+        // header/bottom-bar/stage-frame -> comparison images -> divider/badges/toolbar.
+        let mut combined = Vec::with_capacity(self.before_stage.len() + self.after_stage.len() + 1);
+        combined.extend(self.before_stage.iter().cloned());
+        if !backdrop_tile_draws.is_empty() && self.stage_rect.is_positive() {
+            combined.push(egui::epaint::ClippedPrimitive {
+                clip_rect: self.stage_rect,
+                primitive: egui::epaint::Primitive::Callback(
+                    egui_wgpu::Callback::new_paint_callback(
+                        self.stage_rect,
+                        BackdropStageDrawCallback {
+                            pipeline: pipeline.clone(),
+                            draws: backdrop_tile_draws,
+                            off_size: [off_w, off_h],
+                        },
+                    ),
+                ),
+            });
+        }
+        combined.extend(self.after_stage.iter().cloned());
+
+        let off_desc = ScreenDescriptor {
+            size_in_pixels: [off_w, off_h],
+            pixels_per_point: (ppp * half_scale) as f32,
+        };
+        let extra_cmds =
+            blur.egui_renderer
+                .update_buffers(device, queue, egui_encoder, &combined, &off_desc);
+
+        // Pass 0: render the ENTIRE background UI + comparison images into half-res `view_a`.
+        {
+            let rpass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("modal-backdrop-full-ui-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &blur.view_a,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(root_clear_color(*target_format)),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            blur.egui_renderer
+                .render(&mut rpass.forget_lifetime(), &combined, &off_desc);
+        }
+
+        // Match CSS `backdrop-filter: blur(5px)` scaled to half-res texels (17-tap separable).
+        let sigma_h = (5.0 * ppp * half_scale) as f32;
+        let tap_stride = (sigma_h / 2.8).max(1.0);
+        let sigma_taps = (sigma_h / tap_stride).max(0.6);
+
+        let h_uniforms = BlurUniforms {
+            dst_rect: [0.0, 0.0, off_w as f32, off_h as f32],
+            step_uv: [tap_stride / off_w as f32, 0.0],
+            sigma_taps,
+            _pad: 0.0,
+        };
+        let v_uniforms = BlurUniforms {
+            dst_rect: [0.0, 0.0, off_w as f32, off_h as f32],
+            step_uv: [0.0, tap_stride / off_h as f32],
+            sigma_taps,
+            _pad: 0.0,
+        };
+        let blit_uniforms = BlurUniforms {
+            dst_rect: [
+                0.0,
+                0.0,
+                (off_w as f64 / half_scale) as f32,
+                (off_h as f64 / half_scale) as f32,
+            ],
+            step_uv: [0.0, 0.0],
+            sigma_taps: 0.0,
+            _pad: 0.0,
+        };
+        queue.write_buffer(&blur.h_uniform.buffer, 0, bytemuck::bytes_of(&h_uniforms));
+        queue.write_buffer(&blur.v_uniform.buffer, 0, bytemuck::bytes_of(&v_uniforms));
+        queue.write_buffer(
+            &blur.blit_uniform.buffer,
+            0,
+            bytemuck::bytes_of(&blit_uniforms),
+        );
+
+        // Pass 1: horizontal Gaussian blur (`view_a` -> `view_b`).
+        {
+            let mut rpass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("modal-blur-horizontal-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &blur.view_b,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(blur_pipeline);
+            rpass.set_viewport(0.0, 0.0, off_w as f32, off_h as f32, 0.0, 1.0);
+            rpass.set_scissor_rect(0, 0, off_w, off_h);
+            rpass.set_bind_group(0, &blur.h_uniform.bind_group, &[]);
+            rpass.set_bind_group(1, &blur.tex_a_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+
+        // Pass 2: vertical Gaussian blur (`view_b` -> `view_a`).
+        {
+            let mut rpass = egui_encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("modal-blur-vertical-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &blur.view_a,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rpass.set_pipeline(blur_pipeline);
+            rpass.set_viewport(0.0, 0.0, off_w as f32, off_h as f32, 0.0, 1.0);
+            rpass.set_scissor_rect(0, 0, off_w, off_h);
+            rpass.set_bind_group(0, &blur.v_uniform.bind_group, &[]);
+            rpass.set_bind_group(1, &blur.tex_b_bg, &[]);
+            rpass.draw(0..3, 0..1);
+        }
+
+        store.prepared_blur_blit = Some([0, 0, screen_w, screen_h]);
+        extra_cmds
+    }
+
+    fn paint(
+        &self,
+        _info: egui::PaintCallbackInfo,
+        render_pass: &mut wgpu::RenderPass<'static>,
+        callback_resources: &CallbackResources,
+    ) {
+        let Some(store) = callback_resources.get::<GpuImageStore>() else {
+            return;
+        };
+        let (Some(scissor), Some(blur)) = (store.prepared_blur_blit, &store.blur_resources) else {
+            return;
+        };
+        render_pass.set_pipeline(&store.blur_pipeline);
+        render_pass.set_viewport(
+            0.0,
+            0.0,
+            store.screen_size_px[0] as f32,
+            store.screen_size_px[1] as f32,
+            0.0,
+            1.0,
+        );
+        render_pass.set_scissor_rect(scissor[0], scissor[1], scissor[2], scissor[3]);
+        render_pass.set_bind_group(0, &blur.blit_uniform.bind_group, &[]);
+        render_pass.set_bind_group(1, &blur.tex_a_bg, &[]);
+        render_pass.draw(0..3, 0..1);
     }
 }
