@@ -958,6 +958,52 @@ fn split_handle_shadow_matches_css_gaussian_with_smooth_feather_and_no_cutoff() 
     }
 }
 
+#[test]
+fn open_images_hero_button_dims_top_highlight_without_altering_resting_colors() {
+    use eframe::egui::Color32;
+    use upscale_compare::ui::hero_button_colors;
+
+    // Resting and hovered states must remain strictly unchanged.
+    let (rest_bg, rest_hi) = hero_button_colors(true, false);
+    assert_eq!(rest_bg, Color32::from_rgb(0xb2, 0xe3, 0x8e));
+    assert_eq!(
+        rest_hi,
+        Color32::from_rgba_unmultiplied(0xd2, 0xf7, 0xb6, 0x45)
+    );
+    let (hover_bg, hover_hi) = hero_button_colors(true, true);
+    assert_eq!(hover_bg, Color32::from_rgb(0xc3, 0xee, 0xa5));
+    assert_eq!(hover_hi, rest_hi);
+
+    // Dimmed state (while native file picker is open or loading): simulate egui-wgpu's
+    // gamma-space `One / OneMinusSrcAlpha` compositing over the dimmed fill.
+    let (dim_bg, dim_hi) = hero_button_colors(false, false);
+    assert_eq!(hero_button_colors(false, true), (dim_bg, dim_hi));
+    let inv_a = 1.0 - (dim_hi.a() as f32 / 255.0);
+    let blend = |src: u8, dst: u8| -> u8 { (src as f32 + dst as f32 * inv_a).round() as u8 };
+    let top_r = blend(dim_hi.r(), dim_bg.r());
+    let top_g = blend(dim_hi.g(), dim_bg.g());
+    let top_b = blend(dim_hi.b(), dim_bg.b());
+
+    // Top edge must stay gently brighter (+2..+12) than the dimmed fill — never the bright
+    // leftover (189, 227, 159) neon strip that exceeded the resting button's fill.
+    assert!(
+        top_r >= dim_bg.r() && top_r <= dim_bg.r() + 12,
+        "top_r={top_r}, dim_bg.r={}",
+        dim_bg.r()
+    );
+    assert!(
+        top_g >= dim_bg.g() && top_g <= dim_bg.g() + 12,
+        "top_g={top_g}, dim_bg.g={}",
+        dim_bg.g()
+    );
+    assert!(
+        top_b >= dim_bg.b() && top_b <= dim_bg.b() + 12,
+        "top_b={top_b}, dim_bg.b={}",
+        dim_bg.b()
+    );
+    assert!(top_g < rest_bg.g() - 60);
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_build_compiles_and_enumerates_dx12_backend() {

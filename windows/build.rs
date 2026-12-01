@@ -38,10 +38,13 @@ fn main() {
 
     fs::write(&ico_path, build_brand_ico(&[16, 32, 48, 64]))
         .expect("failed to write Windows application icon");
-    fs::write(&grab_cur_path, build_hand_cur(&[32, 40, 48, 64], false))
+    fs::write(&grab_cur_path, build_hand_cur(&[32, 40, 48, 56, 64], false))
         .expect("failed to write Windows grab cursor");
-    fs::write(&grabbing_cur_path, build_hand_cur(&[32, 40, 48, 64], true))
-        .expect("failed to write Windows grabbing cursor");
+    fs::write(
+        &grabbing_cur_path,
+        build_hand_cur(&[32, 40, 48, 56, 64], true),
+    )
+    .expect("failed to write Windows grabbing cursor");
     fs::write(&manifest_path, build_manifest(&version_dot))
         .expect("failed to write Windows application manifest");
     fs::write(&rc_path, build_rc(&version_dot, &version_comma))
@@ -421,10 +424,28 @@ fn capsule_sdf(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32, r: f32) -> 
     seg_dist(px, py, ax, ay, bx, by) - r
 }
 
-fn rbox_sdf(px: f32, py: f32, cx: f32, cy: f32, hx: f32, hy: f32, r: f32) -> f32 {
-    let qx = (px - cx).abs() - (hx - r);
-    let qy = (py - cy).abs() - (hy - r);
-    qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - r
+fn poly_sdf(px: f32, py: f32, pts: &[(f32, f32)]) -> f32 {
+    let n = pts.len();
+    let mut d = f32::MAX;
+    let mut pos_cnt = 0usize;
+    let mut neg_cnt = 0usize;
+    for i in 0..n {
+        let (ax, ay) = pts[i];
+        let (bx, by) = pts[(i + 1) % n];
+        d = d.min(seg_dist(px, py, ax, ay, bx, by));
+        let cross = (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+        if cross >= 0.0 {
+            pos_cnt += 1;
+        }
+        if cross <= 0.0 {
+            neg_cnt += 1;
+        }
+    }
+    if pos_cnt == n || neg_cnt == n {
+        -d
+    } else {
+        d
+    }
 }
 
 fn smin(a: f32, b: f32, k: f32) -> f32 {
@@ -432,49 +453,65 @@ fn smin(a: f32, b: f32, k: f32) -> f32 {
     a.min(b) - h * h * k * 0.25
 }
 
+/// Standard Windows browser open-hand (`grab`) cursor in 32×32 logical coordinates
+/// (~16×18pt silhouette centered on the palm hotspot with crisp 1pt black outline).
 fn grab_hand_sdf(u: f32, v: f32) -> (f32, f32) {
-    let palm = rbox_sdf(u, v, 16.5, 19.6, 5.2, 4.4, 3.0);
-    let wrist = rbox_sdf(u, v, 16.8, 22.8, 3.8, 2.5, 1.6);
-    let body = smin(palm, wrist, 1.8);
+    const PALM_PTS: [(f32, f32); 6] = [
+        (11.8, 15.6),
+        (21.4, 15.6),
+        (21.1, 19.6),
+        (19.6, 22.6),
+        (13.3, 22.6),
+        (10.8, 18.6),
+    ];
+    let palm = (poly_sdf(u, v, &PALM_PTS) - 0.35).max(v - 22.65);
 
-    let thumb = capsule_sdf(u, v, 12.2, 20.6, 8.3, 15.6, 1.55);
-    let f1 = capsule_sdf(u, v, 12.4, 16.2, 11.4, 8.5, 1.45);
-    let f2 = capsule_sdf(u, v, 15.5, 15.8, 15.3, 7.0, 1.45);
-    let f3 = capsule_sdf(u, v, 18.6, 16.0, 19.0, 7.9, 1.45);
-    let f4 = capsule_sdf(u, v, 21.5, 17.2, 22.2, 10.6, 1.38);
+    let thumb = capsule_sdf(u, v, 13.4, 19.4, 9.75, 15.75, 1.05);
+    let f1 = capsule_sdf(u, v, 12.75, 16.0, 12.35, 10.0, 1.02);
+    let f2 = capsule_sdf(u, v, 15.40, 15.7, 15.40, 8.7, 1.04);
+    let f3 = capsule_sdf(u, v, 18.05, 15.8, 18.15, 9.4, 1.02);
+    let f4 = capsule_sdf(u, v, 20.55, 16.5, 20.80, 11.4, 0.96);
 
-    let d = smin(body, thumb, 1.2).min(f1).min(f2).min(f3).min(f4);
-    let creases = seg_dist(u, v, 13.85, 12.0, 14.0, 16.4)
-        .min(seg_dist(u, v, 17.05, 11.5, 17.05, 16.4))
-        .min(seg_dist(u, v, 20.1, 12.4, 20.0, 17.0));
+    let d = smin(palm, thumb, 0.55).min(f1).min(f2).min(f3).min(f4);
+    let creases = seg_dist(u, v, 13.95, 10.2, 14.12, 15.9)
+        .min(seg_dist(u, v, 16.73, 9.5, 16.73, 15.9))
+        .min(seg_dist(u, v, 19.35, 11.1, 19.35, 16.2));
     (d, creases)
 }
 
+/// Standard Windows browser closed-hand (`grabbing`) cursor in 32×32 logical coordinates
+/// (~14×13pt compact clenched fist sharing the same palm base and center hotspot as `grab`).
 fn grabbing_hand_sdf(u: f32, v: f32) -> (f32, f32) {
-    let palm = rbox_sdf(u, v, 16.4, 18.6, 5.1, 3.9, 2.8);
-    let wrist = rbox_sdf(u, v, 16.6, 21.4, 3.7, 2.2, 1.5);
-    let body = smin(palm, wrist, 1.6);
+    const PALM_PTS: [(f32, f32); 6] = [
+        (11.9, 15.2),
+        (21.1, 15.2),
+        (20.9, 19.0),
+        (19.5, 21.7),
+        (13.4, 21.7),
+        (11.2, 18.2),
+    ];
+    let palm = (poly_sdf(u, v, &PALM_PTS) - 0.35).max(v - 21.75);
 
-    let thumb = capsule_sdf(u, v, 12.0, 19.4, 9.6, 15.3, 1.55);
-    let k1 = capsule_sdf(u, v, 12.2, 15.2, 12.2, 12.2, 1.55);
-    let k2 = capsule_sdf(u, v, 15.2, 14.9, 15.2, 11.6, 1.55);
-    let k3 = capsule_sdf(u, v, 18.2, 15.1, 18.2, 12.0, 1.55);
-    let k4 = capsule_sdf(u, v, 21.0, 15.9, 21.0, 13.3, 1.45);
+    let thumb = capsule_sdf(u, v, 13.3, 19.0, 10.75, 15.9, 1.05);
+    let k1 = capsule_sdf(u, v, 12.90, 15.5, 12.90, 13.1, 1.06);
+    let k2 = capsule_sdf(u, v, 15.40, 15.3, 15.40, 12.5, 1.08);
+    let k3 = capsule_sdf(u, v, 17.90, 15.4, 17.90, 12.8, 1.06);
+    let k4 = capsule_sdf(u, v, 20.30, 16.0, 20.30, 13.8, 0.98);
 
-    let d = smin(body, thumb, 1.0).min(k1).min(k2).min(k3).min(k4);
-    let creases = seg_dist(u, v, 13.7, 12.1, 13.7, 15.7)
-        .min(seg_dist(u, v, 16.7, 11.8, 16.7, 15.6))
-        .min(seg_dist(u, v, 19.65, 12.4, 19.65, 16.0))
-        .min(seg_dist(u, v, 11.3, 15.6, 12.5, 18.0));
+    let d = smin(palm, thumb, 0.55).min(k1).min(k2).min(k3).min(k4);
+    let creases = seg_dist(u, v, 14.15, 12.8, 14.15, 16.1)
+        .min(seg_dist(u, v, 16.65, 12.5, 16.65, 16.0))
+        .min(seg_dist(u, v, 19.12, 13.1, 19.12, 16.3))
+        .min(seg_dist(u, v, 11.90, 15.9, 13.05, 17.5));
     (d, creases)
 }
 
 fn render_hand_cursor_rgba(size: u32, closed: bool) -> Vec<u8> {
     let mut rgba = vec![0u8; (size * size * 4) as usize];
     let scale = 32.0 / size as f32;
-    let outline_w = 1.45_f32;
-    let crease_r = 0.55_f32;
-    let aa = 0.85 * scale;
+    let outline_w = 1.02_f32;
+    let crease_r = 0.45_f32;
+    let aa = 0.50 * scale;
 
     for y in 0..size {
         for x in 0..size {
@@ -491,7 +528,8 @@ fn render_hand_cursor_rgba(size: u32, closed: bool) -> Vec<u8> {
             }
             let white_fill = ((-d) / aa + 0.5).clamp(0.0, 1.0);
             let crease_dark = ((crease_r - crease) / aa + 0.5).clamp(0.0, 1.0);
-            let lum = (255.0 * white_fill * (1.0 - 0.88 * crease_dark)).round() as u8;
+            // Premultiplied alpha for Win32 32-bit BGRA cursor compositing.
+            let lum = (255.0 * white_fill * (1.0 - crease_dark) * outer_a).round() as u8;
             let alpha = (255.0 * outer_a).round() as u8;
             let idx = ((y * size + x) * 4) as usize;
             rgba[idx] = lum;

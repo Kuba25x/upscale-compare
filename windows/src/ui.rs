@@ -177,6 +177,31 @@ pub fn compute_inline_editor_width(
     }
 }
 
+/// Returns `(fill, top_inset_highlight)` for the landing-screen `Open Images` hero button.
+///
+/// Resting and hovered states preserve the exact CSS `.upload-hero` fill and `0 1px 0 #d2f7b645 inset`
+/// top bevel. When disabled/busy (while the native file picker is open or images are loading), the
+/// top inset highlight dims proportionally using premultiplied sRGB channels so `egui`'s gamma-space
+/// `One / OneMinusSrcAlpha` blending produces a subtle dimmed bevel instead of a bright top strip.
+pub fn hero_button_colors(enabled: bool, hovered: bool) -> (Color32, Color32) {
+    if !enabled {
+        (
+            Color32::from_rgb(0x6c, 0x85, 0x58),
+            Color32::from_rgba_premultiplied(0x22, 0x2a, 0x1c, 0x45),
+        )
+    } else if hovered {
+        (
+            ACCENT_HOVER,
+            Color32::from_rgba_unmultiplied(0xd2, 0xf7, 0xb6, 0x45),
+        )
+    } else {
+        (
+            ACCENT,
+            Color32::from_rgba_unmultiplied(0xd2, 0xf7, 0xb6, 0x45),
+        )
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveModal {
     ManageImages,
@@ -976,13 +1001,7 @@ impl UpscaleCompareApp {
                 let hero_rect = Rect::from_center_size(center, Vec2::new(hero_w, 66.0));
                 let resp = ui.allocate_rect(hero_rect, Sense::click());
                 let enabled = !self.loading && !self.picker_open;
-                let bg = if !enabled {
-                    Color32::from_rgb(0x6c, 0x85, 0x58)
-                } else if resp.hovered() {
-                    ACCENT_HOVER
-                } else {
-                    ACCENT
-                };
+                let (bg, top_highlight) = hero_button_colors(enabled, resp.hovered());
 
                 let hero_shadow = Shadow {
                     offset: [0, 7],
@@ -994,16 +1013,14 @@ impl UpscaleCompareApp {
                     .add(hero_shadow.as_shape(hero_rect, CornerRadius::same(9)));
                 ui.painter()
                     .rect_filled(hero_rect, CornerRadius::same(9), bg);
-                // Subtle 1px top inset highlight matching `0 1px 0 #d2f7b645 inset`
+                // Subtle 1px top inset highlight matching `0 1px 0 #d2f7b645 inset`, dimmed
+                // cohesively with the button fill when the file picker or loader is active.
                 ui.painter().line_segment(
                     [
                         Pos2::new(hero_rect.left() + 9.0, hero_rect.top() + 0.5),
                         Pos2::new(hero_rect.right() - 9.0, hero_rect.top() + 0.5),
                     ],
-                    Stroke::new(
-                        1.0_f32,
-                        Color32::from_rgba_unmultiplied(0xd2, 0xf7, 0xb6, 0x45),
-                    ),
+                    Stroke::new(1.0_f32, top_highlight),
                 );
 
                 let content_w = 23.0 + 8.0 + label_galley.size().x;
