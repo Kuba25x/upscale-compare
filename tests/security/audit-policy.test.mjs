@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import {
   PICOMATCH_EXCEPTION as exception,
@@ -21,7 +22,9 @@ const reviewedWorkflows = {
   '.github/workflows/ci.yml': 'picomatch-reviewed-ci.yml',
   '.github/workflows/deploy-pages.yml': 'picomatch-reviewed-deploy-pages.yml',
 };
-const lockText = await readFile('package-lock.json', 'utf8');
+const lockText = gunzipSync(
+  await readFile(new URL('./fixtures/picomatch-reviewed-package-lock.json.gz', import.meta.url)),
+).toString('utf8');
 const inputs = Object.fromEntries(
   await Promise.all(
     Object.keys(exception.inputs).map(async (file) => [
