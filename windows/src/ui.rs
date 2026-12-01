@@ -25,7 +25,7 @@ use eframe::egui_wgpu;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 // Exact visual tokens matching src/styles.css
@@ -1520,65 +1520,32 @@ impl UpscaleCompareApp {
 
         // Draw Split Divider line & circular handle on top of images using the exact same split_x
         if mode == CompareMode::Split {
-            let line_x = split_x;
+            let ppp = dpr as f32;
+            let divider_layout =
+                compute_divider_line_layout(split_x, stage_rect.left(), stage_rect.right(), ppp);
             let painter = ui.painter_at(stage_rect);
-            let hc = Pos2::new(line_x, stage_rect.center().y);
+            let hc = Pos2::new(divider_layout.line_center_x, stage_rect.center().y);
 
-            // Split the vertical divider line into top and bottom segments terminating at the
-            // circular handle rim so no vertical line cuts through the translucent handle fill.
-            let top_end = (hc.y - handle_radius).max(stage_rect.top());
-            let bottom_start = (hc.y + handle_radius).min(stage_rect.bottom());
-            let halo_stroke = Stroke::new(3.0_f32, Color32::from_rgba_unmultiplied(0, 0, 0, 0x55));
-            let line_stroke = Stroke::new(1.0_f32, DIVIDER_LINE);
-
-            if top_end > stage_rect.top() {
-                painter.line_segment(
-                    [
-                        Pos2::new(line_x, stage_rect.top()),
-                        Pos2::new(line_x, top_end),
-                    ],
-                    halo_stroke,
-                );
-                painter.line_segment(
-                    [
-                        Pos2::new(line_x, stage_rect.top()),
-                        Pos2::new(line_x, (top_end + 0.5).min(hc.y)),
-                    ],
-                    line_stroke,
-                );
-            }
-            if bottom_start < stage_rect.bottom() {
-                painter.line_segment(
-                    [
-                        Pos2::new(line_x, bottom_start),
-                        Pos2::new(line_x, stage_rect.bottom()),
-                    ],
-                    halo_stroke,
-                );
-                painter.line_segment(
-                    [
-                        Pos2::new(line_x, (bottom_start - 0.5).max(hc.y)),
-                        Pos2::new(line_x, stage_rect.bottom()),
-                    ],
-                    line_stroke,
-                );
-            }
+            // Paint the crisp vertical divider line and its symmetrical 1D Gaussian shadow
+            // (`.divider:before { width: 1px; background: #eff7e5; box-shadow: 0 0 2px #0009; }`)
+            // snapped to exact integer physical pixel columns and clipped cleanly to the handle rim.
+            paint_divider_line_and_shadow(
+                &painter,
+                stage_rect,
+                hc,
+                handle_radius,
+                &divider_layout,
+                ppp,
+            );
 
             let handle_bg = if !modal_open && (self.divider_drag.is_some() || over_divider) {
                 BG_HANDLE_HOVER
             } else {
                 BG_HANDLE
             };
-            let handle_shadow = Shadow {
-                offset: [0, 2],
-                blur: 12,
-                spread: 0,
-                color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x77),
-            };
-            painter.add(handle_shadow.as_shape(
-                Rect::from_center_size(hc, Vec2::splat(handle_radius * 2.0)),
-                CornerRadius::same(20),
-            ));
+            // Paint exact analytical 2D Gaussian drop shadow matching CSS
+            // `.divider-handle { box-shadow: 0 2px 12px #0007; }` clipped outside the handle rim.
+            paint_handle_shadow(&painter, hc);
             // Match CSS `.divider-handle` (`width: 40px; height: 40px; box-sizing: border-box;
             // border: 1.5px solid #eef6e5; background: #1c211bd9;`). Because epaint strokes
             // circles outside `radius`, inset the stroke radius so the outer rim stays strictly
@@ -3521,6 +3488,314 @@ fn draw_tracked_text(
         }
     }
     x - left_center.x
+}
+
+/// High-precision error function approximation (Abramowitz & Stegun 7.1.26, max error < 1.5e-7).
+fn erf_f64(x: f64) -> f64 {
+    let sign = if x < 0.0 { -1.0 } else { 1.0 };
+    let ax = x.abs();
+    let t = 1.0 / (1.0 + 0.3275911 * ax);
+    let poly = (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t
+        + 0.254829592)
+        * t;
+    sign * (1.0 - poly * (-ax * ax).exp())
+}
+
+/// Exact 2D Gaussian convolution of a circular disk of `radius` with standard deviation `sigma`,
+/// evaluated at radial distance `r` from the disk center.
+fn disk_gaussian_2d(r: f64, radius: f64, sigma: f64) -> f64 {
+    const STEPS: usize = 200;
+    let dy = (2.0 * radius) / STEPS as f64;
+    let s2 = sigma * std::f64::consts::SQRT_2;
+    let norm_y = 1.0 / (sigma * (2.0 * std::f64::consts::PI).sqrt());
+    let mut total = 0.0;
+    for i in 0..STEPS {
+        let y = -radius + (i as f64 + 0.5) * dy;
+        let hx = (radius * radius - y * y).max(0.0).sqrt();
+        let ix = 0.5 * (erf_f64((r + hx) / s2) - erf_f64((r - hx) / s2));
+        let gy = norm_y * (-0.5 * (y / sigma).powi(2)).exp();
+        total += ix * gy * dy;
+    }
+    total.clamp(0.0, 1.0)
+}
+
+/// Evaluates the exact CSS `.divider-handle { box-shadow: 0 2px 12px #0007; }` alpha at offset
+/// `(dx_pt, dy_pt)` in logical points relative to the 40pt circular handle center (`R = 20pt`,
+/// vertical offset `+2pt`, Gaussian `sigma = blur / 2 = 6pt`, shadow opacity `0x77 / 255`).
+pub fn handle_shadow_alpha_at(dx_pt: f64, dy_pt: f64) -> f64 {
+    const HANDLE_RADIUS_PT: f64 = 20.0;
+    const SHADOW_OFFSET_Y_PT: f64 = 2.0;
+    const SHADOW_SIGMA_PT: f64 = 6.0;
+    const SHADOW_OPACITY: f64 = 0x77 as f64 / 255.0;
+
+    let r = dx_pt.hypot(dy_pt - SHADOW_OFFSET_Y_PT);
+    SHADOW_OPACITY * disk_gaussian_2d(r, HANDLE_RADIUS_PT, SHADOW_SIGMA_PT)
+}
+
+struct HandleShadowTemplate {
+    offsets: Vec<Vec2>,
+    colors: Vec<Color32>,
+    indices: Vec<u32>,
+}
+
+fn handle_shadow_template() -> &'static HandleShadowTemplate {
+    static TEMPLATE: OnceLock<HandleShadowTemplate> = OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        const SEGMENTS: usize = 64;
+        // Concentric rings from just inside the 20pt handle rim (clipped out of the translucent
+        // handle interior, matching CSS outer `box-shadow`) out to 42.5pt (~3.75 sigma beyond
+        // the circle edge, where Gaussian alpha < 0.0002 -> 0/255 so no cutoff edge is visible).
+        const RADII_PT: [f32; 12] = [
+            19.85, 20.5, 21.5, 22.75, 24.25, 26.0, 28.0, 30.25, 32.75, 35.5, 38.75, 42.5,
+        ];
+
+        let mut offsets = Vec::with_capacity(RADII_PT.len() * SEGMENTS);
+        let mut colors = Vec::with_capacity(RADII_PT.len() * SEGMENTS);
+        for &radius in &RADII_PT {
+            for seg in 0..SEGMENTS {
+                let angle = (seg as f64 / SEGMENTS as f64) * std::f64::consts::TAU;
+                let dx = radius as f64 * angle.cos();
+                let dy = radius as f64 * angle.sin();
+                let alpha = (handle_shadow_alpha_at(dx, dy) * 255.0)
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
+                offsets.push(Vec2::new(dx as f32, dy as f32));
+                colors.push(Color32::from_black_alpha(alpha));
+            }
+        }
+
+        let mut indices = Vec::with_capacity((RADII_PT.len() - 1) * SEGMENTS * 6);
+        for r_idx in 0..(RADII_PT.len() - 1) {
+            let ring0 = (r_idx * SEGMENTS) as u32;
+            let ring1 = ((r_idx + 1) * SEGMENTS) as u32;
+            for seg in 0..SEGMENTS {
+                let s0 = seg as u32;
+                let s1 = ((seg + 1) % SEGMENTS) as u32;
+                indices.extend_from_slice(&[
+                    ring0 + s0,
+                    ring1 + s0,
+                    ring1 + s1,
+                    ring0 + s0,
+                    ring1 + s1,
+                    ring0 + s1,
+                ]);
+            }
+        }
+
+        HandleShadowTemplate {
+            offsets,
+            colors,
+            indices,
+        }
+    })
+}
+
+/// Builds the concentric-ring Gaussian drop-shadow mesh for the 40pt split handle centered at `center`.
+pub fn build_handle_shadow_mesh(center: Pos2) -> egui::Mesh {
+    let tpl = handle_shadow_template();
+    let mut mesh = egui::Mesh::default();
+    mesh.vertices.reserve(tpl.offsets.len());
+    for (&offset, &color) in tpl.offsets.iter().zip(tpl.colors.iter()) {
+        mesh.vertices.push(egui::epaint::Vertex {
+            pos: center + offset,
+            uv: egui::epaint::WHITE_UV,
+            color,
+        });
+    }
+    mesh.indices.extend_from_slice(&tpl.indices);
+    mesh
+}
+
+fn paint_handle_shadow(painter: &egui::Painter, center: Pos2) {
+    painter.add(egui::Shape::mesh(build_handle_shadow_mesh(center)));
+}
+
+/// Physical-pixel-snapped geometry and symmetrical 1D Gaussian shadow profile for the split
+/// divider line (`.divider:before { width: 1px; background: #eff7e5; box-shadow: 0 0 2px #0009; }`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct DividerLineLayout {
+    pub line_left_px: i32,
+    pub line_right_px: i32,
+    pub line_width_px: i32,
+    pub line_center_x: f32,
+    /// Premultiplied black alpha (`0..=255`) for each physical pixel column `k = 1, 2, ...`
+    /// away from the left and right edges of the divider line.
+    pub shadow_alphas: Vec<u8>,
+}
+
+pub fn compute_divider_line_layout(
+    split_x: f32,
+    stage_left: f32,
+    stage_right: f32,
+    ppp: f32,
+) -> DividerLineLayout {
+    let ppp_f64 = (ppp as f64).max(0.5);
+    let line_width_px = (1.0 * ppp_f64).round().max(1.0) as i32;
+    let stage_left_px = (stage_left as f64 * ppp_f64).round() as i32;
+    let stage_right_px = (stage_right as f64 * ppp_f64).round() as i32;
+    let split_px = (split_x as f64 * ppp_f64).round() as i32;
+    let max_left_px = (stage_right_px - line_width_px).max(stage_left_px);
+    let line_left_px = (split_px - line_width_px / 2).clamp(stage_left_px, max_left_px);
+    let line_right_px = line_left_px + line_width_px;
+    let line_center_x = ((line_left_px as f64 + 0.5 * line_width_px as f64) / ppp_f64) as f32;
+
+    // CSS `box-shadow: 0 0 2px #0009` => sigma = blur / 2 = 1.0 logical px, opacity = 0x99 / 255.
+    let sigma_px = 1.0 * ppp_f64;
+    let s2 = sigma_px * std::f64::consts::SQRT_2;
+    let source_half_w = 0.5 * (line_width_px as f64).min(ppp_f64);
+    let max_cols = (3.5 * sigma_px).ceil().max(1.0) as i32;
+    let mut shadow_alphas = Vec::with_capacity(max_cols as usize);
+    for k in 1..=max_cols {
+        let d = source_half_w + (k as f64 - 0.5);
+        let cov = 0.5 * (erf_f64((d + source_half_w) / s2) - erf_f64((d - source_half_w) / s2));
+        let alpha = ((0x99 as f64) * cov).round().clamp(0.0, 255.0) as u8;
+        if alpha == 0 {
+            break;
+        }
+        shadow_alphas.push(alpha);
+    }
+
+    DividerLineLayout {
+        line_left_px,
+        line_right_px,
+        line_width_px,
+        line_center_x,
+        shadow_alphas,
+    }
+}
+
+fn push_solid_quad(mesh: &mut egui::Mesh, rect: Rect, color: Color32) {
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return;
+    }
+    let base = mesh.vertices.len() as u32;
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_top(),
+        uv: egui::epaint::WHITE_UV,
+        color,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_top(),
+        uv: egui::epaint::WHITE_UV,
+        color,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.right_bottom(),
+        uv: egui::epaint::WHITE_UV,
+        color,
+    });
+    mesh.vertices.push(egui::epaint::Vertex {
+        pos: rect.left_bottom(),
+        uv: egui::epaint::WHITE_UV,
+        color,
+    });
+    mesh.indices
+        .extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+}
+
+/// Builds a crisp, physical-pixel-aligned mesh for the vertical split divider line and its
+/// strictly symmetrical feathered left/right Gaussian shadow strips, clipped cleanly to the
+/// circular handle boundary so nothing leaks through the translucent handle fill.
+pub fn build_divider_line_mesh(
+    stage_rect: Rect,
+    handle_center: Pos2,
+    handle_radius: f32,
+    layout: &DividerLineLayout,
+    ppp: f32,
+) -> egui::Mesh {
+    let ppp = ppp.max(0.5);
+    let mut mesh = egui::Mesh::default();
+    let stage_left_px = (stage_rect.left() as f64 * ppp as f64).round() as i32;
+    let stage_right_px = (stage_rect.right() as f64 * ppp as f64).round() as i32;
+
+    let push_split_column =
+        |mesh: &mut egui::Mesh, x0: f32, x1: f32, chord_y: f32, color: Color32| {
+            let top_end = (handle_center.y - chord_y).clamp(stage_rect.top(), stage_rect.bottom());
+            let bottom_start =
+                (handle_center.y + chord_y).clamp(stage_rect.top(), stage_rect.bottom());
+            if top_end > stage_rect.top() {
+                push_solid_quad(
+                    mesh,
+                    Rect::from_min_max(Pos2::new(x0, stage_rect.top()), Pos2::new(x1, top_end)),
+                    color,
+                );
+            }
+            if bottom_start < stage_rect.bottom() {
+                push_solid_quad(
+                    mesh,
+                    Rect::from_min_max(
+                        Pos2::new(x0, bottom_start),
+                        Pos2::new(x1, stage_rect.bottom()),
+                    ),
+                    color,
+                );
+            }
+        };
+
+    // Paint symmetrical 1-physical-pixel shadow strips outward on both sides of the divider line.
+    for (idx, &alpha) in layout.shadow_alphas.iter().enumerate() {
+        let k = (idx + 1) as i32;
+        let dx_pt = (0.5 * layout.line_width_px as f32 + (k as f32 - 0.5)) / ppp;
+        let chord_y = (handle_radius * handle_radius - dx_pt * dx_pt)
+            .max(0.0)
+            .sqrt();
+        let color = Color32::from_black_alpha(alpha);
+
+        let lx0 = layout.line_left_px - k;
+        let lx1 = lx0 + 1;
+        if lx1 > stage_left_px && lx0 < stage_right_px {
+            push_split_column(
+                &mut mesh,
+                lx0 as f32 / ppp,
+                lx1 as f32 / ppp,
+                chord_y,
+                color,
+            );
+        }
+
+        let rx0 = layout.line_right_px + k - 1;
+        let rx1 = rx0 + 1;
+        if rx1 > stage_left_px && rx0 < stage_right_px {
+            push_split_column(
+                &mut mesh,
+                rx0 as f32 / ppp,
+                rx1 as f32 / ppp,
+                chord_y,
+                color,
+            );
+        }
+    }
+
+    // Paint the crisp center divider line itself, tucking 0.5pt under the opaque handle border
+    // so there is never a hairline seam where the line meets the circular rim.
+    let line_x0 = layout.line_left_px as f32 / ppp;
+    let line_x1 = layout.line_right_px as f32 / ppp;
+    push_split_column(
+        &mut mesh,
+        line_x0,
+        line_x1,
+        (handle_radius - 0.5).max(0.0),
+        DIVIDER_LINE,
+    );
+
+    mesh
+}
+
+fn paint_divider_line_and_shadow(
+    painter: &egui::Painter,
+    stage_rect: Rect,
+    handle_center: Pos2,
+    handle_radius: f32,
+    layout: &DividerLineLayout,
+    ppp: f32,
+) {
+    painter.add(egui::Shape::mesh(build_divider_line_mesh(
+        stage_rect,
+        handle_center,
+        handle_radius,
+        layout,
+        ppp,
+    )));
 }
 
 /// Draws a dashed rounded rectangle matching CSS `border: 2px dashed #a7d986; border-radius: 10px`.

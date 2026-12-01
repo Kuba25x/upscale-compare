@@ -788,6 +788,176 @@ fn pan_cursor_transitions_resync_only_across_default_boundary() {
     ));
 }
 
+#[test]
+fn split_divider_line_shadow_is_strictly_symmetrical_and_feathered_across_positions_and_dpis() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{build_divider_line_mesh, compute_divider_line_layout};
+
+    let stage = Rect::from_min_size(Pos2::new(10.0, 53.0), Vec2::new(1260.0, 620.0));
+    let handle_radius = 20.0f32;
+
+    for &ppp in &[1.0f32, 1.25, 1.5, 1.75, 2.0] {
+        // Sweep across many fractional subpixel phases to verify zero 1px/2px flip wobble.
+        for step in 0..25 {
+            let split_x = 500.0 + step as f32 * 0.073;
+            let layout = compute_divider_line_layout(split_x, stage.left(), stage.right(), ppp);
+
+            assert_eq!(layout.line_width_px, (1.0 * ppp).round().max(1.0) as i32);
+            assert!(
+                layout.shadow_alphas.len() >= 3,
+                "Shadow must feather across multiple physical pixels at ppp={ppp}"
+            );
+            // Must be subtle (matching CSS `0 0 2px #0009`), never the heavy 0x55 (85) flat bar.
+            assert!(
+                layout.shadow_alphas[0] <= 50,
+                "Peak divider shadow alpha too heavy at ppp={ppp}: {}",
+                layout.shadow_alphas[0]
+            );
+            assert!(
+                *layout.shadow_alphas.last().unwrap() <= 5,
+                "Outer divider shadow must feather gently toward zero"
+            );
+            for pair in layout.shadow_alphas.windows(2) {
+                assert!(
+                    pair[0] > pair[1],
+                    "Divider shadow alpha must decrease monotonically: {:?}",
+                    layout.shadow_alphas
+                );
+            }
+
+            let hc = Pos2::new(layout.line_center_x, stage.center().y);
+            let mesh = build_divider_line_mesh(stage, hc, handle_radius, &layout, ppp);
+            assert_eq!(mesh.vertices.len() % 4, 0);
+            assert_eq!(mesh.indices.len(), (mesh.vertices.len() / 4) * 6);
+
+            // Extract every quad and verify each left shadow strip has an exact mirror on the right.
+            let mut left_strips: Vec<(i32, i32, u8, f32)> = Vec::new();
+            let mut right_strips: Vec<(i32, i32, u8, f32)> = Vec::new();
+            for quad in mesh.vertices.chunks_exact(4) {
+                let x0_px = (quad[0].pos.x * ppp).round() as i32;
+                let x1_px = (quad[1].pos.x * ppp).round() as i32;
+                let col = quad[0].color;
+                assert_eq!(quad[0].uv, egui::epaint::WHITE_UV);
+
+                if col.r() == 0 && col.g() == 0 && col.b() == 0 {
+                    assert_eq!(
+                        x1_px - x0_px,
+                        1,
+                        "Each shadow strip must span exactly 1 physical pixel"
+                    );
+                    let h = quad[2].pos.y - quad[0].pos.y;
+                    if x1_px <= layout.line_left_px {
+                        let dist_k = layout.line_left_px - x0_px;
+                        left_strips.push((
+                            dist_k,
+                            if quad[0].pos.y < hc.y { 0 } else { 1 },
+                            col.a(),
+                            h,
+                        ));
+                    } else {
+                        assert!(x0_px >= layout.line_right_px);
+                        let dist_k = x1_px - layout.line_right_px;
+                        right_strips.push((
+                            dist_k,
+                            if quad[0].pos.y < hc.y { 0 } else { 1 },
+                            col.a(),
+                            h,
+                        ));
+                    }
+                } else {
+                    // Center divider line must sit on exact integer physical pixels and not cut inside handle.
+                    assert_eq!(x0_px, layout.line_left_px);
+                    assert_eq!(x1_px, layout.line_right_px);
+                    assert!(
+                        quad[2].pos.y <= hc.y - (handle_radius - 0.51)
+                            || quad[0].pos.y >= hc.y + (handle_radius - 0.51)
+                    );
+                }
+            }
+
+            assert_eq!(left_strips.len(), right_strips.len());
+            assert_eq!(left_strips.len(), layout.shadow_alphas.len() * 2);
+            for (l, r) in left_strips.iter().zip(right_strips.iter()) {
+                assert_eq!(l.0, r.0, "Left/right shadow offset mismatch");
+                assert_eq!(l.1, r.1, "Left/right segment mismatch");
+                assert_eq!(l.2, r.2, "Left/right shadow alpha must be identical");
+                assert!(
+                    (l.3 - r.3).abs() < 1e-4,
+                    "Left/right shadow segment heights must match"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn split_handle_shadow_matches_css_gaussian_with_smooth_feather_and_no_cutoff() {
+    use eframe::egui::{self, Pos2};
+    use upscale_compare::ui::{build_handle_shadow_mesh, handle_shadow_alpha_at};
+
+    // Exact horizontal symmetry across all vertical slices.
+    for dy in [-32.0, -22.0, 0.0, 22.0, 32.0] {
+        for dx in [0.0, 10.0, 20.0, 25.0, 35.0] {
+            let l = handle_shadow_alpha_at(-dx, dy);
+            let r = handle_shadow_alpha_at(dx, dy);
+            assert!(
+                (l - r).abs() < 1e-12,
+                "Handle shadow must be horizontally symmetrical at ({dx}, {dy})"
+            );
+        }
+    }
+
+    // Verify smooth CSS `box-shadow: 0 2px 12px #0007` Gaussian falloff (top, sides, bottom):
+    // soft near rim, smooth feather across >14pt above & below, and vanishing (< 0.001) at outer edge.
+    let top_near = handle_shadow_alpha_at(0.0, -20.5);
+    let side_near = handle_shadow_alpha_at(20.5, 0.0);
+    let bot_near = handle_shadow_alpha_at(0.0, 20.5);
+    assert!((0.12..=0.16).contains(&top_near), "top_near={top_near}");
+    assert!((0.17..=0.20).contains(&side_near), "side_near={side_near}");
+    assert!((0.23..=0.26).contains(&bot_near), "bot_near={bot_near}");
+    // Spot-check directly against measured desktop Chromium render at (dx=4pt, dy=±21.2pt).
+    assert!((handle_shadow_alpha_at(4.0, -21.2) - 0.109).abs() < 0.01);
+    assert!((handle_shadow_alpha_at(4.0, 21.2) - 0.217).abs() < 0.01);
+    // Top shadow must extend smoothly well past 8–10pt outside the top rim (old epaint::Shadow cut off at 4pt).
+    assert!(
+        handle_shadow_alpha_at(0.0, -28.0) > 0.012 && handle_shadow_alpha_at(0.0, -30.0) > 0.005,
+        "Top shadow must feather smoothly instead of cutting off early"
+    );
+    // Outer ring at 42.5pt must fade below 0.001 (0/255 -> zero cutoff edge).
+    assert!(handle_shadow_alpha_at(0.0, 42.5) < 0.001);
+    assert!(handle_shadow_alpha_at(0.0, -42.5) < 0.001);
+    assert!(handle_shadow_alpha_at(42.5, 0.0) < 0.001);
+
+    // Inspect generated mesh geometry and vertex alpha bounds.
+    let center = Pos2::new(640.0, 360.0);
+    let mesh = build_handle_shadow_mesh(center);
+    assert!(!mesh.vertices.is_empty());
+    assert_eq!(mesh.indices.len() % 3, 0);
+    let mut outer_count = 0usize;
+    for v in &mesh.vertices {
+        assert_eq!(v.uv, egui::epaint::WHITE_UV);
+        assert_eq!((v.color.r(), v.color.g(), v.color.b()), (0, 0, 0));
+        let dist = (v.pos - center).length();
+        // Shadow is clipped outside the translucent handle interior (r >= 19.8pt).
+        assert!(
+            dist >= 19.8,
+            "Handle shadow must not darken the translucent handle interior: dist={dist}"
+        );
+        if dist >= 42.0 {
+            outer_count += 1;
+            assert_eq!(
+                v.color.a(),
+                0,
+                "Outermost shadow ring must be alpha=0 for zero cutoff edge"
+            );
+        }
+    }
+    assert!(outer_count >= 32);
+    for &idx in &mesh.indices {
+        assert!((idx as usize) < mesh.vertices.len());
+    }
+}
+
 #[cfg(target_os = "windows")]
 #[test]
 fn windows_build_compiles_and_enumerates_dx12_backend() {
