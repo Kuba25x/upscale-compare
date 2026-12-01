@@ -1,0 +1,1026 @@
+use upscale_compare::geometry::{
+    comparison_geometry, interpolate_divider, origin_for, pan_by, panel_size_for,
+    physical_image_transform, scale_for, source_pixel_at_physical_coord, zoom_at,
+};
+use upscale_compare::model::{AlignmentMode, CompareMode, Point, Size, View, ZOOM_PRESETS};
+
+const PANEL: Size = Size::new(1000.0, 600.0);
+const IMAGE_2K: Size = Size::new(2000.0, 1000.0);
+
+#[test]
+fn fit_mode_scales_without_cropping_or_stretching() {
+    let fit = View {
+        zoom: None,
+        center: Point::new(1000.0, 500.0),
+    };
+    assert_eq!(scale_for(fit, PANEL, IMAGE_2K, 1.0), 0.5);
+    assert_eq!(
+        origin_for(fit, PANEL, 0.5, 1.0, Point::ZERO),
+        Point::new(0.0, 50.0)
+    );
+}
+
+#[test]
+fn hundred_percent_zoom_maps_one_source_pixel_to_one_physical_pixel_across_windows_dpis() {
+    let view = View {
+        zoom: Some(1.0),
+        center: Point::new(640.37, 360.82),
+    };
+    let panel_pos = Point::new(9.0, 77.0);
+
+    for dpr in [1.0, 1.25, 1.5, 1.75, 2.0, 2.5, 3.0] {
+        let scale = scale_for(view, PANEL, IMAGE_2K, dpr);
+        assert!(
+            (scale * dpr - 1.0).abs() < 1e-12,
+            "scale * dpr must equal 1.0 at DPR {dpr}"
+        );
+
+        let transform = physical_image_transform(view, PANEL, scale, dpr, panel_pos, 1.0);
+        assert_eq!(transform.phys_scale, 1.0);
+        assert!(transform.nearest);
+        // Origin must snap to an exact integer physical pixel.
+        assert_eq!(transform.origin_phys.x.fract(), 0.0);
+        assert_eq!(transform.origin_phys.y.fract(), 0.0);
+
+        // Consecutive physical pixel centers must map to exact consecutive source texel centers.
+        let base_px = transform.origin_phys.x;
+        let base_py = transform.origin_phys.y;
+        let s0 =
+            source_pixel_at_physical_coord(Point::new(base_px + 0.5, base_py + 0.5), transform);
+        let s1 =
+            source_pixel_at_physical_coord(Point::new(base_px + 1.5, base_py + 1.5), transform);
+        let s100 =
+            source_pixel_at_physical_coord(Point::new(base_px + 100.5, base_py + 50.5), transform);
+
+        assert!((s0.x - 0.5).abs() < 1e-12);
+        assert!((s0.y - 0.5).abs() < 1e-12);
+        assert!((s1.x - 1.5).abs() < 1e-12);
+        assert!((s1.y - 1.5).abs() < 1e-12);
+        assert!((s100.x - 100.5).abs() < 1e-12);
+        assert!((s100.y - 50.5).abs() < 1e-12);
+    }
+}
+
+#[test]
+fn integer_zoom_presets_produce_exact_crisp_blocks_at_high_dpi() {
+    assert_eq!(ZOOM_PRESETS, [1.0, 2.0, 4.0]);
+    let panel_pos = Point::new(11.0, 77.0);
+
+    for &preset in &ZOOM_PRESETS {
+        for dpr in [1.0, 1.25, 1.5, 2.0] {
+            let view = View {
+                zoom: Some(preset),
+                center: Point::new(1920.25, 1080.75),
+            };
+            let scale = scale_for(view, PANEL, Size::new(3840.0, 2160.0), dpr);
+            let transform = physical_image_transform(view, PANEL, scale, dpr, panel_pos, 1.0);
+            assert_eq!(transform.phys_scale, preset);
+            assert!(transform.nearest);
+            assert_eq!(transform.origin_phys.x.fract(), 0.0);
+            assert_eq!(transform.origin_phys.y.fract(), 0.0);
+
+            // All `preset` physical pixels belonging to source texel 0 must floor to texel 0.
+            let n = preset as i32;
+            for step in 0..n {
+                let frag = Point::new(
+                    transform.origin_phys.x + step as f64 + 0.5,
+                    transform.origin_phys.y + step as f64 + 0.5,
+                );
+                let src = source_pixel_at_physical_coord(frag, transform);
+                assert_eq!(src.x.floor() as i32, 0);
+                assert_eq!(src.y.floor() as i32, 0);
+            }
+            // The next physical pixel must land squarely in source texel 1.
+            let next_frag = Point::new(
+                transform.origin_phys.x + preset + 0.5,
+                transform.origin_phys.y + preset + 0.5,
+            );
+            let next_src = source_pixel_at_physical_coord(next_frag, transform);
+            assert_eq!(next_src.x.floor() as i32, 1);
+            assert_eq!(next_src.y.floor() as i32, 1);
+        }
+    }
+}
+
+#[test]
+fn snaps_to_global_display_grid_with_fractional_physical_panel_offset() {
+    let position = Point::new(9.0, 77.0);
+    let view = View {
+        zoom: Some(1.0),
+        center: Point::new(320.0, 240.0),
+    };
+    let result = origin_for(view, Size::new(631.0, 651.0), 0.8, 1.25, position);
+    let phys_x = (result.x + position.x) * 1.25;
+    let phys_y = (result.y + position.y) * 1.25;
+    assert!((phys_x - phys_x.round()).abs() < 1e-10);
+    assert!((phys_y - phys_y.round()).abs() < 1e-10);
+}
+
+#[test]
+fn zoom_at_keeps_cursor_source_point_fixed() {
+    let fit = View {
+        zoom: None,
+        center: Point::new(1000.0, 500.0),
+    };
+    let offset = Point::new(170.0, -120.0);
+    let next = zoom_at(fit, 0.5, 2.0, offset, 2.0, None, Point::ZERO);
+    assert_eq!(next.zoom, Some(2.0));
+    assert!((next.center.x + offset.x / 1.0 - (fit.center.x + offset.x / 0.5)).abs() < 1e-10);
+    assert!((next.center.y + offset.y / 1.0 - (fit.center.y + offset.y / 0.5)).abs() < 1e-10);
+}
+
+#[test]
+fn zoom_at_clamps_extreme_values() {
+    let fit = View {
+        zoom: None,
+        center: Point::new(1000.0, 500.0),
+    };
+    assert_eq!(
+        zoom_at(fit, 0.5, 100.0, Point::ZERO, 1.0, None, Point::ZERO).zoom,
+        Some(16.0)
+    );
+    assert_eq!(
+        zoom_at(fit, 0.5, 0.0, Point::ZERO, 1.0, None, Point::ZERO).zoom,
+        Some(0.025)
+    );
+}
+
+#[test]
+fn pan_by_moves_by_source_distance() {
+    let view = View {
+        zoom: None,
+        center: Point::new(1000.0, 500.0),
+    };
+    let moved = pan_by(view, Point::new(20.0, -40.0), 0.5);
+    assert_eq!(moved.center, Point::new(960.0, 580.0));
+}
+
+#[test]
+fn comparison_geometry_alignment_modes_and_reciprocity() {
+    let a = Size::new(1200.0, 600.0);
+    let b = Size::new(800.0, 1200.0);
+
+    let orig = comparison_geometry(a, b, AlignmentMode::Original);
+    assert_eq!(orig.relative_scale, 1.0);
+    assert_eq!(orig.aligned_b, Size::new(800.0, 1200.0));
+    assert_eq!(orig.bounds, Size::new(1200.0, 1200.0));
+
+    let width = comparison_geometry(a, b, AlignmentMode::Width);
+    assert_eq!(width.relative_scale, 1.5);
+    assert_eq!(width.aligned_b, Size::new(1200.0, 1800.0));
+    assert_eq!(width.bounds, Size::new(1200.0, 1800.0));
+    let width_swapped = comparison_geometry(b, a, AlignmentMode::Width);
+    assert!((width_swapped.relative_scale - 1.0 / 1.5).abs() < 1e-12);
+
+    let height = comparison_geometry(a, b, AlignmentMode::Height);
+    assert_eq!(height.relative_scale, 0.5);
+    assert_eq!(height.aligned_b, Size::new(400.0, 600.0));
+    assert_eq!(height.bounds, Size::new(1200.0, 600.0));
+    let height_swapped = comparison_geometry(b, a, AlignmentMode::Height);
+    assert!((height_swapped.relative_scale - 2.0).abs() < 1e-12);
+}
+
+#[test]
+fn per_layer_nearest_avoids_aliasing_when_b_is_downscaled_below_100_percent() {
+    let view = View {
+        zoom: Some(1.0),
+        center: Point::new(960.0, 540.0),
+    };
+    let scale = scale_for(view, PANEL, Size::new(1920.0, 1080.0), 1.25);
+    // Image A is 1080p (phys_scale = 1.0 -> nearest), Image B is 4K matched to A's width (phys_scale = 0.5 -> linear).
+    let tx_a = physical_image_transform(view, PANEL, scale, 1.25, Point::ZERO, 1.0);
+    let tx_b = physical_image_transform(view, PANEL, scale, 1.25, Point::ZERO, 0.5);
+    assert!(tx_a.nearest);
+    assert!(!tx_b.nearest);
+
+    // At 200% zoom, Image B reaches 1:1 physical pixels -> nearest activates for both.
+    let view_200 = View {
+        zoom: Some(2.0),
+        center: view.center,
+    };
+    let scale_200 = scale_for(view_200, PANEL, Size::new(1920.0, 1080.0), 1.25);
+    let tx_b_200 = physical_image_transform(view_200, PANEL, scale_200, 1.25, Point::ZERO, 0.5);
+    assert_eq!(tx_b_200.phys_scale, 1.0);
+    assert!(tx_b_200.nearest);
+}
+
+#[test]
+fn side_by_side_panel_accounts_for_1px_center_seam() {
+    let stage = Size::new(1001.0, 600.0);
+    assert_eq!(
+        panel_size_for(stage, CompareMode::Split),
+        Size::new(1001.0, 600.0)
+    );
+    assert_eq!(
+        panel_size_for(stage, CompareMode::Side),
+        Size::new(500.0, 600.0)
+    );
+}
+
+#[test]
+fn divider_interpolation_preserves_off_center_grab_and_reaches_edges() {
+    let grab = 0.55;
+    let initial_split = 0.50;
+    // No jump at initial grab position.
+    assert!((interpolate_divider(grab, grab, initial_split) - initial_split).abs() < 1e-12);
+    // Reaches exact 0.0 and 1.0 at stage boundaries.
+    assert_eq!(interpolate_divider(0.0, grab, initial_split), 0.0);
+    assert_eq!(interpolate_divider(1.0, grab, initial_split), 1.0);
+    // Monotonically increases from 0 -> grab -> 1.
+    let mid_left = interpolate_divider(0.275, grab, initial_split);
+    assert!((mid_left - 0.25).abs() < 1e-12);
+    let mid_right = interpolate_divider(0.775, grab, initial_split);
+    assert!((mid_right - 0.75).abs() < 1e-12);
+}
+
+#[test]
+fn wgsl_image_shader_parses_validates_and_translates_to_hlsl_for_dx12() {
+    let module = naga::front::wgsl::parse_str(upscale_compare::renderer::IMAGE_SHADER_WGSL)
+        .expect("WGSL shader must parse cleanly");
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    );
+    let module_info = validator
+        .validate(&module)
+        .expect("WGSL shader must pass full naga validation");
+
+    // Verify HLSL Shader Model 5.0 codegen (used by wgpu's DX12 FXC backend on Windows).
+    let mut hlsl_output = String::new();
+    let options = naga::back::hlsl::Options {
+        shader_model: naga::back::hlsl::ShaderModel::V5_0,
+        ..Default::default()
+    };
+    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options);
+    writer
+        .write(&module, &module_info, None)
+        .expect("WGSL shader must translate cleanly to HLSL SM 5.0 for DX12");
+    assert!(hlsl_output.contains("vs_main"));
+    assert!(hlsl_output.contains("fs_main"));
+}
+
+#[test]
+fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
+    use eframe::wgpu;
+    use upscale_compare::renderer::{
+        build_wgpu_presentation_fallbacks, select_wgpu_presentation_config,
+    };
+
+    let win_default = select_wgpu_presentation_config(true, None);
+    assert_eq!(win_default.backends, wgpu::Backends::DX12);
+    assert_eq!(win_default.present_mode, wgpu::PresentMode::Mailbox);
+    assert_eq!(win_default.desired_maximum_frame_latency, Some(2));
+
+    // Windows startup fallback chain: DX12 Mailbox (triple-buffered) -> DX12 AutoVsync -> Vulkan/GL AutoVsync.
+    let win_chain = build_wgpu_presentation_fallbacks(true, None);
+    assert_eq!(win_chain.len(), 3);
+    assert_eq!(win_chain[0].backends, wgpu::Backends::DX12);
+    assert_eq!(win_chain[0].present_mode, wgpu::PresentMode::Mailbox);
+    assert_eq!(win_chain[0].desired_maximum_frame_latency, Some(2));
+
+    assert_eq!(win_chain[1].backends, wgpu::Backends::DX12);
+    assert_eq!(win_chain[1].present_mode, wgpu::PresentMode::AutoVsync);
+    assert_eq!(win_chain[1].desired_maximum_frame_latency, Some(2));
+
+    assert_eq!(
+        win_chain[2].backends,
+        wgpu::Backends::VULKAN | wgpu::Backends::GL
+    );
+    assert_eq!(win_chain[2].present_mode, wgpu::PresentMode::AutoVsync);
+    assert_eq!(win_chain[2].desired_maximum_frame_latency, Some(2));
+
+    // Manual WGPU_BACKEND override tries the requested backend first, then falls back safely.
+    let win_vulkan_chain = build_wgpu_presentation_fallbacks(true, Some(wgpu::Backends::VULKAN));
+    assert_eq!(win_vulkan_chain.len(), 2);
+    assert_eq!(win_vulkan_chain[0].backends, wgpu::Backends::VULKAN);
+    assert_eq!(
+        win_vulkan_chain[0].present_mode,
+        wgpu::PresentMode::AutoVsync
+    );
+    assert_eq!(win_vulkan_chain[0].desired_maximum_frame_latency, Some(1));
+    assert_eq!(
+        win_vulkan_chain[1].backends,
+        wgpu::Backends::PRIMARY | wgpu::Backends::GL
+    );
+
+    let non_win = select_wgpu_presentation_config(false, None);
+    assert_eq!(
+        non_win.backends,
+        wgpu::Backends::PRIMARY | wgpu::Backends::GL
+    );
+    assert_eq!(non_win.present_mode, wgpu::PresentMode::AutoVsync);
+    assert_eq!(non_win.desired_maximum_frame_latency, Some(1));
+}
+
+#[test]
+fn win32_move_drag_filter_defers_pure_moves_but_allows_resizes_and_dpi_changes() {
+    use upscale_compare::win32_move::{
+        ExitSizeMoveFlush, MoveDragFilter, SWP_FRAMECHANGED_FLAG, SWP_NOMOVE_FLAG, SWP_NOSIZE_FLAG,
+    };
+
+    let mut filter = MoveDragFilter::default();
+
+    // Outside a modal size/move drag, nothing is ever deferred.
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(!filter.should_defer_paint());
+
+    // Pure window drag: defers repeated WM_WINDOWPOSCHANGED and WM_PAINT until exit.
+    filter.on_enter_size_move();
+    assert!(filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(filter.should_defer_paint());
+    // SWP_NOMOVE | SWP_NOSIZE (e.g. z-order only) is not a move and passes through.
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG | SWP_NOMOVE_FLAG));
+    assert_eq!(
+        filter.on_exit_size_move(),
+        ExitSizeMoveFlush {
+            sync_final_position: true,
+            request_repaint: true,
+        }
+    );
+    // Subsequent events after exit pass through normally.
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(!filter.should_defer_paint());
+
+    // Live resize (WM_SIZING / missing SWP_NOSIZE): immediately bypasses deferral.
+    filter.on_enter_size_move();
+    filter.on_size_or_dpi_change();
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
+    assert!(!filter.should_defer_paint());
+    assert_eq!(
+        filter.on_exit_size_move(),
+        ExitSizeMoveFlush {
+            sync_final_position: false,
+            request_repaint: false,
+        }
+    );
+
+    // Resize detected directly via WM_WINDOWPOSCHANGED without SWP_NOSIZE also disables deferral.
+    filter.on_enter_size_move();
+    assert!(!filter.should_defer_window_pos_changed(0));
+    assert!(!filter.should_defer_paint());
+    let _ = filter.on_exit_size_move();
+
+    // Frame/visibility changes never defer.
+    filter.on_enter_size_move();
+    assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG | SWP_FRAMECHANGED_FLAG));
+    assert!(!filter.should_defer_paint());
+}
+
+#[test]
+fn wgsl_blur_shader_parses_validates_and_translates_to_hlsl_for_dx12() {
+    let module = naga::front::wgsl::parse_str(upscale_compare::renderer::BLUR_SHADER_WGSL)
+        .expect("Blur WGSL shader must parse cleanly");
+    let mut validator = naga::valid::Validator::new(
+        naga::valid::ValidationFlags::all(),
+        naga::valid::Capabilities::empty(),
+    );
+    let module_info = validator
+        .validate(&module)
+        .expect("Blur WGSL shader must pass full naga validation");
+
+    let mut hlsl_output = String::new();
+    let options = naga::back::hlsl::Options {
+        shader_model: naga::back::hlsl::ShaderModel::V5_0,
+        ..Default::default()
+    };
+    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options);
+    writer
+        .write(&module, &module_info, None)
+        .expect("Blur WGSL shader must translate cleanly to HLSL SM 5.0 for DX12");
+    assert!(hlsl_output.contains("vs_main"));
+    assert!(hlsl_output.contains("fs_main"));
+}
+
+#[test]
+fn modal_width_matches_desktop_css_and_clamps_to_viewport() {
+    use upscale_compare::ui::compute_modal_outer_width;
+
+    assert_eq!(compute_modal_outer_width(false, 1920.0), 520.0);
+    assert_eq!(compute_modal_outer_width(true, 1920.0), 760.0);
+    assert_eq!(compute_modal_outer_width(false, 480.0), 452.0);
+    assert_eq!(compute_modal_outer_width(true, 700.0), 672.0);
+}
+
+#[test]
+fn dropdown_menu_rect_adapts_to_long_labels_and_clamps_within_viewport() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use upscale_compare::ui::compute_dropdown_menu_rect;
+
+    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+
+    // Slot A trigger on the left with a long 480px filename -> expands past old 210px limit.
+    let trigger_a = Rect::from_min_size(Pos2::new(62.0, 660.0), Vec2::new(220.0, 29.0));
+    let menu_a = compute_dropdown_menu_rect(trigger_a, 480.0, 4, viewport);
+    assert!(menu_a.width() >= 508.0);
+    assert_eq!(menu_a.left(), trigger_a.left());
+    assert!(menu_a.bottom() < trigger_a.top());
+    assert!(menu_a.top() >= 6.0);
+
+    // Slot B trigger on the right with a long 600px filename -> shifts left to stay inside viewport.
+    let trigger_b = Rect::from_min_size(Pos2::new(820.0, 660.0), Vec2::new(220.0, 29.0));
+    let menu_b = compute_dropdown_menu_rect(trigger_b, 600.0, 3, viewport);
+    assert!(menu_b.width() >= 628.0);
+    assert!(menu_b.right() <= viewport.right() - 6.0 + 1e-3);
+    assert!(menu_b.left() >= viewport.left() + 6.0);
+
+    // Pathologically long label wider than the entire viewport clamps safely with 6px margins.
+    let menu_huge = compute_dropdown_menu_rect(trigger_b, 2400.0, 2, viewport);
+    assert!((menu_huge.width() - (viewport.width() - 12.0)).abs() < 1e-3);
+    assert!((menu_huge.left() - 6.0).abs() < 1e-3);
+    assert!((menu_huge.right() - (viewport.right() - 6.0)).abs() < 1e-3);
+}
+
+#[test]
+fn inline_editor_width_never_shrinks_below_displayed_label_and_fits_long_names() {
+    use upscale_compare::ui::compute_inline_editor_width;
+
+    // Short name gets comfortable 96px floor.
+    let short_w = compute_inline_editor_width(36.0, 54.0, 520.0);
+    assert!(short_w >= 96.0);
+    assert!(short_w <= 520.0);
+
+    // Long filename (380px) inside a 520px slot expands beyond old 260px cap so full name fits.
+    let long_w = compute_inline_editor_width(380.0, 398.0, 520.0);
+    assert!(long_w >= 402.0);
+    assert!(long_w <= 520.0);
+
+    // Extra-long filename wider than the slot uses the full available width (never shrinks to 260px).
+    let clamped_w = compute_inline_editor_width(720.0, 460.0, 520.0);
+    assert_eq!(clamped_w, 520.0);
+}
+
+#[test]
+fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bleed() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{configure_fonts, show_modal_card, ModalCardResponse};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+
+    let run_modal = |viewport: Rect,
+                     key: &'static str,
+                     title: &str,
+                     wide: bool,
+                     body_height: f32|
+     -> ModalCardResponse {
+        let mut last = None;
+        for i in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                last = Some(show_modal_card(
+                    ctx,
+                    key,
+                    title,
+                    wide,
+                    true,
+                    i == 0,
+                    |ui, w| {
+                        ui.allocate_exact_size(Vec2::new(w, body_height), egui::Sense::hover());
+                    },
+                ));
+            });
+        }
+        last.expect("modal must render")
+    };
+
+    // Help modal (~557px total) on 1280x720 must fit without clipping at egui's 400px default.
+    let vp_720 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let help = run_modal(vp_720, "help", "A closer look at every pixel", false, 460.0);
+    assert!(
+        help.rect.height() >= 550.0,
+        "Help modal clipped unexpectedly: height={}",
+        help.rect.height()
+    );
+    assert!(
+        !help.scroll_overflow,
+        "Help modal must not scroll when it fits"
+    );
+    assert!((help.rect.width() - 520.0).abs() <= 2.0);
+    assert!((help.rect.center().y - vp_720.center().y).abs() <= 2.0);
+
+    // Wide Metadata modal (~777px total) on 1920x1080 must fit completely without scrolling.
+    let vp_1080 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let meta_before = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
+    assert!(
+        meta_before.rect.height() >= 770.0,
+        "Metadata modal clipped unexpectedly: height={}",
+        meta_before.rect.height()
+    );
+    assert!(!meta_before.scroll_overflow);
+    assert!((meta_before.rect.width() - 760.0).abs() <= 2.0);
+
+    // Compact Privacy modal (~237px total) must hug its own compact content.
+    let privacy = run_modal(vp_1080, "privacy", "Your images, your choice", false, 140.0);
+    assert!(
+        privacy.rect.height() <= 260.0,
+        "Privacy modal stretched unexpectedly: height={}",
+        privacy.rect.height()
+    );
+    assert!(!privacy.scroll_overflow);
+
+    // Re-opening Metadata AFTER Privacy must preserve its full height with zero cross-modal bleed.
+    let meta_after = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
+    assert!(
+        (meta_after.rect.height() - meta_before.rect.height()).abs() <= 1.0,
+        "Metadata height shrank after Privacy modal: before={}, after={}",
+        meta_before.rect.height(),
+        meta_after.rect.height()
+    );
+    assert!(!meta_after.scroll_overflow);
+}
+
+#[test]
+fn modal_card_expands_dynamically_and_clamps_to_viewport_max_height() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{configure_fonts, show_modal_card, ModalCardResponse};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+
+    let run_manage = |viewport: Rect, body_height: f32| -> ModalCardResponse {
+        let mut last = None;
+        for _ in 0..3 {
+            let input = egui::RawInput {
+                screen_rect: Some(viewport),
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                last = Some(show_modal_card(
+                    ctx,
+                    "manage_images",
+                    "Your images",
+                    false,
+                    true,
+                    false,
+                    |ui, w| {
+                        ui.allocate_exact_size(Vec2::new(w, body_height), egui::Sense::hover());
+                    },
+                ));
+            });
+        }
+        last.expect("modal must render")
+    };
+
+    let vp_900 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 900.0));
+    let two_images = run_manage(vp_900, 200.0);
+    assert!(two_images.rect.height() <= 320.0);
+    assert!(!two_images.scroll_overflow);
+
+    // Dynamically growing the same modal from 2 to 4 images must expand instead of ratcheting.
+    let four_images = run_manage(vp_900, 540.0);
+    assert!(
+        four_images.rect.height() >= 630.0,
+        "Modal ratcheted to smaller previous height: {}",
+        four_images.rect.height()
+    );
+    assert!(!four_images.scroll_overflow);
+    assert!((four_images.rect.center().y - vp_900.center().y).abs() <= 2.0);
+
+    // On a short viewport (420px), modal must clamp to <= 380px (calc(100dvh - 40px)) and scroll.
+    let vp_short = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 420.0));
+    let clamped = run_manage(vp_short, 540.0);
+    assert!(
+        clamped.rect.height() <= 382.0,
+        "Modal exceeded calc(100dvh - 40px): {}",
+        clamped.rect.height()
+    );
+    assert!(
+        clamped.scroll_overflow,
+        "Modal must scroll when content exceeds viewport max-height"
+    );
+
+    // Expanding the viewport back to 900px restores full unclipped height without scrolling.
+    let restored = run_manage(vp_900, 540.0);
+    assert!(restored.rect.height() >= 630.0);
+    assert!(!restored.scroll_overflow);
+}
+
+#[test]
+fn modal_card_opens_and_switches_instantly_in_single_frame_with_full_opacity() {
+    use eframe::egui::{self, Color32, Pos2, Rect, Shape, Vec2};
+    use upscale_compare::ui::{configure_fonts, configure_visuals, show_modal_card};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+    configure_visuals(&ctx);
+
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let bg_modal = Color32::from_rgb(0x1a, 0x1c, 0x22);
+
+    let has_opaque_modal_fill = |shapes: &[egui::epaint::ClippedShape]| -> bool {
+        fn visit(shape: &Shape, target: Color32) -> bool {
+            match shape {
+                Shape::Rect(r) => r.fill == target,
+                Shape::Vec(v) => v.iter().any(|s| visit(s, target)),
+                _ => false,
+            }
+        }
+        shapes.iter().any(|cs| visit(&cs.shape, bg_modal))
+    };
+
+    // 1) First-ever open of Help modal must complete sizing + centered opaque render in ONE frame.
+    let mut help_resp = None;
+    let first_open = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            time: Some(0.0),
+            ..Default::default()
+        },
+        |ctx| {
+            help_resp = Some(show_modal_card(
+                ctx,
+                "help",
+                "A closer look at every pixel",
+                false,
+                true,
+                true,
+                |ui, w| {
+                    ui.allocate_exact_size(Vec2::new(w, 460.0), egui::Sense::hover());
+                },
+            ));
+        },
+    );
+    let help = help_resp.expect("Help modal must render");
+    assert!(
+        !first_open.platform_output.requested_discard(),
+        "First-open modal must settle within max_passes in a single frame"
+    );
+    assert!(help.rect.height() >= 550.0);
+    assert!(!help.scroll_overflow);
+    assert!((help.rect.center().y - vp.center().y).abs() <= 2.0);
+    assert!(
+        has_opaque_modal_fill(&first_open.shapes),
+        "Modal must render at 100% opacity on frame 1 (no fade-in)"
+    );
+
+    // 2) Switching directly from Help -> never-before-opened Privacy (Pass 1 switch, Pass 2 size,
+    //    Pass 3 final centered render) must settle completely inside ONE presented frame.
+    let mut active = "help";
+    let mut switched = false;
+    let mut switch_resp = None;
+    let direct_switch = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            time: Some(0.016),
+            ..Default::default()
+        },
+        |ctx| {
+            let before = active;
+            let (title, body_h) = if active == "help" {
+                ("A closer look at every pixel", 460.0)
+            } else {
+                ("Your images, your choice", 140.0)
+            };
+            switch_resp = Some(show_modal_card(
+                ctx,
+                active,
+                title,
+                false,
+                true,
+                false,
+                |ui, w| {
+                    ui.allocate_exact_size(Vec2::new(w, body_h), egui::Sense::hover());
+                    if active == "help" && !switched {
+                        switched = true;
+                        active = "privacy";
+                    }
+                },
+            ));
+            if active != before {
+                ctx.request_discard("modal state transition");
+            }
+        },
+    );
+    let privacy = switch_resp.expect("Privacy modal must render");
+    assert_eq!(active, "privacy");
+    assert_eq!(direct_switch.platform_output.num_completed_passes, 3);
+    assert!(
+        !direct_switch.platform_output.requested_discard(),
+        "Direct switch to never-opened modal must settle in 1 frame via 3 passes"
+    );
+    assert!(privacy.rect.height() <= 260.0);
+    assert!(!privacy.scroll_overflow);
+    assert!((privacy.rect.center().y - vp.center().y).abs() <= 2.0);
+    assert!(
+        has_opaque_modal_fill(&direct_switch.shapes),
+        "Switched modal must render at 100% opacity immediately"
+    );
+
+    // 3) Re-opening a previously sized modal settles in 1 single pass at 100% opacity.
+    let mut reopen_resp = None;
+    let reopen = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            time: Some(0.032),
+            ..Default::default()
+        },
+        |ctx| {
+            reopen_resp = Some(show_modal_card(
+                ctx,
+                "help",
+                "A closer look at every pixel",
+                false,
+                true,
+                true,
+                |ui, w| {
+                    ui.allocate_exact_size(Vec2::new(w, 460.0), egui::Sense::hover());
+                },
+            ));
+        },
+    );
+    assert_eq!(reopen.platform_output.num_completed_passes, 1);
+    assert!(has_opaque_modal_fill(&reopen.shapes));
+    assert!((reopen_resp.unwrap().rect.height() - help.rect.height()).abs() <= 1.0);
+}
+
+#[test]
+fn pan_cursor_transitions_resync_only_across_default_boundary() {
+    use upscale_compare::win32_move::PanCursor;
+
+    assert_eq!(PanCursor::from_u8(0), PanCursor::Default);
+    assert_eq!(PanCursor::from_u8(1), PanCursor::Grab);
+    assert_eq!(PanCursor::from_u8(2), PanCursor::Grabbing);
+    assert_eq!(PanCursor::from_u8(255), PanCursor::Default);
+
+    // Entering or leaving custom hand cursors crosses the winit cursor boundary -> resync.
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Default,
+        PanCursor::Grab
+    ));
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Grab,
+        PanCursor::Default
+    ));
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Default,
+        PanCursor::Grabbing
+    ));
+    assert!(PanCursor::needs_setcursor_resync(
+        PanCursor::Grabbing,
+        PanCursor::Default
+    ));
+
+    // Pressing/releasing directly between Grab and Grabbing swaps HCURSOR immediately without resync.
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grab,
+        PanCursor::Grabbing
+    ));
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grabbing,
+        PanCursor::Grab
+    ));
+
+    // No-op transitions never resync.
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Default,
+        PanCursor::Default
+    ));
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grab,
+        PanCursor::Grab
+    ));
+    assert!(!PanCursor::needs_setcursor_resync(
+        PanCursor::Grabbing,
+        PanCursor::Grabbing
+    ));
+}
+
+#[test]
+fn split_divider_line_shadow_is_strictly_symmetrical_and_feathered_across_positions_and_dpis() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{build_divider_line_mesh, compute_divider_line_layout};
+
+    let stage = Rect::from_min_size(Pos2::new(10.0, 53.0), Vec2::new(1260.0, 620.0));
+    let handle_radius = 20.0f32;
+
+    for &ppp in &[1.0f32, 1.25, 1.5, 1.75, 2.0] {
+        // Sweep across many fractional subpixel phases to verify zero 1px/2px flip wobble.
+        for step in 0..25 {
+            let split_x = 500.0 + step as f32 * 0.073;
+            let layout = compute_divider_line_layout(split_x, stage.left(), stage.right(), ppp);
+
+            assert_eq!(layout.line_width_px, (1.0 * ppp).round().max(1.0) as i32);
+            assert!(
+                layout.shadow_alphas.len() >= 3,
+                "Shadow must feather across multiple physical pixels at ppp={ppp}"
+            );
+            // Must be subtle (matching CSS `0 0 2px #0009`), never the heavy 0x55 (85) flat bar.
+            assert!(
+                layout.shadow_alphas[0] <= 50,
+                "Peak divider shadow alpha too heavy at ppp={ppp}: {}",
+                layout.shadow_alphas[0]
+            );
+            assert!(
+                *layout.shadow_alphas.last().unwrap() <= 5,
+                "Outer divider shadow must feather gently toward zero"
+            );
+            for pair in layout.shadow_alphas.windows(2) {
+                assert!(
+                    pair[0] > pair[1],
+                    "Divider shadow alpha must decrease monotonically: {:?}",
+                    layout.shadow_alphas
+                );
+            }
+
+            let hc = Pos2::new(layout.line_center_x, stage.center().y);
+            let mesh = build_divider_line_mesh(stage, hc, handle_radius, &layout, ppp);
+            assert_eq!(mesh.vertices.len() % 4, 0);
+            assert_eq!(mesh.indices.len(), (mesh.vertices.len() / 4) * 6);
+
+            // Extract every quad and verify each left shadow strip has an exact mirror on the right.
+            let mut left_strips: Vec<(i32, i32, u8, f32)> = Vec::new();
+            let mut right_strips: Vec<(i32, i32, u8, f32)> = Vec::new();
+            for quad in mesh.vertices.chunks_exact(4) {
+                let x0_px = (quad[0].pos.x * ppp).round() as i32;
+                let x1_px = (quad[1].pos.x * ppp).round() as i32;
+                let col = quad[0].color;
+                assert_eq!(quad[0].uv, egui::epaint::WHITE_UV);
+
+                if col.r() == 0 && col.g() == 0 && col.b() == 0 {
+                    assert_eq!(
+                        x1_px - x0_px,
+                        1,
+                        "Each shadow strip must span exactly 1 physical pixel"
+                    );
+                    let h = quad[2].pos.y - quad[0].pos.y;
+                    if x1_px <= layout.line_left_px {
+                        let dist_k = layout.line_left_px - x0_px;
+                        left_strips.push((
+                            dist_k,
+                            if quad[0].pos.y < hc.y { 0 } else { 1 },
+                            col.a(),
+                            h,
+                        ));
+                    } else {
+                        assert!(x0_px >= layout.line_right_px);
+                        let dist_k = x1_px - layout.line_right_px;
+                        right_strips.push((
+                            dist_k,
+                            if quad[0].pos.y < hc.y { 0 } else { 1 },
+                            col.a(),
+                            h,
+                        ));
+                    }
+                } else {
+                    // Center divider line must sit on exact integer physical pixels and not cut inside handle.
+                    assert_eq!(x0_px, layout.line_left_px);
+                    assert_eq!(x1_px, layout.line_right_px);
+                    assert!(
+                        quad[2].pos.y <= hc.y - (handle_radius - 0.51)
+                            || quad[0].pos.y >= hc.y + (handle_radius - 0.51)
+                    );
+                }
+            }
+
+            assert_eq!(left_strips.len(), right_strips.len());
+            assert_eq!(left_strips.len(), layout.shadow_alphas.len() * 2);
+            for (l, r) in left_strips.iter().zip(right_strips.iter()) {
+                assert_eq!(l.0, r.0, "Left/right shadow offset mismatch");
+                assert_eq!(l.1, r.1, "Left/right segment mismatch");
+                assert_eq!(l.2, r.2, "Left/right shadow alpha must be identical");
+                assert!(
+                    (l.3 - r.3).abs() < 1e-4,
+                    "Left/right shadow segment heights must match"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn split_handle_shadow_matches_css_gaussian_with_smooth_feather_and_no_cutoff() {
+    use eframe::egui::{self, Pos2};
+    use upscale_compare::ui::{build_handle_shadow_mesh, handle_shadow_alpha_at};
+
+    // Exact horizontal symmetry across all vertical slices.
+    for dy in [-32.0, -22.0, 0.0, 22.0, 32.0] {
+        for dx in [0.0, 10.0, 20.0, 25.0, 35.0] {
+            let l = handle_shadow_alpha_at(-dx, dy);
+            let r = handle_shadow_alpha_at(dx, dy);
+            assert!(
+                (l - r).abs() < 1e-12,
+                "Handle shadow must be horizontally symmetrical at ({dx}, {dy})"
+            );
+        }
+    }
+
+    // Verify smooth CSS `box-shadow: 0 2px 12px #0007` Gaussian falloff (top, sides, bottom):
+    // soft near rim, smooth feather across >14pt above & below, and vanishing (< 0.001) at outer edge.
+    let top_near = handle_shadow_alpha_at(0.0, -20.5);
+    let side_near = handle_shadow_alpha_at(20.5, 0.0);
+    let bot_near = handle_shadow_alpha_at(0.0, 20.5);
+    assert!((0.12..=0.16).contains(&top_near), "top_near={top_near}");
+    assert!((0.17..=0.20).contains(&side_near), "side_near={side_near}");
+    assert!((0.23..=0.26).contains(&bot_near), "bot_near={bot_near}");
+    // Spot-check directly against measured desktop Chromium render at (dx=4pt, dy=±21.2pt).
+    assert!((handle_shadow_alpha_at(4.0, -21.2) - 0.109).abs() < 0.01);
+    assert!((handle_shadow_alpha_at(4.0, 21.2) - 0.217).abs() < 0.01);
+    // Top shadow must extend smoothly well past 8–10pt outside the top rim (old epaint::Shadow cut off at 4pt).
+    assert!(
+        handle_shadow_alpha_at(0.0, -28.0) > 0.012 && handle_shadow_alpha_at(0.0, -30.0) > 0.005,
+        "Top shadow must feather smoothly instead of cutting off early"
+    );
+    // Outer ring at 42.5pt must fade below 0.001 (0/255 -> zero cutoff edge).
+    assert!(handle_shadow_alpha_at(0.0, 42.5) < 0.001);
+    assert!(handle_shadow_alpha_at(0.0, -42.5) < 0.001);
+    assert!(handle_shadow_alpha_at(42.5, 0.0) < 0.001);
+
+    // Inspect generated mesh geometry and vertex alpha bounds.
+    let center = Pos2::new(640.0, 360.0);
+    let mesh = build_handle_shadow_mesh(center);
+    assert!(!mesh.vertices.is_empty());
+    assert_eq!(mesh.indices.len() % 3, 0);
+    let mut outer_count = 0usize;
+    for v in &mesh.vertices {
+        assert_eq!(v.uv, egui::epaint::WHITE_UV);
+        assert_eq!((v.color.r(), v.color.g(), v.color.b()), (0, 0, 0));
+        let dist = (v.pos - center).length();
+        // Shadow is clipped outside the translucent handle interior (r >= 19.8pt).
+        assert!(
+            dist >= 19.8,
+            "Handle shadow must not darken the translucent handle interior: dist={dist}"
+        );
+        if dist >= 42.0 {
+            outer_count += 1;
+            assert_eq!(
+                v.color.a(),
+                0,
+                "Outermost shadow ring must be alpha=0 for zero cutoff edge"
+            );
+        }
+    }
+    assert!(outer_count >= 32);
+    for &idx in &mesh.indices {
+        assert!((idx as usize) < mesh.vertices.len());
+    }
+}
+
+#[test]
+fn open_images_hero_button_dims_top_highlight_without_altering_resting_colors() {
+    use eframe::egui::Color32;
+    use upscale_compare::ui::hero_button_colors;
+
+    // Resting and hovered states must remain strictly unchanged.
+    let (rest_bg, rest_hi) = hero_button_colors(true, false);
+    assert_eq!(rest_bg, Color32::from_rgb(0xb2, 0xe3, 0x8e));
+    assert_eq!(
+        rest_hi,
+        Color32::from_rgba_unmultiplied(0xd2, 0xf7, 0xb6, 0x45)
+    );
+    let (hover_bg, hover_hi) = hero_button_colors(true, true);
+    assert_eq!(hover_bg, Color32::from_rgb(0xc3, 0xee, 0xa5));
+    assert_eq!(hover_hi, rest_hi);
+
+    // Dimmed state (while native file picker is open or loading): simulate egui-wgpu's
+    // gamma-space `One / OneMinusSrcAlpha` compositing over the dimmed fill.
+    let (dim_bg, dim_hi) = hero_button_colors(false, false);
+    assert_eq!(hero_button_colors(false, true), (dim_bg, dim_hi));
+    let inv_a = 1.0 - (dim_hi.a() as f32 / 255.0);
+    let blend = |src: u8, dst: u8| -> u8 { (src as f32 + dst as f32 * inv_a).round() as u8 };
+    let top_r = blend(dim_hi.r(), dim_bg.r());
+    let top_g = blend(dim_hi.g(), dim_bg.g());
+    let top_b = blend(dim_hi.b(), dim_bg.b());
+
+    // Top edge must stay gently brighter (+2..+12) than the dimmed fill — never the bright
+    // leftover (189, 227, 159) neon strip that exceeded the resting button's fill.
+    assert!(
+        top_r >= dim_bg.r() && top_r <= dim_bg.r() + 12,
+        "top_r={top_r}, dim_bg.r={}",
+        dim_bg.r()
+    );
+    assert!(
+        top_g >= dim_bg.g() && top_g <= dim_bg.g() + 12,
+        "top_g={top_g}, dim_bg.g={}",
+        dim_bg.g()
+    );
+    assert!(
+        top_b >= dim_bg.b() && top_b <= dim_bg.b() + 12,
+        "top_b={top_b}, dim_bg.b={}",
+        dim_bg.b()
+    );
+    assert!(top_g < rest_bg.g() - 60);
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn windows_build_compiles_and_enumerates_dx12_backend() {
+    use eframe::wgpu;
+
+    let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
+        backends: wgpu::Backends::DX12,
+        flags: wgpu::InstanceFlags::empty(),
+        backend_options: wgpu::BackendOptions::default(),
+    });
+    let adapters = instance.enumerate_adapters(wgpu::Backends::DX12);
+    assert!(
+        !adapters.is_empty(),
+        "Expected at least one DX12 adapter (hardware GPU or Windows WARP); \
+         ensure wgpu's `dx12` feature is enabled on Windows"
+    );
+    assert!(adapters
+        .iter()
+        .all(|adapter| adapter.get_info().backend == wgpu::Backend::Dx12));
+}
