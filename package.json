@@ -71,5 +71,10 @@
     "vite-plugin-pwa": "2.0.0",
     "vitest": "^5.0.5",
     "wrangler": "^4.0.0"
+  },
+  "overrides": {
+    "miniflare": {
+      "ws": "^8.23.1"
+    }
   }
 }

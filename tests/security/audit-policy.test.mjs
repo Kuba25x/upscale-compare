@@ -18,7 +18,8 @@ const recorded = JSON.parse(
   await readFile(new URL('./fixtures/picomatch-audit.json', import.meta.url), 'utf8'),
 );
 // The recorded report is evaluated during the historical review window.
-const reviewedWorkflows = {
+const reviewedFixtures = {
+  'package.json': 'picomatch-reviewed-package.json',
   '.github/workflows/ci.yml': 'picomatch-reviewed-ci.yml',
   '.github/workflows/deploy-pages.yml': 'picomatch-reviewed-deploy-pages.yml',
 };
@@ -29,8 +30,8 @@ const inputs = Object.fromEntries(
   await Promise.all(
     Object.keys(exception.inputs).map(async (file) => [
       file,
-      reviewedWorkflows[file]
-        ? await readFile(new URL(`./fixtures/${reviewedWorkflows[file]}`, import.meta.url), 'utf8')
+      reviewedFixtures[file]
+        ? await readFile(new URL(`./fixtures/${reviewedFixtures[file]}`, import.meta.url), 'utf8')
         : await readFile(file, 'utf8'),
     ]),
   ),
@@ -156,9 +157,9 @@ test('changed lock, installed version and configuration require a new review', (
   assert.equal(evaluate({ lockText: lockText + ' ' }).ok, false);
   const changed = { ...inputs, 'vite.config.ts': inputs['vite.config.ts'] + '\n// changed input' };
   assert.equal(evaluate({ inputs: changed }).ok, false);
-  for (const file of Object.keys(reviewedWorkflows)) {
-    const changedWorkflow = { ...inputs, [file]: inputs[file] + '\n# changed input' };
-    assert.equal(evaluate({ inputs: changedWorkflow }).ok, false);
+  for (const file of Object.keys(reviewedFixtures)) {
+    const changedFixture = { ...inputs, [file]: inputs[file] + '\n# changed input' };
+    assert.equal(evaluate({ inputs: changedFixture }).ok, false);
   }
 });
 test('a missing/unknown node or no proven development scope cannot be accepted', () => {
