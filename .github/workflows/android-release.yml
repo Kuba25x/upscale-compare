@@ -32,7 +32,7 @@ concurrency:
 jobs:
   unsigned-release:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 60
     outputs:
       source_commit: ${{ steps.source.outputs.commit }}
       artifact_id: ${{ steps.unsigned-artifact.outputs.artifact-id }}
@@ -111,7 +111,7 @@ jobs:
   windows-signing:
     needs: unsigned-release
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
     env:
       SOURCE_COMMIT: ${{ needs.unsigned-release.outputs.source_commit }}
     steps:

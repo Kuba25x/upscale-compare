@@ -25,7 +25,7 @@ jobs:
   preflight:
     if: github.repository == 'Kuba25x/upscale-compare' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
@@ -53,7 +53,7 @@ jobs:
     if: inputs.publish && github.repository == 'Kuba25x/upscale-compare' && github.ref == 'refs/heads/main' && github.ref_protected && github.run_attempt == '1'
     needs: build
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 30
     environment: android-preview
     permissions:
       actions: read
