@@ -82,3 +82,76 @@ test('fails once the request or Retry-After budget is exhausted', async () => {
   assert.equal(tooLong.calls.length, 1);
   assert.deepEqual(tooLong.delays, []);
 });
+
+test('falls back to the Google Maven Central mirror after Maven Central exhausts 429 retries', async () => {
+  const { createSourceReader } = await import('../../scripts/android-source-download.mjs');
+  const seenUrls = [];
+  const delays = [];
+  const read = createSourceReader({
+    request: async (requestUrl) => {
+      seenUrls.push(requestUrl);
+      if (requestUrl.startsWith('https://repo.maven.apache.org/maven2/')) {
+        return new Response('Your ip has exceeded rate limits.', { status: 429 });
+      }
+      return new Response(`<mirror>${requestUrl}</mirror>`);
+    },
+    sleep: async (ms) => delays.push(ms),
+  });
+
+  const first = await read(
+    'https://repo.maven.apache.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.pom',
+    text,
+  );
+  assert.equal(
+    first,
+    '<mirror>https://maven-central.storage-download.googleapis.com/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0.pom</mirror>',
+  );
+  assert.deepEqual(delays, [1000, 2000, 4000]);
+  assert.equal(seenUrls.length, 5);
+
+  const second = await read(
+    'https://repo.maven.apache.org/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0-sources.jar',
+    text,
+  );
+  assert.equal(
+    second,
+    '<mirror>https://maven-central.storage-download.googleapis.com/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0-sources.jar</mirror>',
+  );
+  assert.equal(seenUrls.length, 6);
+  assert.equal(
+    seenUrls[5],
+    'https://maven-central.storage-download.googleapis.com/maven2/com/google/guava/listenablefuture/1.0/listenablefuture-1.0-sources.jar',
+  );
+});
+
+test('never falls back on 404, certificate errors, or non-Maven-Central hosts', async () => {
+  const { createSourceReader } = await import('../../scripts/android-source-download.mjs');
+  const seenUrls = [];
+  const read = createSourceReader({
+    request: async (requestUrl) => {
+      seenUrls.push(requestUrl);
+      if (requestUrl.includes('missing')) return new Response(null, { status: 404 });
+      if (requestUrl.includes('cert')) {
+        throw new TypeError('fetch failed', {
+          cause: Object.assign(new Error('certificate expired'), { code: 'CERT_HAS_EXPIRED' }),
+        });
+      }
+      return new Response(null, { status: 429 });
+    },
+    sleep: async () => {},
+  });
+
+  await assert.rejects(read('https://repo.maven.apache.org/maven2/missing.pom', text), /HTTP 404/);
+  await assert.rejects(
+    read('https://repo.maven.apache.org/maven2/cert.pom', text),
+    /CERT_HAS_EXPIRED/,
+  );
+  await assert.rejects(
+    read('https://dl.google.com/dl/android/maven2/androidx/core/core.pom', text),
+    /HTTP 429/,
+  );
+  assert.equal(
+    seenUrls.some((entry) => entry.includes('storage-download.googleapis.com')),
+    false,
+  );
+});
