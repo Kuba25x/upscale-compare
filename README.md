@@ -11,7 +11,7 @@ zoom and precise pixel inspection. Open two to four screenshots, choose your A/B
 pair, and inspect the originals locally.
 
 **[Open the web app](https://kuba25x.github.io/upscale-compare/) ·
-[Android downloads](https://github.com/Kuba25x/upscale-compare/releases) ·
+[Windows & Android downloads](https://github.com/Kuba25x/upscale-compare/releases) ·
 [Report an issue](https://github.com/Kuba25x/upscale-compare/issues)**
 
 ## Made for close inspection
@@ -20,9 +20,9 @@ pair, and inspect the originals locally.
 - **Fit, 100%, 200% and 400%** zoom. At 100%, one source pixel maps to one physical
   display pixel, including on high-density screens.
 - Mouse-wheel zoom, drag-to-pan, one-finger pan and two-finger pinch.
-- Two to four PNG, JPEG or static WebP originals, editable labels and quick A/B swapping.
+- Two to four PNG, JPEG or static WebP originals (plus BMP on Windows), editable labels and quick A/B swapping.
 - Correct aspect ratios and common pixel scale for images with different dimensions.
-- Minimalist comparison mode on Android and mobile web; desktop browser fullscreen.
+- Minimalist comparison mode on Android and mobile web; native fullscreen on Windows and desktop browsers.
 - A compact Android landscape interface with expandable image controls.
 - **Original bytes stay intact:** importing/comparing never recompresses or resizes
   the source files. Fit scales the displayed view, not the file.
@@ -44,20 +44,20 @@ Compare bilinear and Lanczos upscaling on a photograph of the Galactic Center.
 
 ![Landscape Split Screen with a compact toolbar above the Galactic Center panorama](docs/images/mobile-landscape-split.jpg)
 
-## Web or Android?
+## Web, Windows or Android?
 
-|                         | Web / PWA                                              | Android APK                                           |
-| ----------------------- | ------------------------------------------------------ | ----------------------------------------------------- |
-| Start                   | Open the link in a modern browser                      | Install the APK from Releases                         |
-| Local comparison        | Yes; no image upload                                   | Yes; bundled app works offline                        |
-| Offline start           | After app resources are cached; browser may evict them | App resources are bundled                             |
-| Image selection         | Browser file input                                     | System Photo Picker; Browse files / Files alternative |
-| Session storage         | Last comparison and originals in browser storage       | Original copies and session in private app storage    |
-| File ceiling            | 20 MiB per file                                        | Provisional 256 MiB per file                          |
-| Image bounds            | 36 million pixels; 16,384 pixels per side              | Same pixel/dimension bounds                           |
-| Public Share Comparison | Unavailable                                            | Unavailable                                           |
+|                         | Web / PWA                                              | Windows (`.exe`)                                                | Android APK                                           |
+| ----------------------- | ------------------------------------------------------ | --------------------------------------------------------------- | ----------------------------------------------------- |
+| Start                   | Open the link in a modern browser                      | Run `upscale-compare.exe` from Releases                         | Install the APK from Releases                         |
+| Local comparison        | Yes; no image upload                                   | Yes; native Rust app, no browser engine                         | Yes; bundled app works offline                        |
+| Offline start           | After app resources are cached; browser may evict them | Always offline; standalone `.exe`                               | App resources are bundled                             |
+| Image selection         | Browser file input                                     | Native Windows file picker, drag-and-drop, or CLI paths         | System Photo Picker; Browse files / Files alternative |
+| Session storage         | Last comparison and originals in browser storage       | File paths, labels and view state in `%APPDATA%\UpscaleCompare` | Original copies and session in private app storage    |
+| File ceiling            | 20 MiB per file                                        | 512 MiB per file                                                | Provisional 256 MiB per file                          |
+| Image bounds            | 36 million pixels; 16,384 pixels per side              | 64 million pixels; 16,384 pixels per side                       | Same pixel/dimension bounds                           |
+| Public Share Comparison | Unavailable                                            | Unavailable                                                     | Unavailable                                           |
 
-Both versions accept two to four images and share the comparison geometry.
+All three versions accept two to four images and share the comparison geometry.
 A file passing the Android size ceiling is not guaranteed to decode successfully.
 4K/8K memory use depends on the device and WebView; Xiaomi 15T / Android 16
 qualification is still pending.
@@ -95,6 +95,27 @@ is available in **Manage Images** and on the phone landing screen.
 
 [Installation, supported browsers and limits](docs/PWA.md) ·
 [Manual release and phone checklist](docs/PWA_RELEASE_QA.md)
+
+## Download and run on Windows
+
+Requires **64-bit Windows 10 or Windows 11**. Pure native Rust executable with no
+browser engine, no WebView/WebView2, and no installation step.
+
+1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare for Windows v1.0.0** (`windows-v1.0.0`).
+   Download `upscale-compare.exe` under **Assets**.
+2. Run `upscale-compare.exe` and open two to four PNG, JPEG, static WebP or BMP
+   screenshots via the file picker, drag-and-drop, or command-line arguments.
+
+**Windows SmartScreen:** Because this is a free open-source project built via
+public GitHub Actions without a paid code-signing certificate, Windows SmartScreen
+may warn on first launch. Choose **More info** → **Run anyway**, or verify the
+executable against `SHA256SUMS` on the release page.
+
+Originals are read in place and never modified, recompressed or copied into app
+storage. Session restoration (`%APPDATA%\UpscaleCompare\session.json`) stores only
+file paths, labels, alignment and view state.
+
+[Native Windows architecture and build details](windows/README.md)
 
 ## Download and install Android
 
@@ -147,9 +168,17 @@ npm run test:android:web
 npm run test:pwa:build
 ```
 
+For the native Windows Rust desktop app in [`windows/`](windows/README.md) (Rust 1.85+):
+
+```sh
+cd windows
+cargo test
+cargo build --release
+```
+
 See [development and controls](docs/DEVELOPMENT.md),
-[testing](docs/TESTING.md), [contributing](CONTRIBUTING.md) and
-[Android builds](docs/ANDROID.md). New UI strings, code and documentation are in English.
+[testing](docs/TESTING.md), [contributing](CONTRIBUTING.md),
+[Windows native builds](windows/README.md) and [Android builds](docs/ANDROID.md). New UI strings, code and documentation are in English.
 
 ## Technical documentation
 
