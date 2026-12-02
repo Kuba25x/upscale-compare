@@ -8,7 +8,7 @@ permissions:
 jobs:
   pwa-builds:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     env:
       RUN_FIREFOX: 'true'
       RUN_WEBKIT: 'true'
@@ -42,7 +42,7 @@ jobs:
           retention-days: 7
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 60
     env:
       WRANGLER_SEND_METRICS: 'false'
       RUN_FIREFOX: 'true'

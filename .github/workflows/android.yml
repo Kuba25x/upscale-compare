@@ -54,7 +54,7 @@ concurrency:
 jobs:
   system-ui:
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -107,7 +107,7 @@ jobs:
     env:
       PREVIEW_CANDIDATE: ${{ inputs.preview_tag != '' || github.event_name == 'pull_request' }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

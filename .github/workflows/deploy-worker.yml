@@ -16,6 +16,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.confirmation == 'DEPLOY'
     environment: cloudflare-production
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     env:
       WRANGLER_SEND_METRICS: 'false'
     steps:
