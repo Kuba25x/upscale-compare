@@ -75,6 +75,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-disabled: ${{ inputs.preview_tag != '' }}
+      - name: Configure Gradle Maven Central mirror for CI
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp scripts/android-ci-maven-mirror.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/"
       - run: npm ci
       - run: npm run android:sync
       - name: Enable KVM access for the emulator
@@ -128,6 +132,10 @@ jobs:
       - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           cache-disabled: ${{ inputs.preview_tag != '' }}
+      - name: Configure Gradle Maven Central mirror for CI
+        run: |
+          mkdir -p "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+          cp scripts/android-ci-maven-mirror.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/"
       - run: npm ci
       - run: npx playwright install --with-deps chromium
       - run: node scripts/set-playwright-browser.mjs
