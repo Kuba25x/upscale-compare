@@ -13,3 +13,4 @@ android/**/build
 android/.gradle
 android/capacitor-cordova-android-plugins
 android/app/src/main/assets
+windows/target

@@ -1,0 +1,26 @@
+// CI-only Gradle init script: route Maven Central through Google's official mirror
+// to avoid Cloudflare HTTP 429 rate limits on shared GitHub Actions runner IPs.
+def mirrorUri = java.net.URI.create('https://maven-central.storage-download.googleapis.com/maven2/')
+def useMirror = { repositories ->
+    repositories.all { repo ->
+        if (repo instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository) {
+            def current = repo.url?.toString()
+            if (current != null && (
+                current.startsWith('https://repo.maven.apache.org/maven2') ||
+                current.startsWith('https://repo1.maven.org/maven2')
+            )) {
+                repo.url = mirrorUri
+            }
+        }
+    }
+}
+
+gradle.settingsEvaluated { settings ->
+    useMirror(settings.pluginManagement.repositories)
+    useMirror(settings.dependencyResolutionManagement.repositories)
+}
+
+gradle.allprojects { project ->
+    useMirror(project.buildscript.repositories)
+    useMirror(project.repositories)
+}

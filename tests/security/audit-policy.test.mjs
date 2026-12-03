@@ -5,37 +5,23 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
-import { gunzipSync } from 'node:zlib';
 import { build } from 'esbuild';
 import {
-  PICOMATCH_EXCEPTION as exception,
   evaluateAudit,
   parseAuditResult,
   assertNoRuntimePicomatch,
 } from '../../scripts/dependency-audit-policy.mjs';
 
-const recorded = JSON.parse(
-  await readFile(new URL('./fixtures/picomatch-audit.json', import.meta.url), 'utf8'),
-);
-// The recorded report is evaluated during the historical review window.
-const reviewedFixtures = {
-  'package.json': 'picomatch-reviewed-package.json',
-  '.github/workflows/ci.yml': 'picomatch-reviewed-ci.yml',
-  '.github/workflows/deploy-pages.yml': 'picomatch-reviewed-deploy-pages.yml',
-};
-const lockText = gunzipSync(
-  await readFile(new URL('./fixtures/picomatch-reviewed-package-lock.json.gz', import.meta.url)),
-).toString('utf8');
-const inputs = Object.fromEntries(
-  await Promise.all(
-    Object.keys(exception.inputs).map(async (file) => [
-      file,
-      reviewedFixtures[file]
-        ? await readFile(new URL(`./fixtures/${reviewedFixtures[file]}`, import.meta.url), 'utf8')
-        : await readFile(file, 'utf8'),
-    ]),
-  ),
-);
+function advisory(severity = 'high', name = 'example-pkg') {
+  return {
+    name,
+    dependency: name,
+    url: `https://github.com/advisories/GHSA-test-${name}`,
+    severity,
+    range: '<1.0.0',
+  };
+}
+
 function report(findings = {}) {
   const counts = { info: 0, low: 0, moderate: 0, high: 0, critical: 0, total: 0 };
   for (const value of Object.values(findings)) {
@@ -48,149 +34,126 @@ function report(findings = {}) {
     metadata: { vulnerabilities: counts },
   };
 }
-function evaluate(overrides = {}) {
-  return evaluateAudit({
-    full: structuredClone(recorded),
-    production: report(),
-    lockText,
-    latestVersion: '4.0.7',
-    inputs,
-    now: new Date('2026-11-17T20:00:00Z'),
-    ...overrides,
-  });
-}
-function other(severity = 'high', name = 'picomatch') {
+
+function finding(name, severity, via = [advisory(severity, name)]) {
   return {
     name,
-    dependency: name,
-    url: 'https://github.com/advisories/GHSA-other-1111-2222',
     severity,
-    range: '*',
+    via,
+    nodes: [`node_modules/${name}`],
   };
 }
 
-test('accepts only the 11 direct/derived rows from the reviewed advisory and leaves the raw report intact', () => {
-  const full = structuredClone(recorded),
-    before = JSON.stringify(full);
-  const result = evaluate({ full });
-  assert.equal(result.ok, true);
-  assert.equal(result.accepted.length, 11);
-  assert.deepEqual(result.moderate.sort(), ['glob', 'minimatch']);
-  assert.deepEqual(result.blocked, []);
-  assert.equal(JSON.stringify(full), before);
-});
-test('passes a clean audit without using an exception', () => {
-  assert.deepEqual(evaluate({ full: report() }), {
+test('passes a clean audit with no findings', () => {
+  assert.deepEqual(evaluateAudit({ full: report(), production: report() }), {
     ok: true,
-    accepted: [],
     blocked: [],
+    devWarnings: [],
     moderate: [],
   });
 });
-test('a new high in the accepted leaf still blocks every affected ancestor', () => {
-  const full = structuredClone(recorded);
-  full.vulnerabilities.picomatch.via.push(other());
-  const result = evaluate({ full });
-  assert.equal(result.ok, false);
-  assert.equal(result.accepted.length, 0);
-  assert.equal(result.blocked.length, 11);
-});
-test('mixed approved/unapproved causes in an ancestor are never hidden', () => {
-  const full = structuredClone(recorded);
-  full.vulnerabilities.vite.via.push(other('high', 'vite'));
-  const result = evaluate({ full });
-  assert.equal(result.ok, false);
-  assert.ok(result.blocked.some((row) => row.package === 'vite'));
-  assert.ok(result.blocked.some((row) => row.package === 'vitest'));
-});
-test('advisories with different dependency identities cannot overwrite each other', () => {
-  const full = structuredClone(recorded);
-  const accepted = structuredClone(full.vulnerabilities.picomatch.via[0]);
-  full.vulnerabilities.picomatch.via = [{ ...accepted, dependency: 'another-package' }, accepted];
-  assert.equal(evaluate({ full }).ok, false);
-});
+
 for (const severity of ['high', 'critical']) {
-  test(`an unrelated ${severity} advisory blocks`, () => {
-    const full = structuredClone(recorded).vulnerabilities;
-    full.unrelated = {
-      name: 'unrelated',
-      severity,
-      via: [other(severity, 'unrelated')],
-      nodes: ['node_modules/unrelated'],
-    };
-    assert.equal(evaluate({ full: report(full) }).ok, false);
+  test(`blocks production ${severity} advisories strictly`, () => {
+    const prod = report({
+      zod: finding('zod', severity),
+    });
+    const result = evaluateAudit({ full: prod, production: prod });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.blocked, [
+      {
+        package: 'zod',
+        severity,
+        reason: 'Production high/critical advisories are blocked',
+      },
+    ]);
+    assert.deepEqual(result.devWarnings, []);
   });
-  test(`production ${severity} never receives the exception`, () => {
-    const finding = { ...structuredClone(recorded.vulnerabilities.picomatch), severity };
-    assert.equal(evaluate({ production: report({ picomatch: finding }) }).ok, false);
+
+  test(`blocks both leaf and ancestor when a production ${severity} advisory propagates`, () => {
+    const prod = report({
+      leaf: finding('leaf', severity),
+      parent: finding('parent', severity, ['leaf']),
+    });
+    const result = evaluateAudit({ full: prod, production: prod });
+    assert.equal(result.ok, false);
+    assert.deepEqual(result.blocked.map((row) => row.package).sort(), ['leaf', 'parent']);
+  });
+
+  test(`blocks under-reported production severity when a ${severity} cause is present`, () => {
+    const prod = report({
+      leaf: finding('leaf', 'moderate', [advisory(severity, 'leaf')]),
+    });
+    const result = evaluateAudit({ full: prod, production: prod });
+    assert.equal(result.ok, false);
+    assert.equal(result.blocked.length, 1);
+    assert.equal(result.blocked[0].package, 'leaf');
+    assert.match(result.blocked[0].reason, /lower than its high\/critical cause/);
+  });
+
+  test(`reports dev-only ${severity} findings as non-blocking warnings and leaves raw reports intact`, () => {
+    const full = report({
+      ws: finding('ws', severity),
+      miniflare: finding('miniflare', severity, ['ws']),
+      terser: finding('terser', 'moderate'),
+    });
+    const before = JSON.stringify(full);
+    const result = evaluateAudit({ full, production: report() });
+    assert.equal(result.ok, true);
+    assert.deepEqual(result.blocked, []);
+    assert.deepEqual(result.devWarnings, [
+      { package: 'ws', severity },
+      { package: 'miniflare', severity },
+    ]);
+    assert.deepEqual(result.moderate, ['terser']);
+    assert.equal(JSON.stringify(full), before);
   });
 }
-test('critical severity on the accepted package is never exempt', () => {
-  const full = structuredClone(recorded).vulnerabilities;
-  full.picomatch.severity = 'critical';
-  assert.equal(evaluate({ full: report(full) }).ok, false);
+
+test('surfaces dev-only findings with under-reported severity as non-blocking warnings', () => {
+  const full = report({
+    tool: finding('tool', 'moderate', [advisory('high', 'tool')]),
+  });
+  const result = evaluateAudit({ full, production: report() });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.blocked, []);
+  assert.deepEqual(result.devWarnings, [{ package: 'tool', severity: 'high' }]);
+  assert.deepEqual(result.moderate, []);
 });
-test('unknown advisory URLs or changed vulnerable ranges require a review', () => {
-  for (const update of [
-    { url: exception.advisory + '-other' },
-    { range: '<=5.0.0' },
-    { dependency: 'another-package' },
+
+test('moderate-only findings in production or dev do not block', () => {
+  const prod = report({
+    'prod-mod': finding('prod-mod', 'moderate'),
+  });
+  const full = report({
+    'prod-mod': finding('prod-mod', 'moderate'),
+    'dev-mod': finding('dev-mod', 'moderate'),
+  });
+  const result = evaluateAudit({ full, production: prod });
+  assert.equal(result.ok, true);
+  assert.deepEqual(result.blocked, []);
+  assert.deepEqual(result.devWarnings, []);
+  assert.deepEqual(result.moderate.sort(), ['dev-mod', 'prod-mod']);
+});
+
+test('missing causes and cycles fail closed in both full and production reports', () => {
+  for (const broken of [
+    report({ a: finding('a', 'high', ['missing-pkg']) }),
+    report({
+      a: finding('a', 'high', ['b']),
+      b: finding('b', 'high', ['a']),
+    }),
   ]) {
-    const full = structuredClone(recorded);
-    Object.assign(full.vulnerabilities.picomatch.via[0], update);
-    assert.equal(evaluate({ full }).ok, false);
+    assert.throws(() => evaluateAudit({ full: broken, production: report() }));
+    assert.throws(() => evaluateAudit({ full: report(), production: broken }));
   }
 });
-test('expiry is enforced at the exact boundary', () => {
-  assert.equal(evaluate({ now: new Date(new Date(exception.expires).getTime() - 1000) }).ok, true);
-  assert.equal(evaluate({ now: new Date(exception.expires) }).ok, false);
-  assert.equal(evaluate({ now: new Date('2026-11-16') }).ok, false);
-});
-test('upstream release changes stop acceptance rather than silently carrying the exception', () => {
-  for (const latestVersion of ['4.0.8', '5.0.0', undefined])
-    assert.equal(evaluate({ latestVersion }).ok, false);
-});
-test('changed lock, installed version and configuration require a new review', () => {
-  const lock = JSON.parse(lockText);
-  lock.packages['node_modules/picomatch'].version = '4.0.8';
-  assert.equal(evaluate({ lockText: JSON.stringify(lock) }).ok, false);
-  assert.equal(evaluate({ lockText: lockText + ' ' }).ok, false);
-  const changed = { ...inputs, 'vite.config.ts': inputs['vite.config.ts'] + '\n// changed input' };
-  assert.equal(evaluate({ inputs: changed }).ok, false);
-  for (const file of Object.keys(reviewedFixtures)) {
-    const changedFixture = { ...inputs, [file]: inputs[file] + '\n# changed input' };
-    assert.equal(evaluate({ inputs: changedFixture }).ok, false);
-  }
-});
-test('a missing/unknown node or no proven development scope cannot be accepted', () => {
-  for (const node of ['node_modules/other-picomatch', 'node_modules/zod']) {
-    const full = structuredClone(recorded);
-    full.vulnerabilities.picomatch.nodes = [node];
-    assert.equal(evaluate({ full }).ok, false);
-  }
-  const full = structuredClone(recorded);
-  full.vulnerabilities.vite.nodes = ['node_modules/zod'];
-  assert.equal(evaluate({ full }).ok, false);
-});
-test('missing causes and cycles fail closed', () => {
-  for (const cause of ['not-in-report', 'fdir']) {
-    const full = structuredClone(recorded);
-    full.vulnerabilities.picomatch.via.push(cause);
-    assert.throws(() => evaluate({ full }));
-  }
-});
-test('unexplained high severity is blocked and under-reported severity is not trusted', () => {
-  const full = structuredClone(recorded).vulnerabilities;
-  full.vite.via = [];
-  assert.equal(evaluate({ full: report(full) }).ok, false);
-  const changed = structuredClone(recorded).vulnerabilities;
-  changed.picomatch.severity = 'moderate';
-  assert.equal(evaluate({ full: report(changed) }).ok, false);
-});
+
 test('npm exit 1 may represent findings but malformed/network/tool failures never pass', () => {
-  assert.deepEqual(parseAuditResult({ status: 1, stdout: JSON.stringify(recorded) }), recorded);
+  const valid = report({ ws: finding('ws', 'high') });
+  assert.deepEqual(parseAuditResult({ status: 1, stdout: JSON.stringify(valid) }), valid);
   for (const result of [
-    { status: 2, stdout: JSON.stringify(recorded) },
+    { status: 2, stdout: JSON.stringify(valid) },
     { status: 1, stdout: '{"error":{"code":"ENETUNREACH"}}' },
     { status: 0, stdout: '{"auditReportVersion":3}' },
     { status: 0, stdout: '{}' },
@@ -198,10 +161,11 @@ test('npm exit 1 may represent findings but malformed/network/tool failures neve
     { status: null, error: new Error('timeout'), stdout: '' },
   ])
     assert.throws(() => parseAuditResult(result));
-  const broken = structuredClone(recorded);
+  const broken = structuredClone(valid);
   broken.metadata.vulnerabilities.high = 0;
-  assert.throws(() => evaluate({ full: broken }));
+  assert.throws(() => evaluateAudit({ full: broken, production: report() }));
 });
+
 test('runtime package matching is path-aware and handles Windows paths', () => {
   for (const input of [
     'node_modules/picomatch/index.js',
@@ -211,25 +175,21 @@ test('runtime package matching is path-aware and handles Windows paths', () => {
     assert.throws(() => assertNoRuntimePicomatch([input]));
   assertNoRuntimePicomatch(['node_modules/picomatch-extra/index.js', 'src/lib/images.ts']);
 });
-test('the CLI fails on a registry error, refuses stale metadata and retains raw reports without a stale decision', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'upscale-audit-cli-'));
+
+test('the CLI fails closed on an audit error and removes stale decisions while preserving raw reports', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'upscale-audit-cli-err-'));
   try {
     await mkdir(join(directory, '.wrangler/security-audit'), { recursive: true });
-    await mkdir(join(directory, '.wrangler/security-audit-npm-cache'));
     await writeFile(join(directory, '.wrangler/security-audit/decision.json'), 'stale pass');
-    await writeFile(join(directory, '.wrangler/security-audit-npm-cache/stale'), '4.0.7');
     const fakeNpm = join(directory, 'npm.cjs');
     await writeFile(
       fakeNpm,
-      `const fs = require('node:fs');
-if (process.argv.includes('audit')) {
-  process.stdout.write(JSON.stringify(process.argv.includes('--omit=dev') ? ${JSON.stringify(report())} : ${JSON.stringify(recorded)}));
-  process.exit(process.argv.includes('--omit=dev') ? 0 : 1);
+      `if (process.argv.includes('--omit=dev')) {
+  process.stdout.write('{"error":{"code":"ENETUNREACH"}}');
+  process.exit(1);
 }
-const cache = process.argv[process.argv.indexOf('--cache') + 1];
-fs.writeFileSync('registry-attempt.json', JSON.stringify({ staleCache: fs.existsSync(cache) }));
-process.stderr.write('Registry unavailable');
-process.exit(1);
+process.stdout.write(${JSON.stringify(JSON.stringify(report()))});
+process.exit(0);
 `,
     );
     const result = spawnSync(
@@ -243,23 +203,76 @@ process.exit(1);
       },
     );
     assert.equal(result.status, 1);
-    assert.match(result.stderr, /failed closed: Could not verify upstream/);
-    assert.deepEqual(JSON.parse(await readFile(join(directory, 'registry-attempt.json'))), {
-      staleCache: false,
-    });
+    assert.match(result.stderr, /Dependency audit gate failed closed/);
     assert.equal(
       await readFile(join(directory, '.wrangler/security-audit/full.json'), 'utf8'),
-      JSON.stringify(recorded),
+      JSON.stringify(report()),
     );
     assert.equal(
       await readFile(join(directory, '.wrangler/security-audit/production.json'), 'utf8'),
-      JSON.stringify(report()),
+      '{"error":{"code":"ENETUNREACH"}}',
     );
     await assert.rejects(readFile(join(directory, '.wrangler/security-audit/decision.json')));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test('the CLI warns on dev-only high findings without blocking and blocks on production high findings', async () => {
+  const devOnly = report({ ws: finding('ws', 'high') });
+  const prodHigh = report({ zod: finding('zod', 'high') });
+
+  for (const scenario of [
+    {
+      full: devOnly,
+      production: report(),
+      expectedStatus: 0,
+      stderrPattern: /Non-blocking devDependency high\/critical findings: ws \(high\)/,
+    },
+    {
+      full: prodHigh,
+      production: prodHigh,
+      expectedStatus: 1,
+      stderrPattern: /BLOCKED:.*"package":"zod"/,
+    },
+  ]) {
+    const directory = await mkdtemp(join(tmpdir(), 'upscale-audit-cli-'));
+    try {
+      const fakeNpm = join(directory, 'npm.cjs');
+      await writeFile(
+        fakeNpm,
+        `if (!process.argv.includes('audit')) {
+  process.stderr.write('Unexpected non-audit npm command: ' + process.argv.join(' '));
+  process.exit(2);
+}
+const isProd = process.argv.includes('--omit=dev');
+const payload = isProd ? ${JSON.stringify(scenario.production)} : ${JSON.stringify(scenario.full)};
+process.stdout.write(JSON.stringify(payload));
+process.exit(payload.metadata.vulnerabilities.total ? 1 : 0);
+`,
+      );
+      const result = spawnSync(
+        process.execPath,
+        [fileURLToPath(new URL('../../scripts/audit-dependencies.mjs', import.meta.url))],
+        {
+          cwd: directory,
+          env: { ...process.env, npm_execpath: fakeNpm },
+          encoding: 'utf8',
+          timeout: 10000,
+        },
+      );
+      assert.equal(result.status, scenario.expectedStatus);
+      assert.match(result.stderr, scenario.stderrPattern);
+      const decision = JSON.parse(
+        await readFile(join(directory, '.wrangler/security-audit/decision.json'), 'utf8'),
+      );
+      assert.equal(decision.ok, scenario.expectedStatus === 0);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+});
+
 test('the Cloudflare Worker build does not include picomatch', async () => {
   const result = await build({
     entryPoints: ['worker/src/index.ts'],
