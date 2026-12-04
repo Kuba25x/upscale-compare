@@ -1107,10 +1107,14 @@ fn open_images_hero_button_dims_top_highlight_without_altering_resting_colors() 
 fn windows_build_compiles_and_enumerates_dx12_backend() {
     use eframe::wgpu;
 
+    let mut backend_options = wgpu::BackendOptions::default();
+    backend_options.dx12.presentation_system = wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
+
     let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor {
         backends: wgpu::Backends::DX12,
         flags: wgpu::InstanceFlags::empty(),
-        backend_options: wgpu::BackendOptions::default(),
+        backend_options,
+        ..Default::default()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::DX12);
     assert!(
