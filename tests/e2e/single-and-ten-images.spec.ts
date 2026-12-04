@@ -185,6 +185,7 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await expect(dialog.getByRole('button', { name: 'Add images' })).toBeDisabled();
 
   // Manage Images list scrolls within bounded height and keeps modal inside the viewport.
+  await expect(dialog.getByTestId('upload-list-scrollbar')).toHaveCount(0);
   const listMetrics = await dialog.locator('.upload-list').evaluate((el) => ({
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,

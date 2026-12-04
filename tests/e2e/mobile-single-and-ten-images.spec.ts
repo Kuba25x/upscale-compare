@@ -124,13 +124,106 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
   await page.getByRole('button', { name: 'Manage Images', exact: true }).tap();
   const dialog = manageImages(page);
   await expect(dialog).toBeVisible();
-  const dialogBox = (await dialog.boundingBox())!;
-  expect(dialogBox.y).toBeGreaterThanOrEqual(0);
-  expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(390);
+  const dialogMetrics = await dialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    };
+  });
+  expect(dialogMetrics.top).toBeGreaterThanOrEqual(0);
+  expect(dialogMetrics.bottom).toBeLessThanOrEqual(390);
+  expect(dialogMetrics.scrollHeight).toBeLessThanOrEqual(dialogMetrics.clientHeight + 1);
+  expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(dialogMetrics.clientWidth);
+  for (const name of ['Close dialog', 'Clear comparison', 'Replace all images', 'Add images']) {
+    await expect(dialog.getByRole('button', { name })).toBeInViewport();
+  }
   const listMetrics = await dialog.locator('.upload-list').evaluate((el) => ({
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
   }));
+  expect(listMetrics.clientHeight).toBeGreaterThanOrEqual(140);
   expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+  const [controlsBox, listShellBox] = await Promise.all([
+    dialog.locator('.manage-images-controls').boundingBox(),
+    dialog.locator('.upload-list-shell').boundingBox(),
+  ]);
+  expect(controlsBox!.x + controlsBox!.width).toBeLessThanOrEqual(listShellBox!.x);
+  await expect(dialog.getByTestId('upload-list-scrollbar')).toBeVisible();
+  await expect(dialog.getByTestId('upload-list-scrollbar-thumb')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Add images' })).toBeDisabled();
+});
+
+test('mobile portrait Your images modal keeps footer visible and displays a spaced persistent custom scrollbar', async ({
+  page,
+}) => {
+  await installWebDisplay(page);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('/');
+  await page.getByTestId('file-input').setInputFiles(tenImages);
+
+  await page.getByRole('button', { name: 'Manage Images', exact: true }).tap();
+  const dialog = manageImages(page);
+  await expect(dialog).toBeVisible();
+
+  const dialogMetrics = await dialog.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+    };
+  });
+  expect(dialogMetrics.scrollHeight).toBeLessThanOrEqual(dialogMetrics.clientHeight + 1);
+  expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(dialogMetrics.clientWidth);
+
+  for (const name of ['Close dialog', 'Clear comparison', 'Replace all images', 'Add images']) {
+    const button = dialog.getByRole('button', { name });
+    await expect(button).toBeInViewport();
+    const box = (await button.boundingBox())!;
+    expect(box.y).toBeGreaterThanOrEqual(dialogMetrics.top - 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(dialogMetrics.bottom + 1);
+  }
+
+  const list = dialog.locator('.upload-list');
+  const track = dialog.getByTestId('upload-list-scrollbar');
+  const thumb = dialog.getByTestId('upload-list-scrollbar-thumb');
+  await expect(track).toBeVisible();
+  await expect(thumb).toBeVisible();
+
+  const [cardBox, trackBox, thumbBefore] = await Promise.all([
+    dialog.locator('.upload-list-item').first().boundingBox(),
+    track.boundingBox(),
+    thumb.boundingBox(),
+  ]);
+  expect(trackBox!.x - (cardBox!.x + cardBox!.width)).toBeGreaterThanOrEqual(6);
+  expect(thumbBefore!.height).toBeGreaterThanOrEqual(28);
+  expect(thumbBefore!.height).toBeLessThan(trackBox!.height);
+
+  await list.evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect
+    .poll(async () => (await thumb.boundingBox())!.y)
+    .toBeGreaterThan(thumbBefore!.y + 20);
+
+  // Removing images works cleanly without the scrollbar intercepting taps, and hides the scrollbar once no longer overflowing.
+  await list.evaluate((el) => {
+    el.scrollTop = 0;
+  });
+  for (let i = 0; i < 8; i++) {
+    await dialog
+      .getByRole('button', { name: /^Remove image / })
+      .first()
+      .tap();
+  }
+  await expect(dialog.locator('.upload-list-item')).toHaveCount(2);
+  await expect(track).toHaveCount(0);
 });

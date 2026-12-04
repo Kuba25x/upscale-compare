@@ -33,6 +33,7 @@ import { useAnchoredPopover } from './components/useAnchoredPopover';
 import { GestureDiagnostics } from './components/GestureDiagnostics';
 import { InstallationHelp } from './components/InstallationHelp';
 import { Modal } from './components/Modal';
+import { ScrollableUploadList } from './components/ScrollableUploadList';
 import { MetadataEditor } from './components/MetadataEditor';
 import { readDeletionKey, ShareDialog, type Published } from './components/ShareDialog';
 import { PublicationRecoveryDialog } from './components/PublicationRecoveryDialog';
@@ -1260,131 +1261,144 @@ export default function App({
           title={readOnly ? 'Start your own comparison' : 'Your images'}
           onClose={closeManageImages}
           busy={loading}
+          className="manage-images-modal"
         >
-          <div className="manage-intro">
-            <p className="muted">
-              {readOnly
-                ? `Choose up to ${MAX_IMAGES} screenshots to start a new local comparison.`
-                : ANDROID_MODE
-                  ? 'Originals are stored privately on this device.'
-                  : 'Files stay in your browser.'}
-            </p>
-            {phone && (
-              <button
-                ref={phoneHelpButton}
-                className="text-button phone-help"
-                onClick={() => setModal('upload-help')}
-                disabled={loading}
+          <div className="manage-images-body">
+            <div className="manage-images-controls">
+              <div className="manage-intro">
+                <p className="muted">
+                  {readOnly
+                    ? `Choose up to ${MAX_IMAGES} screenshots to start a new local comparison.`
+                    : ANDROID_MODE
+                      ? 'Originals are stored privately on this device.'
+                      : 'Files stay in your browser.'}
+                </p>
+                {phone && (
+                  <button
+                    ref={phoneHelpButton}
+                    className="text-button phone-help"
+                    onClick={() => setModal('upload-help')}
+                    disabled={loading}
+                  >
+                    Help &amp; About
+                  </button>
+                )}
+              </div>
+              {(pair || images.length === 1) && (
+                <AlignmentOptions
+                  mode={alignment}
+                  onSelect={setAlignment}
+                  disabled={loading || !pair}
+                />
+              )}
+              {ANDROID_MODE && (
+                <label className="android-source-field">
+                  Image source
+                  <select
+                    aria-label="Image source"
+                    value={androidImageSource}
+                    disabled={loading}
+                    onChange={(event) =>
+                      setAndroidImageSource(event.target.value as AndroidImageSource)
+                    }
+                  >
+                    <option value="photos">Photos — system Photo Picker</option>
+                    <option value="files">Files — document picker</option>
+                  </select>
+                </label>
+              )}
+            </div>
+            {!readOnly && (
+              <ScrollableUploadList
+                listRef={uploadList}
+                customScrollbar={Boolean(phone) || ANDROID_MODE}
               >
-                Help &amp; About
-              </button>
+                {images.length === 0 && <p className="muted">No images in this comparison.</p>}
+                {images.map((image, index) => (
+                  <div className="upload-list-item" key={image.url}>
+                    {android ? (
+                      <AndroidThumbnail
+                        id={(image as AndroidImage).id}
+                        load={android.loadAndroidThumbnail}
+                      />
+                    ) : (
+                      <img src={image.url} alt="" />
+                    )}
+                    <div>
+                      {phone ? (
+                        labelEditor(image, index, `Label for ${image.name}`, loading)
+                      ) : (
+                        <b>{image.label}</b>
+                      )}
+                      <span className="muted">
+                        {image.width} × {image.height} · {formatBytes(image.size)}
+                      </span>
+                    </div>
+                    <button disabled={loading} onClick={() => requestFiles({ kind: 'one', index })}>
+                      Replace
+                    </button>
+                    <button
+                      className="icon-button"
+                      aria-label={`Remove image ${image.name}`}
+                      disabled={loading}
+                      onClick={() => void removeImages(index)}
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                ))}
+              </ScrollableUploadList>
             )}
           </div>
-          {(pair || images.length === 1) && (
-            <AlignmentOptions
-              mode={alignment}
-              onSelect={setAlignment}
-              disabled={loading || !pair}
-            />
-          )}
-          {ANDROID_MODE && (
-            <label>
-              Image source
-              <select
-                aria-label="Image source"
-                value={androidImageSource}
-                disabled={loading}
-                onChange={(event) =>
-                  setAndroidImageSource(event.target.value as AndroidImageSource)
-                }
-              >
-                <option value="photos">Photos — system Photo Picker</option>
-                <option value="files">Files — document picker</option>
-              </select>
-            </label>
-          )}
-          {!readOnly && (
-            <div className="upload-list" ref={uploadList}>
-              {images.length === 0 && <p className="muted">No images in this comparison.</p>}
-              {images.map((image, index) => (
-                <div className="upload-list-item" key={image.url}>
-                  {android ? (
-                    <AndroidThumbnail
-                      id={(image as AndroidImage).id}
-                      load={android.loadAndroidThumbnail}
-                    />
-                  ) : (
-                    <img src={image.url} alt="" />
-                  )}
-                  <div>
-                    {phone ? (
-                      labelEditor(image, index, `Label for ${image.name}`, loading)
-                    ) : (
-                      <b>{image.label}</b>
-                    )}
-                    <span className="muted">
-                      {image.width} × {image.height} · {formatBytes(image.size)}
-                    </span>
-                  </div>
-                  <button disabled={loading} onClick={() => requestFiles({ kind: 'one', index })}>
-                    Replace
-                  </button>
-                  <button
-                    className="icon-button"
-                    aria-label={`Remove image ${image.name}`}
-                    disabled={loading}
-                    onClick={() => void removeImages(index)}
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-          <p className="muted small">
-            {ANDROID_MODE
-              ? `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
-              : `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · 20 MB per image · 36 MP per image`}
-          </p>
-          {loading && (
-            <p className="muted" role="status">
-              Updating images…
+          <div className="manage-images-footer">
+            <p className="muted small">
+              {ANDROID_MODE
+                ? `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
+                : `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · 20 MB per image · 36 MP per image`}
             </p>
-          )}
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          {storageError && !error && (
-            <p className="error" role="alert">
-              {storageError}
-            </p>
-          )}
-          <div className="modal-actions">
-            {!readOnly && (
-              <button disabled={loading || images.length === 0} onClick={() => void removeImages()}>
-                Clear comparison
-              </button>
+            {loading && (
+              <p className="muted" role="status">
+                Updating images…
+              </p>
             )}
-            <button
-              className={readOnly ? 'primary' : undefined}
-              disabled={loading}
-              onClick={() => requestFiles({ kind: 'all' })}
-            >
-              {readOnly ? 'Upload Images' : 'Replace all images'}
-            </button>
-            {!readOnly && (
+            {error && (
+              <p className="error" role="alert">
+                {error}
+              </p>
+            )}
+            {storageError && !error && (
+              <p className="error" role="alert">
+                {storageError}
+              </p>
+            )}
+            <div className="modal-actions">
+              {!readOnly && (
+                <button
+                  disabled={loading || images.length === 0}
+                  onClick={() => void removeImages()}
+                >
+                  Clear comparison
+                </button>
+              )}
               <button
-                ref={addImagesButton}
-                className="primary"
-                disabled={loading || images.length >= MAX_IMAGES}
-                onClick={() => requestFiles({ kind: 'add' })}
+                className={readOnly ? 'primary' : undefined}
+                disabled={loading}
+                onClick={() => requestFiles({ kind: 'all' })}
               >
-                <ImagePlus size={16} />
-                Add images
+                {readOnly ? 'Upload Images' : 'Replace all images'}
               </button>
-            )}
+              {!readOnly && (
+                <button
+                  ref={addImagesButton}
+                  className="primary"
+                  disabled={loading || images.length >= MAX_IMAGES}
+                  onClick={() => requestFiles({ kind: 'add' })}
+                >
+                  <ImagePlus size={16} />
+                  Add images
+                </button>
+              )}
+            </div>
           </div>
         </Modal>
       )}

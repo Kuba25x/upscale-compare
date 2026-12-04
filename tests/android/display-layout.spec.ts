@@ -409,6 +409,69 @@ test.describe('portrait device with rounded corners and a full-width gesture are
     await insets(page, { ...fixture, panelGuardBottom: fixture.navigationBottom });
     await expect.poll(setback).toBeCloseTo(60, 1);
   });
+
+  test('reducing to 1 image and adding a second preserves the rounded-corner bottom bar setback without native re-layout', async ({
+    page,
+  }) => {
+    await open(page);
+    const dpr = 3.25;
+    const windowWidth = 1280 / dpr;
+    const windowHeight = 2772 / dpr;
+    await page.addStyleTag({ content: `.app { width: ${windowWidth}px; }` });
+    const navigationBottom = 52 / dpr;
+    const gestureNavigation = {
+      windowWidth,
+      windowHeight,
+      navigationBottom,
+      panelGuardBottom: navigationBottom,
+      mandatoryGestureBottom: (2772 - 2616) / dpr,
+      gestureBottom: (2772 - 2616) / dpr,
+      roundedBottom: 156 / dpr,
+      panelRoundedCorners: {
+        left: { x: 156, y: 2616, radius: 156 },
+        right: { x: 1124, y: 2616, radius: 156 },
+      },
+    };
+    const panel = page.locator('.phone-image-controls');
+    const setback = async () => {
+      const boxes = await panel
+        .locator('.phone-image-trigger, .swap-button')
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+      expect(boxes).toHaveLength(3);
+      return windowHeight - Math.max(...boxes.map((b) => b.bottom));
+    };
+    const roundedBottomPx = () =>
+      panel.evaluate((node) =>
+        parseFloat(getComputedStyle(node).getPropertyValue('--phone-panel-rounded-bottom')),
+      );
+
+    await insets(page, gestureNavigation);
+    const expectedSetback = (156 - Math.sqrt(156 ** 2 - (156 - 42.25) ** 2)) / dpr + 12;
+    await expect.poll(setback).toBeCloseTo(expectedSetback, 1);
+    const initialRoundedBottom = await roundedBottomPx();
+    expect(initialRoundedBottom * dpr).toBeCloseTo(49.24, 1);
+
+    // Delete images down to 1 inside Manage Images and close without emitting any native layout event.
+    await page.getByRole('button', { name: 'Manage Images', exact: true }).tap();
+    const dialog = manageImages(page);
+    await dialog.getByRole('button', { name: 'Remove image C.png' }).tap();
+    await dialog.getByRole('button', { name: 'Remove image B.png' }).tap();
+    await dialog.getByRole('button', { name: 'Close dialog' }).tap();
+
+    const quickAdd = panel.getByRole('button', { name: 'Add image', exact: true });
+    await expect(quickAdd).toBeVisible();
+    await expect.poll(roundedBottomPx).toBeCloseTo(initialRoundedBottom, 2);
+    await expect.poll(setback).toBeCloseTo(expectedSetback, 1);
+
+    // Transition 1 -> 2 via Slot B quick-add and verify bottom bar stays in place.
+    await page.evaluate(() => {
+      (window as any).pickIndices = [1];
+    });
+    await quickAdd.tap();
+    await expect(page.getByTestId('image-B')).toBeVisible();
+    await expect.poll(roundedBottomPx).toBeCloseTo(initialRoundedBottom, 2);
+    await expect.poll(setback).toBeCloseTo(expectedSetback, 1);
+  });
 });
 
 test('Android tablet keeps the inline labels and keyboard button in both orientations', async ({

@@ -228,3 +228,85 @@ test('single-image sessions persist across reload and removing the last image re
   await page.reload();
   await expect(page.getByTestId('stage')).toHaveCount(0);
 });
+
+test('Android Your images modal keeps footer actions visible and shows a spaced persistent custom scrollbar in portrait and landscape', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 394, height: 853 });
+  await open(page);
+  await choose(page, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+  await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
+  await expect(page.getByTestId('stage')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: 'Your images' });
+  await expect(dialog).toBeVisible();
+
+  const assertModalLayout = async (minListHeight: number) => {
+    const dialogMetrics = await dialog.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    });
+    expect(dialogMetrics.scrollHeight).toBeLessThanOrEqual(dialogMetrics.clientHeight + 1);
+    expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(dialogMetrics.clientWidth);
+
+    for (const name of ['Close dialog', 'Clear comparison', 'Replace all images', 'Add images']) {
+      const button = dialog.getByRole('button', { name });
+      await expect(button).toBeInViewport();
+      const box = (await button.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(dialogMetrics.top - 1);
+      expect(box.y + box.height).toBeLessThanOrEqual(dialogMetrics.bottom + 1);
+    }
+
+    const list = dialog.locator('.upload-list');
+    const listMetrics = await list.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(listMetrics.clientHeight).toBeGreaterThanOrEqual(minListHeight);
+    expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+
+    const track = dialog.getByTestId('upload-list-scrollbar');
+    const thumb = dialog.getByTestId('upload-list-scrollbar-thumb');
+    await expect(track).toBeVisible();
+    await expect(thumb).toBeVisible();
+    const [cardBox, trackBox, thumbBefore] = await Promise.all([
+      dialog.locator('.upload-list-item').first().boundingBox(),
+      track.boundingBox(),
+      thumb.boundingBox(),
+    ]);
+    expect(trackBox!.x - (cardBox!.x + cardBox!.width)).toBeGreaterThanOrEqual(6);
+    expect(thumbBefore!.height).toBeGreaterThanOrEqual(28);
+    expect(thumbBefore!.height).toBeLessThan(trackBox!.height);
+
+    await list.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect
+      .poll(async () => (await thumb.boundingBox())!.y)
+      .toBeGreaterThan(thumbBefore!.y + 10);
+    await list.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+  };
+
+  // Portrait with Image source selector visible.
+  await expect(dialog.getByLabel('Image source')).toBeVisible();
+  await assertModalLayout(150);
+
+  // Landscape keeps controls alongside the scrollable list without crushing it.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await assertModalLayout(140);
+  const [controlsBox, listShellBox] = await Promise.all([
+    dialog.locator('.manage-images-controls').boundingBox(),
+    dialog.locator('.upload-list-shell').boundingBox(),
+  ]);
+  expect(controlsBox!.x + controlsBox!.width).toBeLessThanOrEqual(listShellBox!.x);
+});
