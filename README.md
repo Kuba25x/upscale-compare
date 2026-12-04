@@ -20,7 +20,7 @@ pair, and inspect the originals locally.
 - **Fit, 100%, 200% and 400%** zoom. At 100%, one source pixel maps to one physical
   display pixel, including on high-density screens.
 - Mouse-wheel zoom, drag-to-pan, one-finger pan and two-finger pinch.
-- Two to four PNG, JPEG or static WebP originals (plus BMP on Windows), editable labels and quick A/B swapping.
+- Two to four PNG, JPEG or static WebP originals (plus BMP, AVIF, JXL and JXR with HDR-to-SDR tone mapping on Windows), editable labels and quick A/B swapping.
 - Correct aspect ratios and common pixel scale for images with different dimensions.
 - Minimalist comparison mode on Android and mobile web; native fullscreen on Windows and desktop browsers.
 - A compact Android landscape interface with expandable image controls.
@@ -101,10 +101,13 @@ is available in **Manage Images** and on the phone landing screen.
 Requires **64-bit Windows 10 or Windows 11**. Pure native Rust executable with no
 browser engine, no WebView/WebView2, and no installation step.
 
-1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare for Windows v1.0.0** (`windows-v1.0.0`).
+1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare for Windows v1.1.0** (`windows-v1.1.0`).
    Download `upscale-compare.exe` under **Assets**.
-2. Run `upscale-compare.exe` and open two to four PNG, JPEG, static WebP or BMP
-   screenshots via the file picker, drag-and-drop, or command-line arguments.
+2. Run `upscale-compare.exe` and open two to four PNG, JPEG, static WebP, BMP,
+   AVIF, JXL or JXR screenshots via the file picker, drag-and-drop, or
+   command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
+   10/12-bit PQ/HLG AVIF and JXL) are automatically tone-mapped to SDR for
+   consistent comparison on standard displays.
 
 **Windows SmartScreen:** Because this is a free open-source project built via
 public GitHub Actions without a paid code-signing certificate, Windows SmartScreen
