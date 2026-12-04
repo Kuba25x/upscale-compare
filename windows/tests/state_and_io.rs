@@ -323,3 +323,62 @@ fn crash_log_creates_directory_appends_entries_and_formats_dialog_message() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn app_version_label_formats_semver_and_short_sha_with_clean_fallback() {
+    use upscale_compare::{app_version_label, format_app_version_label};
+
+    assert_eq!(
+        format_app_version_label("0.1.0", Some("39a0446e1234567890abcdef")),
+        "Version 0.1.0+39a0446e"
+    );
+    assert_eq!(
+        format_app_version_label("1.2.3", Some("ABCDEF012345")),
+        "Version 1.2.3+abcdef01"
+    );
+    assert_eq!(
+        format_app_version_label("0.1.0", Some("  1c8400f\n")),
+        "Version 0.1.0+1c8400f"
+    );
+
+    // Fallback cleanly to `Version <version>` outside a git repository or on invalid SHA.
+    assert_eq!(format_app_version_label("0.1.0", None), "Version 0.1.0");
+    assert_eq!(format_app_version_label("0.1.0", Some("")), "Version 0.1.0");
+    assert_eq!(
+        format_app_version_label("0.1.0", Some("   ")),
+        "Version 0.1.0"
+    );
+    assert_eq!(
+        format_app_version_label("0.1.0", Some("not-a-sha")),
+        "Version 0.1.0"
+    );
+    assert_eq!(
+        format_app_version_label("0.1.0", Some("12345")),
+        "Version 0.1.0"
+    );
+
+    let live = app_version_label();
+    let expected_prefix = format!("Version {}", env!("CARGO_PKG_VERSION"));
+    assert!(
+        live.starts_with(&expected_prefix),
+        "unexpected live version label: {live}"
+    );
+
+    // When built inside a git checkout or GitHub Actions CI, a real 8-char short SHA must be embedded.
+    let in_git_or_ci = std::env::var("GITHUB_SHA").is_ok()
+        || std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .is_some_and(|p| p.join(".git").exists());
+    if in_git_or_ci {
+        let suffix = live
+            .strip_prefix(&format!("{expected_prefix}+"))
+            .unwrap_or_else(|| panic!("expected '+<short-sha>' in live version label: {live}"));
+        assert_eq!(suffix.len(), 8, "expected 8-char short SHA, got '{suffix}'");
+        assert!(
+            suffix
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "expected lowercase hex short SHA, got '{suffix}'"
+        );
+    }
+}

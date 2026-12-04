@@ -6,6 +6,7 @@ use std::process::Command;
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed=Cargo.toml");
+    emit_git_commit_sha();
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -58,6 +59,93 @@ fn main() {
                 "cargo:warning=Skipping Windows resource embedding for unknown target_env={other}"
             );
         }
+    }
+}
+
+fn emit_git_commit_sha() {
+    println!("cargo:rerun-if-env-changed=GITHUB_SHA");
+
+    if let Ok(manifest_dir) = env::var("CARGO_MANIFEST_DIR") {
+        let manifest_path = PathBuf::from(&manifest_dir);
+        if let Some(git_dir) = find_git_dir(&manifest_path) {
+            let head_path = git_dir.join("HEAD");
+            if head_path.is_file() {
+                println!("cargo:rerun-if-changed={}", head_path.display());
+                if let Ok(head_contents) = fs::read_to_string(&head_path) {
+                    if let Some(ref_name) = head_contents.trim().strip_prefix("ref: ") {
+                        let ref_path = git_dir.join(ref_name.trim());
+                        if ref_path.is_file() {
+                            println!("cargo:rerun-if-changed={}", ref_path.display());
+                        }
+                        let packed_refs = git_dir.join("packed-refs");
+                        if packed_refs.is_file() {
+                            println!("cargo:rerun-if-changed={}", packed_refs.display());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let short_sha = resolve_short_git_sha().unwrap_or_default();
+    println!("cargo:rustc-env=UPSCALE_COMPARE_GIT_SHA={short_sha}");
+}
+
+fn find_git_dir(start: &Path) -> Option<PathBuf> {
+    for dir in start.ancestors() {
+        let dot_git = dir.join(".git");
+        if dot_git.is_dir() {
+            return Some(dot_git);
+        }
+        if dot_git.is_file() {
+            if let Ok(contents) = fs::read_to_string(&dot_git) {
+                if let Some(raw_path) = contents.trim().strip_prefix("gitdir:") {
+                    let parsed = PathBuf::from(raw_path.trim());
+                    return Some(if parsed.is_absolute() {
+                        parsed
+                    } else {
+                        dir.join(parsed)
+                    });
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_short_git_sha() -> Option<String> {
+    if let Ok(sha) = env::var("GITHUB_SHA") {
+        if let Some(short) = normalize_short_sha(&sha) {
+            return Some(short);
+        }
+    }
+
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR").ok();
+    let mut cmd = Command::new("git");
+    cmd.args(["rev-parse", "HEAD"]);
+    if let Some(dir) = manifest_dir {
+        cmd.current_dir(dir);
+    }
+    let output = cmd.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8(output.stdout).ok()?;
+    normalize_short_sha(&stdout)
+}
+
+fn normalize_short_sha(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        Some(
+            trimmed
+                .chars()
+                .take(8)
+                .map(|c| c.to_ascii_lowercase())
+                .collect(),
+        )
+    } else {
+        None
     }
 }
 

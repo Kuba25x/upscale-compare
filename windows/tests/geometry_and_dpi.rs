@@ -521,15 +521,36 @@ fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bl
     );
     assert!(!privacy.scroll_overflow);
 
-    // Re-opening Metadata AFTER Privacy must preserve its full height with zero cross-modal bleed.
+    // Compact Supported formats modal must hug its own compact content without leaking height
+    // into tall modals (Metadata or Help).
+    let formats = run_modal(vp_1080, "supported_formats", "Supported formats", false, 290.0);
+    assert!(
+        formats.rect.height() >= 360.0 && formats.rect.height() <= 420.0,
+        "Supported formats modal height unexpected: height={}",
+        formats.rect.height()
+    );
+    assert!(!formats.scroll_overflow);
+    assert!((formats.rect.width() - 520.0).abs() <= 2.0);
+
+    // Re-opening Metadata and Help AFTER Privacy and Supported formats must preserve their full
+    // heights with zero cross-modal bleed.
     let meta_after = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
     assert!(
         (meta_after.rect.height() - meta_before.rect.height()).abs() <= 1.0,
-        "Metadata height shrank after Privacy modal: before={}, after={}",
+        "Metadata height shrank after compact modals: before={}, after={}",
         meta_before.rect.height(),
         meta_after.rect.height()
     );
     assert!(!meta_after.scroll_overflow);
+
+    let help_after = run_modal(vp_720, "help", "A closer look at every pixel", false, 460.0);
+    assert!(
+        (help_after.rect.height() - help.rect.height()).abs() <= 1.0,
+        "Help height shrank after Supported formats modal: before={}, after={}",
+        help.rect.height(),
+        help_after.rect.height()
+    );
+    assert!(!help_after.scroll_overflow);
 }
 
 #[test]
