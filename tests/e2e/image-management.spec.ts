@@ -8,7 +8,9 @@ import {
   selectImage,
 } from '../shared/phone-controls';
 
-const originals = ['A', 'B', 'C', 'D'].map((name, i) => imageFile(`${name}.png`, i % 2));
+const originals = Array.from({ length: 10 }, (_, i) =>
+  imageFile(`${String.fromCharCode(65 + i)}.png`, i % 2),
+);
 
 async function manage(page: Page, count: number) {
   await page.goto('/');
@@ -49,12 +51,19 @@ for (const count of [2, 3, 4]) {
     await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(count - 1);
     await expect(dialog.getByRole('button', { name: 'Remove image B.png' })).toBeFocused();
     await dialog.getByRole('button', { name: 'Close dialog' }).click();
+    await expect(page.getByTestId('stage')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Manage Images', exact: true })).toBeFocused();
     if (count === 2) {
+      await expect(page.getByTestId('image-A')).toHaveAttribute('alt', 'B');
+      await expect(page.getByTestId('image-B')).toHaveCount(0);
+      await expect(page.getByRole('slider')).toHaveCount(0);
+      await expect(page.getByRole('button', { name: 'Add image', exact: true })).toBeVisible();
+      await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
+      await dialog.getByRole('button', { name: 'Remove image B.png' }).click();
+      await expect(dialog).toHaveCount(0);
       await expect(page.getByTestId('stage')).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Upload Images', exact: true })).toBeFocused();
     } else {
-      await expect(page.getByTestId('stage')).toBeVisible();
-      await expect(page.getByRole('button', { name: 'Manage Images', exact: true })).toBeFocused();
       await expectSelectedImageIndex(page, 'A', 1);
       await expectSelectedImageIndex(page, 'B', 0);
     }
@@ -106,17 +115,22 @@ test('preserves a surviving selection, metadata and bytes when removing the curr
   await expect(page.getByLabel('Upscaling technology').nth(1)).toHaveValue('Original C settings');
 });
 
-test('continues to add and replace from single and empty drafts', async ({ page }) => {
+test('continues to add and replace from single and empty states up to 10 images', async ({
+  page,
+}) => {
   const dialog = await manage(page, 3);
   await dialog.getByRole('button', { name: 'Remove image B.png' }).click();
   await dialog.getByRole('button', { name: 'Remove image C.png' }).click();
-  await expect(page.getByTestId('stage')).toHaveCount(0);
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await expect(page.getByTestId('image-B')).toHaveCount(0);
+  await expect(dialog.getByRole('radio', { name: 'Original Size' })).toBeDisabled();
   await expect(page.getByRole('button', { name: 'Upload Images', exact: true })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(1);
   await choose(page, dialog.getByRole('button', { name: 'Replace', exact: true }), [originals[1]]);
   await expect(dialog.getByRole('button', { name: 'Remove image B.png' })).toBeVisible();
   await choose(page, dialog.getByRole('button', { name: 'Add images' }), [originals[2]]);
   await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(2);
+  await expect(dialog.getByRole('radio', { name: 'Original Size' })).toBeEnabled();
 
   await dialog.getByRole('button', { name: 'Clear comparison' }).click();
   await expect(dialog).toContainText('No images in this comparison.');
@@ -124,14 +138,15 @@ test('continues to add and replace from single and empty drafts', async ({ page 
   await expect(dialog.getByRole('button', { name: 'Add images' })).toBeFocused();
   await choose(page, dialog.getByRole('button', { name: 'Add images' }), [originals[0]]);
   await expect(dialog.getByRole('button', { name: 'Remove image A.png' })).toBeVisible();
-  await expect(page.getByTestId('stage')).toHaveCount(0);
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await expect(page.getByTestId('image-B')).toHaveCount(0);
   await choose(page, dialog.getByRole('button', { name: 'Add images' }), [originals[1]]);
   await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(2);
   await choose(page, dialog.getByRole('button', { name: 'Replace all images' }), originals);
-  await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(4);
+  await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(10);
   await dialog.getByRole('button', { name: 'Close dialog' }).click();
   await expect(page.getByTestId('stage')).toBeVisible();
-  await expectImageChoiceCount(page, 'A', 4);
+  await expectImageChoiceCount(page, 'A', 10);
 });
 
 test('clear resets settings and metadata and allows closing from an empty list', async ({
@@ -157,7 +172,7 @@ test('clear resets settings and metadata and allows closing from an empty list',
   await page.getByRole('button', { name: 'Save details' }).click();
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
   await dialog.getByRole('button', { name: 'Clear comparison' }).click();
-  await choose(page, dialog.getByRole('button', { name: 'Add images' }), originals.slice(2));
+  await choose(page, dialog.getByRole('button', { name: 'Add images' }), originals.slice(2, 4));
   await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(2);
   await page.keyboard.press('Escape');
   await expect(dialog).toHaveCount(0);

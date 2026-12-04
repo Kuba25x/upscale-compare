@@ -665,6 +665,26 @@ input[type='checkbox'] {
   width: 29px;
   min-height: 29px;
 }
+.image-selector.slot-add {
+  align-items: center;
+}
+.quick-add-button {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: #d8dde6;
+  background: #14161b;
+  border: 1px dashed #3d4350;
+  border-radius: 6px;
+}
+.quick-add-button svg {
+  color: var(--accent);
+}
+.quick-add-button:hover:not(:disabled) {
+  background: #20242c;
+  border-color: #6f8a5b;
+  color: #eef3ea;
+}
 .published-notice {
   font-size: 9px;
   color: #929b89;
@@ -696,6 +716,12 @@ input[type='checkbox'] {
 }
 .image-alignment {
   margin-block: 10px;
+}
+.image-alignment:disabled {
+  opacity: 0.45;
+}
+.image-alignment:disabled label {
+  cursor: not-allowed;
 }
 .image-alignment legend {
   color: #bfc3cb;
@@ -819,7 +845,11 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 18px 0;
+  margin: 14px -4px;
+  padding: 4px;
+  max-height: min(360px, 44dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .upload-list-item {
   display: flex;
@@ -1535,7 +1565,8 @@ input[type='checkbox'] {
 }
 .comparison-edge-to-edge.comparison-compact .select-image select,
 .comparison-edge-to-edge.comparison-compact .rename-label input,
-.comparison-edge-to-edge.comparison-compact .swap-button {
+.comparison-edge-to-edge.comparison-compact .swap-button,
+.comparison-edge-to-edge.comparison-compact .quick-add-button {
   min-height: 44px;
 }
 .comparison-edge-to-edge.comparison-compact .rename-label {
@@ -1582,6 +1613,7 @@ input[type='checkbox'] {
   inset: auto;
   margin: 0;
   padding: 3px;
+  max-height: var(--popover-max-height, calc(100dvh - 12px));
   overflow: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
@@ -1624,6 +1656,9 @@ input[type='checkbox'] {
 .desktop-image-controls .image-selector {
   align-items: flex-start;
   flex-wrap: nowrap;
+}
+.desktop-image-controls .image-selector.slot-add {
+  align-items: center;
 }
 .desktop-image-controls .image-selector-fields {
   min-width: 0;
@@ -1673,6 +1708,9 @@ input[type='checkbox'] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   width: max-content;
+  max-height: min(var(--popover-max-height, calc(100dvh - 12px)), 300px);
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .desktop-image-choices button {
   width: auto;
@@ -2133,6 +2171,10 @@ input[type='checkbox'] {
 .phone-image-slot {
   min-width: 0;
 }
+.phone-image-controls .phone-image-slot {
+  align-self: stretch;
+  display: flex;
+}
 .phone-image-controls .swap-button,
 .phone-images-popover .swap-button {
   width: 44px;
@@ -2149,6 +2191,29 @@ input[type='checkbox'] {
   padding: 4px;
   justify-content: flex-start;
   text-align: left;
+}
+.phone-image-controls .phone-image-trigger {
+  height: 100%;
+}
+.phone-image-trigger.phone-quick-add {
+  background: #14161b;
+  border-style: dashed;
+  border-color: #3d4350;
+}
+.phone-image-trigger.phone-quick-add:hover:not(:disabled) {
+  background: #20242c;
+  border-color: #6f8a5b;
+}
+.phone-quick-add-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: #d8dde6;
+}
+.phone-quick-add-label svg {
+  color: var(--accent);
 }
 .phone-image-trigger > svg {
   flex-shrink: 0;
@@ -2189,6 +2254,9 @@ input[type='checkbox'] {
 }
 .phone-image-choices {
   width: 240px;
+  max-height: min(var(--popover-max-height, calc(100dvh - 12px)), 360px);
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .phone-image-slot.selector-1 {
   --choice-accent: #bccafa;

@@ -151,7 +151,8 @@ test('installed Linux Chromium window uses the manifest launch URL and reopens o
     await offline.getByRole('button', { name: 'Manage Images', exact: true }).click();
     const dialog = offline.getByRole('dialog', { name: 'Your images' });
     await dialog.getByRole('button', { name: 'Remove image Fresh B.png' }).click();
-    await expect(offline.getByTestId('stage')).toHaveCount(0);
+    await expect(offline.getByTestId('stage')).toBeVisible();
+    await expect(offline.getByTestId('image-B')).toHaveCount(0);
     const chooser = offline.waitForEvent('filechooser');
     await dialog.getByRole('button', { name: 'Add images' }).click();
     await (await chooser).setFiles(other);

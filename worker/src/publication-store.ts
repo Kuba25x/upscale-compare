@@ -1,5 +1,5 @@
 import type { D1Database, R2Bucket } from '@cloudflare/workers-types';
-import type { PublicComparison } from '../../shared/model';
+import { MAX_IMAGES, type PublicComparison } from '../../shared/model';
 import type { UploadImage } from './upload';
 import { findPublication, type PublicationIntent } from './publication-retry';
 import { PublicationError } from './publication-error';
@@ -27,7 +27,8 @@ export const ABANDONED_UPLOAD_GRACE_MS = 3600000;
 export const CLEANUP_BATCH_SIZE = 10;
 export const RATE_RETENTION_BATCH_SIZE = 100;
 const imageKey = (id: string, index: number) => 'comparisons/' + id + '/' + index;
-const imageKeys = (id: string) => [0, 1, 2, 3].map((index) => imageKey(id, index));
+const imageKeys = (id: string) =>
+  Array.from({ length: MAX_IMAGES }, (_, index) => imageKey(id, index));
 
 async function deferCleanup(storage: Storage, row: ComparisonRow, now: number) {
   const delay = Math.min(3600000, 60000 * 2 ** Math.min(Math.max(row.cleanup_attempts - 1, 0), 6));

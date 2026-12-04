@@ -45,7 +45,15 @@ export function selectImages(
   swap = true,
 ): Config {
   const [a, b] = selected.map((index) => images[index]);
-  if (!a || !b) return { ...config, selected };
+  if (!a) return { ...config, selected };
+  if (!b || selected[0] === selected[1]) {
+    return {
+      ...config,
+      selected,
+      view:
+        centerFit && config.view.zoom === null ? { zoom: null, center: centerOf(a) } : config.view,
+    };
+  }
   const mode = choiceFor(choices, imagePair(images, selected))?.mode ?? 'original';
   const { relativeScale, bounds } = comparisonGeometry(a, b, mode);
   const reversed = swap && config.selected[0] === selected[1] && config.selected[1] === selected[0];

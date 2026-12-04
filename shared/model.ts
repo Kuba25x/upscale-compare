@@ -1,6 +1,6 @@
 import { z } from 'zod';
 
-export const MAX_IMAGES = 4;
+export const MAX_IMAGES = 10;
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_DIMENSION = 16384;
 export const MAX_PIXELS = 36_000_000;
@@ -41,7 +41,18 @@ export type AlignmentMode = z.infer<typeof alignmentModeSchema>;
 export const configSchema = z
   .object({
     mode: z.enum(['split', 'side']),
-    selected: z.tuple([z.number().int().min(0).max(3), z.number().int().min(0).max(3)]),
+    selected: z.tuple([
+      z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_IMAGES - 1),
+      z
+        .number()
+        .int()
+        .min(0)
+        .max(MAX_IMAGES - 1),
+    ]),
     divider: z.number().min(0).max(1),
     view: viewSchema,
     alignment: alignmentModeSchema.optional(),

@@ -2,7 +2,7 @@ import { expectSelectedImageLabel } from '../shared/phone-controls';
 import { test, expect, type Page } from '@playwright/test';
 import { imageFile } from '../e2e/fixtures';
 import { installAndroidBridge, thumbnailDataUrl } from './bridge';
-const files = [0, 1, 2, 3].map((i) => imageFile(`Original ${i}.png`, i % 2));
+const files = Array.from({ length: 11 }, (_, i) => imageFile(`Original ${i}.png`, i % 2));
 async function open(page: Page) {
   await page.route('**/original-*.png', (route) => {
     const i = Number(new URL(route.request().url()).pathname.match(/original-(\d+)/)![1]);
@@ -89,38 +89,44 @@ test('Manage Images previews follow all rows, tolerate failure and return after 
   await expectPreviews([]);
 });
 
-test('Photo Picker defaults, min/max validation, single replacement and remaining slots', async ({
+test('Photo Picker defaults, 1-to-10 validation, single replacement and remaining slots', async ({
   page,
 }) => {
   await open(page);
+  await choose(page, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+  await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
+  await expect(page.getByRole('alert')).toContainText('up to 10 images');
+  await expect(page.getByTestId('stage')).toHaveCount(0);
+  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 10 });
   await choose(page, [0]);
   await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
-  await expect(page.getByRole('alert')).toContainText('2–4 images');
-  await expect(page.getByTestId('stage')).toHaveCount(0);
-  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 2, limit: 4 });
-  await choose(page, [0, 1]);
-  await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
   await expect(page.getByTestId('stage')).toBeVisible();
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expect.poll(async () => (await config(page))?.images.length).toBe(1);
+  await choose(page, [1]);
+  await page.getByRole('button', { name: 'Add image', exact: true }).click();
+  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 9 });
+  await expect(page.getByRole('slider')).toHaveCount(1);
   await expect.poll(async () => (await config(page))?.images.length).toBe(2);
   const previous = await config(page);
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
-  await choose(page, [0]);
+  await choose(page, [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
   await page.getByRole('button', { name: 'Replace all images' }).click();
-  await expect(page.getByRole('alert')).toContainText('2–4 images');
+  await expect(page.getByRole('alert')).toContainText('up to 10 images');
   await expect.poll(() => config(page)).toEqual(previous);
   await choose(page, [2]);
   await page.getByRole('button', { name: 'Replace', exact: true }).first().click();
   await expect(page.getByRole('dialog')).toBeVisible();
   expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 1 });
   await expect.poll(async () => (await config(page)).images[0].name).toBe('Original 2.png');
-  await choose(page, [0]);
+  await choose(page, [0, 3, 4, 5, 6, 7, 8]);
   await page.getByRole('button', { name: 'Add images' }).click();
-  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 2 });
-  await expect.poll(async () => (await config(page)).images.length).toBe(3);
-  await choose(page, [3]);
+  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 8 });
+  await expect.poll(async () => (await config(page)).images.length).toBe(9);
+  await choose(page, [9]);
   await page.getByRole('button', { name: 'Add images' }).click();
   expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 1 });
-  await expect.poll(async () => (await config(page)).images.length).toBe(4);
+  await expect.poll(async () => (await config(page)).images.length).toBe(10);
   await expect(page.getByRole('button', { name: 'Add images' })).toBeDisabled();
 });
 test('Files is available before import and for replacements; cancel/failure preserve the session', async ({
@@ -130,7 +136,7 @@ test('Files is available before import and for replacements; cancel/failure pres
   await choose(page, [0, 1]);
   await page.getByRole('button', { name: 'Browse files instead' }).click();
   await expect(page.getByTestId('stage')).toBeVisible();
-  expect(await lastRequest(page)).toEqual({ source: 'files', minimum: 2, limit: 4 });
+  expect(await lastRequest(page)).toEqual({ source: 'files', minimum: 1, limit: 10 });
   await expect.poll(async () => (await config(page))?.images.length).toBe(2);
   const previous = await config(page);
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
@@ -172,7 +178,7 @@ test('restored picker results retain the saved comparison and ask for a fresh se
   await expect(page.getByTestId('stage')).toBeVisible();
 });
 
-test('empty and one-image drafts persist no incomplete session and can be filled from the picker', async ({
+test('single-image sessions persist across reload and removing the last image returns to landing', async ({
   page,
 }) => {
   await open(page);
@@ -180,21 +186,24 @@ test('empty and one-image drafts persist no incomplete session and can be filled
   await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Your images' });
-  const saved = await config(page);
   await dialog.getByRole('button', { name: 'Remove image Original 1.png' }).click();
   await expect(dialog.getByRole('button', { name: 'Remove image Original 0.png' })).toBeVisible();
-  await expect(page.getByTestId('stage')).toHaveCount(0);
-  expect((await config(page)).images).toEqual([]);
-  expect(await page.evaluate(() => (window as any).draftId)).toBe(saved.images[0].id);
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await expect.poll(async () => (await config(page)).images.length).toBe(1);
+  expect((await config(page)).config.selected).toEqual([0, 0]);
 
   await choose(page, [2]);
   await dialog.getByRole('button', { name: 'Replace', exact: true }).click();
   await expect(dialog.getByRole('button', { name: 'Remove image Original 2.png' })).toBeVisible();
-  expect((await config(page)).images).toEqual([]);
+  await dialog.getByRole('button', { name: 'Close dialog' }).click();
+  await page.reload();
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expectSelectedImageLabel(page, 'A', 'Original 2');
+
   await choose(page, [3]);
-  await dialog.getByRole('button', { name: 'Add images' }).click();
-  await expect(dialog.getByRole('button', { name: 'Remove image Original 3.png' })).toBeVisible();
-  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 3 });
+  await page.getByRole('button', { name: 'Add image', exact: true }).click();
+  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 9 });
   const filled = await config(page);
   expect(filled.images.map((image: { name: string }) => image.name)).toEqual([
     'Original 2.png',
@@ -204,6 +213,7 @@ test('empty and one-image drafts persist no incomplete session and can be filled
   await expect(page.getByTestId('stage')).toBeVisible();
   await expectSelectedImageLabel(page, 'A', 'Original 2');
   await expectSelectedImageLabel(page, 'B', 'Original 3');
+
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
   await dialog.getByRole('button', { name: 'Clear comparison' }).click();
   await expect(dialog).toContainText('No images in this comparison.');
@@ -211,10 +221,10 @@ test('empty and one-image drafts persist no incomplete session and can be filled
   await choose(page, [0]);
   await dialog.getByRole('button', { name: 'Add images' }).click();
   await expect(dialog.getByRole('button', { name: 'Remove image Original 0.png' })).toBeVisible();
-  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 4 });
-  await dialog.getByRole('button', { name: 'Close dialog' }).click();
+  expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 10 });
+  await dialog.getByRole('button', { name: 'Remove image Original 0.png' }).click();
+  await expect(dialog).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Upload Images', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).draftId)).toBeUndefined();
   await page.reload();
   await expect(page.getByTestId('stage')).toHaveCount(0);
 });

@@ -1,8 +1,10 @@
+import { MAX_IMAGES } from '../../shared/model';
+
 // These are resource ceilings, independent of lower operator-configured limits.
 export const MAX_UPLOAD_BYTES = 40 * 1024 * 1024;
 export const MULTIPART_OVERHEAD_BYTES = 65536;
 const MAX_HEADER_BYTES = 4096;
-const MAX_PARTS = 6; // One manifest, an optional challenge, and up to four images.
+const MAX_PARTS = MAX_IMAGES + 2; // One manifest, an optional challenge, and up to MAX_IMAGES images.
 const UPLOAD_TIMEOUT_MS = 120000;
 const encoder = new TextEncoder();
 const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: false });
@@ -227,7 +229,7 @@ export async function readUpload(
     if (next < 0) invalid();
     const length = next - start;
     if (name === 'images') {
-      if (!fields.has('filename') || result.images.length === 4) invalid();
+      if (!fields.has('filename') || result.images.length === MAX_IMAGES) invalid();
       if (length > Math.min(limits.maxFileBytes, 20 * 1024 * 1024))
         throw new UploadError(413, 'An image exceeds the file size limit.');
       imageBytes += length;

@@ -1,0 +1,136 @@
+import { expect, test, type Locator, type Page } from '@playwright/test';
+import { imageFile } from './fixtures';
+import { installWebDisplay } from '../shared/web-display';
+import { installFullscreen } from '../shared/web-fullscreen';
+import {
+  expectLandscapeImagePopover,
+  expectPhonePortraitHeader,
+  imageChoices,
+  manageImages,
+  phoneImageTrigger,
+} from '../shared/phone-controls';
+
+const tenImages = Array.from({ length: 10 }, (_, i) =>
+  imageFile(`Shot ${String(i + 1).padStart(2, '0')}.png`, i % 2),
+);
+
+async function choose(page: Page, button: Locator, files: (typeof tenImages)[number][]) {
+  const chooser = page.waitForEvent('filechooser');
+  await button.tap();
+  await (await chooser).setFiles(files);
+}
+
+test('mobile portrait single-image state respects bottom bar styling and transitions 1 -> 2 via Slot B quick-add', async ({
+  page,
+}) => {
+  await installWebDisplay(page);
+  await page.goto('/');
+  await page.getByTestId('file-input').setInputFiles([tenImages[0]]);
+
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await expect(page.getByTestId('image-B')).toHaveCount(0);
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expectPhonePortraitHeader(page, { icons: true });
+  await expect(page.getByRole('button', { name: 'Split Screen', exact: true })).toBeDisabled();
+  await expect(page.getByRole('button', { name: 'Side-by-Side', exact: true })).toBeDisabled();
+
+  const panel = page.locator('.phone-image-controls');
+  const slotA = phoneImageTrigger(panel, 'A');
+  const swap = panel.getByRole('button', { name: 'Swap images', exact: true });
+  const quickAdd = panel.getByRole('button', { name: 'Add image', exact: true });
+  await expect(swap).toBeDisabled();
+  await expect(quickAdd).toBeVisible();
+  await expect(quickAdd).toHaveCSS('border-radius', '6px');
+
+  const [aBox, swapBox, bBox] = await Promise.all([
+    slotA.boundingBox(),
+    swap.boundingBox(),
+    quickAdd.boundingBox(),
+  ]);
+  expect(aBox!.height).toBeGreaterThanOrEqual(44);
+  expect(bBox!.height).toBeCloseTo(aBox!.height, 0);
+  expect(bBox!.width).toBeGreaterThanOrEqual(44);
+  expect(swapBox!.x - (aBox!.x + aBox!.width)).toBeCloseTo(4, 0);
+  expect(bBox!.x - (swapBox!.x + swapBox!.width)).toBeCloseTo(4, 0);
+  expect(await panel.evaluate((node) => node.scrollWidth)).toBe(
+    await panel.evaluate((node) => node.clientWidth),
+  );
+
+  // Also verify minimalist mode works cleanly with 1 image.
+  await installFullscreen(page, 'missing');
+  await page.getByRole('button', { name: 'Enter fullscreen', exact: true }).tap();
+  await expect(page.locator('.app')).toHaveClass(/comparison-minimalist/);
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expect(page.getByTestId('image-A')).toBeVisible();
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).tap();
+  await expect(page.locator('.app')).not.toHaveClass(/comparison-minimalist/);
+
+  // Click Slot B quick-add -> transitions smoothly to A/B comparison.
+  await choose(page, quickAdd, [tenImages[1]]);
+  await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Shot 02');
+  await expect(page.getByRole('slider')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Split Screen', exact: true })).toBeEnabled();
+  await expect(swap).toBeEnabled();
+});
+
+test('mobile landscape handles 1-image quick-add and 10-image scrollable menus without viewport overflow', async ({
+  page,
+}) => {
+  await installWebDisplay(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto('/');
+  await page.getByTestId('file-input').setInputFiles([tenImages[0]]);
+
+  await expect(page.locator('.app')).toHaveClass(/comparison-phone-landscape/);
+  await expect(page.getByRole('button', { name: 'Split Screen', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Image controls', exact: true }).tap();
+  await expectLandscapeImagePopover(page);
+  const popover = page.getByRole('group', { name: 'Image controls', exact: true });
+  await expect(popover.getByRole('button', { name: 'Swap images', exact: true })).toBeDisabled();
+  const quickAdd = popover.getByRole('button', { name: 'Add image', exact: true });
+  await expect(quickAdd).toBeVisible();
+
+  // Add the remaining 9 images (1 -> 10) directly from Slot B quick-add in landscape.
+  await choose(page, quickAdd, tenImages.slice(1));
+  await expect(page.getByTestId('image-A')).toHaveAttribute('alt', 'Shot 01');
+  await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Shot 02');
+  await expect(page.getByRole('button', { name: 'Split Screen', exact: true })).toBeEnabled();
+
+  // Open Images popover -> open Slot B 10-item menu -> verify bounded scrollable fit in 390px height.
+  await page.getByRole('button', { name: 'Image controls', exact: true }).tap();
+  await phoneImageTrigger(popover, 'B').tap();
+  const menuB = page.getByRole('menu', { name: 'Image B screenshots', exact: true });
+  await expect(menuB).toBeVisible();
+  await expect(imageChoices(page, 'B')).toHaveCount(10);
+  const menuBounds = await menuB.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      left: rect.left,
+      right: rect.right,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+  });
+  expect(menuBounds.top).toBeGreaterThanOrEqual(6);
+  expect(menuBounds.bottom).toBeLessThanOrEqual(384);
+  expect(menuBounds.scrollHeight).toBeGreaterThan(menuBounds.clientHeight);
+  await imageChoices(page, 'B').nth(9).scrollIntoViewIfNeeded();
+  await imageChoices(page, 'B').nth(9).tap();
+  await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Shot 10');
+
+  // Open Manage Images in 390px landscape -> verify list scrolls within bounded height inside viewport.
+  await page.getByRole('button', { name: 'Manage Images', exact: true }).tap();
+  const dialog = manageImages(page);
+  await expect(dialog).toBeVisible();
+  const dialogBox = (await dialog.boundingBox())!;
+  expect(dialogBox.y).toBeGreaterThanOrEqual(0);
+  expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(390);
+  const listMetrics = await dialog.locator('.upload-list').evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+  await expect(dialog.getByRole('button', { name: 'Add images' })).toBeDisabled();
+});

@@ -2,6 +2,7 @@ import type { D1Database, R2Bucket, R2ObjectBody, ScheduledEvent } from '@cloudf
 import {
   MAX_DIMENSION,
   MAX_FILE_BYTES,
+  MAX_IMAGES,
   MAX_PIXELS,
   manifestSchema,
   type PublicComparison,
@@ -173,7 +174,7 @@ async function publish(request: Request, env: Env) {
   const manifest = result.data!;
   const uploads = form.images;
   if (uploads.length !== manifest.images.length)
-    fail(400, 'Upload between two and four matching image files.');
+    fail(400, `Upload between 2 and ${MAX_IMAGES} matching image files.`);
   const digests = [];
   for (const file of uploads)
     digests.push({ type: file.type, size: file.bytes.byteLength, hash: await sha256(file.bytes) });
@@ -286,7 +287,7 @@ async function route(request: Request, env: Env): Promise<Response> {
     return publicationResponse(result!, request, 200);
   }
   const match = url.pathname.match(
-    /^\/(api\/comparisons|s)\/([a-f0-9]{16})(?:\/images\/([0-3]))?$/,
+    /^\/(api\/comparisons|s)\/([a-f0-9]{16})(?:\/images\/([0-9]))?$/,
   );
   if (!match)
     return fail(404, 'Comparison not found. It may have been deleted or the link is invalid.');

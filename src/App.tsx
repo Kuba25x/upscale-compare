@@ -8,6 +8,7 @@ import {
   ImagePlus,
   LoaderCircle,
   Pencil,
+  Plus,
   Share2,
   SplitSquareHorizontal,
   Upload,
@@ -297,7 +298,7 @@ export default function App({
   const latestSession = useRef(snapshot);
   latestSession.current = snapshot;
   useEffect(() => {
-    if (!restored || loading || route || readOnly || images.length < 2) return;
+    if (!restored || loading || route || readOnly || images.length === 0) return;
     const save = () => {
       const current = latestSession.current;
       if (
@@ -363,7 +364,7 @@ export default function App({
     readOnly,
   ]);
   useEffect(() => {
-    if (restored && !loading && minimalist && images.length < 2) void onSetMinimalist?.(false);
+    if (restored && !loading && minimalist && images.length === 0) void onSetMinimalist?.(false);
   }, [images.length, restored, loading, minimalist, onSetMinimalist]);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadAction = useRef<UploadAction>({ kind: 'all' });
@@ -449,18 +450,7 @@ export default function App({
     savingImages.current = true;
     try {
       if (android) {
-        const draft = nextImages.length === 1 ? nextImages[0] : undefined;
-        const result = await android.saveAndroidSession(
-          draft
-            ? {
-                images: [],
-                config: initialConfig,
-                metadata: emptyMetadata(),
-                alignmentChoices: noChoices,
-              }
-            : nextSession,
-          draft,
-        );
+        const result = await android.saveAndroidSession(nextSession);
         if (result.warning) setError(result.warning);
         setRestored(true);
       } else {
@@ -493,8 +483,7 @@ export default function App({
     const nextChoices = retainChoices(alignmentChoices, nextImages);
     let nextConfig = initialConfig;
     if (nextImages.length === 1) {
-      // Keep the other comparison settings while the user fills the draft.
-      nextConfig = { ...config, selected: initialConfig.selected };
+      nextConfig = selectImages(config, nextImages, [0, 0], nextChoices, true, false);
     } else if (nextImages.length >= 2) {
       const [a, b] = config.selected.map((i) => nextImages.indexOf(images[i]));
       // Keep any surviving selection in its slot; fill a vacant slot with the first free image.
@@ -518,6 +507,11 @@ export default function App({
         nextChoices,
         index === undefined && restoreFocus,
       );
+      if (index !== undefined && nextImages.length === 0) {
+        focusAfterRemoval.current = null;
+        focusAfterClose.current = true;
+        setModal(null);
+      }
       return true;
     } catch (reason) {
       focusAfterRemoval.current = null;
@@ -527,13 +521,13 @@ export default function App({
       setLoading(false);
     }
   };
-  const closeManageImages = async () => {
-    if (loading || (images.length === 1 && !(await removeImages(undefined, false)))) return;
+  const closeManageImages = () => {
+    if (loading) return;
     focusAfterClose.current = true;
     setModal(null);
   };
   const closeAndroidModal = useEffectEvent(() => {
-    if (modal === 'upload') void closeManageImages();
+    if (modal === 'upload') closeManageImages();
     else if (modal === 'alignment') closeAlignment();
     else if (modal === 'help' || modal === 'upload-help') closeHelp();
     else if (modal === 'upload-privacy') closePrivacy();
@@ -581,7 +575,7 @@ export default function App({
       void android
         .pickOriginals(
           replacingAll ? MAX_IMAGES : action.kind === 'one' ? 1 : MAX_IMAGES - images.length,
-          replacingAll ? 2 : 1,
+          1,
           source,
         )
         .then((selected) => upload(selected, action))
@@ -603,15 +597,16 @@ export default function App({
       : action.kind === 'one'
         ? 1
         : MAX_IMAGES - images.length;
-    const minimum = replacingAll ? 2 : 1;
-    if (files.length < minimum || files.length > maximum) {
+    if (files.length > maximum) {
       if (android) await android.discardOriginals(files as LocalImage[]);
       setError(
         replacingAll
-          ? 'Select two to four images for a comparison.'
+          ? `Select up to ${MAX_IMAGES} images.`
           : action.kind === 'one'
             ? 'Choose one replacement image.'
-            : 'A comparison can contain up to four images.',
+            : maximum === 0
+              ? `A session can contain up to ${MAX_IMAGES} images. Remove an image to add another.`
+              : `You can add up to ${maximum} more ${maximum === 1 ? 'image' : 'images'} (up to ${MAX_IMAGES} total).`,
       );
       return;
     }
@@ -637,9 +632,21 @@ export default function App({
           : [...images, ...loaded];
       const nextChoices = replacingAll ? noChoices : retainChoices(alignmentChoices, nextImages);
       const nextConfig = replacingAll
-        ? selectImages(initialConfig, nextImages, initialConfig.selected, nextChoices, true)
+        ? selectImages(
+            initialConfig,
+            nextImages,
+            nextImages.length >= 2 ? initialConfig.selected : [0, 0],
+            nextChoices,
+            true,
+          )
         : images.length < 2
-          ? selectImages(config, nextImages, initialConfig.selected, nextChoices, true)
+          ? selectImages(
+              config,
+              nextImages,
+              nextImages.length >= 2 ? [0, 1] : [0, 0],
+              nextChoices,
+              true,
+            )
           : action.kind === 'one' && config.selected.includes(action.index)
             ? selectImages(config, nextImages, config.selected, nextChoices, true)
             : config;
@@ -686,6 +693,7 @@ export default function App({
   const select = useCallback(
     (slot: 0 | 1, index: number | 'next' | 'previous') =>
       setConfig((previous) => {
+        if (images.length < 2) return previous;
         const nextIndex =
           typeof index === 'number'
             ? index
@@ -707,18 +715,20 @@ export default function App({
   );
   const swap = useCallback(
     () =>
-      setConfig((previous) =>
-        selectImages(
+      setConfig((previous) => {
+        if (images.length < 2) return previous;
+        return selectImages(
           previous,
           images,
           [previous.selected[1], previous.selected[0]],
           alignmentChoices,
           false,
-        ),
-      ),
+        );
+      }),
     [images, alignmentChoices],
   );
-  const ready = images.length >= 2;
+  const hasImages = images.length >= 1;
+  const canCompare = images.length >= 2;
   const pair = imagePair(images, config.selected);
   const [imageA, imageB] = config.selected.map((index) => images[index]);
   const choice = choiceFor(alignmentChoices, pair);
@@ -759,13 +769,13 @@ export default function App({
     };
   }, [portraitPanelEdges, installedAndroidFullscreen]);
   useLayoutEffect(() => {
-    if (phonePortrait && ready && !minimalist && imagePanel.current)
+    if (phonePortrait && hasImages && !minimalist && imagePanel.current)
       return observePortraitImagePanel?.(imagePanel.current);
-  }, [phonePortrait, ready, minimalist, observePortraitImagePanel]);
+  }, [phonePortrait, hasImages, minimalist, observePortraitImagePanel]);
   const phonePanel = useAnchoredPopover(
     'below',
     onPhonePopoverChange,
-    phoneLandscape && ready && !minimalist,
+    phoneLandscape && hasImages && !minimalist,
   );
   const openAlignment = useEffectEvent(() => {
     if (phonePanel.isOpen()) phonePanel.dismiss(true);
@@ -795,7 +805,7 @@ export default function App({
       document.fonts.removeEventListener('loadingdone', update);
       row.removeAttribute('data-fit-icons');
     };
-  }, [phonePortrait, minimalist, ready]);
+  }, [phonePortrait, minimalist, hasImages]);
   const manifest = {
     images: images.map((image) => ({ label: image.label, metadata: image.metadata })),
     metadata,
@@ -804,11 +814,13 @@ export default function App({
   const shareControl = localSharingTest && (
     <button
       onClick={() => setModal('share')}
-      disabled={loading || images.some((image) => !image.label.trim())}
+      disabled={loading || !canCompare || images.some((image) => !image.label.trim())}
       title={
-        images.some((image) => !image.label.trim())
-          ? 'Give each image a label before sharing.'
-          : 'Create or copy a public comparison link'
+        !canCompare
+          ? 'Add a second image before sharing.'
+          : images.some((image) => !image.label.trim())
+            ? 'Give each image a label before sharing.'
+            : 'Create or copy a public comparison link'
       }
     >
       <Share2 size={16} />
@@ -826,7 +838,7 @@ export default function App({
   );
   return (
     <div
-      className={`app ${ready ? 'has-images' : ''}${ANDROID_MODE ? ' android-app' : ' web-app'} ${presentationClasses(presentation)}${className ? ` ${className}` : ''}${portraitPanelEdges ? ' portrait-panel-edges' : ''}`}
+      className={`app ${hasImages ? 'has-images' : ''}${ANDROID_MODE ? ' android-app' : ' web-app'} ${presentationClasses(presentation)}${className ? ` ${className}` : ''}${portraitPanelEdges ? ' portrait-panel-edges' : ''}`}
       onKeyDown={(event) => {
         if (
           compactWeb &&
@@ -862,7 +874,7 @@ export default function App({
         setDragging(false);
         if (!loading)
           void upload([...event.dataTransfer.files], {
-            kind: (ready || managing) && !readOnly ? 'add' : 'all',
+            kind: (hasImages || managing) && !readOnly ? 'add' : 'all',
           });
       }}
     >
@@ -887,7 +899,7 @@ export default function App({
           </span>
           <span className="brand-name">Upscale Compare</span>
         </h1>
-        {ready && (
+        {hasImages && (
           <div className="header-controls" ref={headerControls}>
             <div className="mode-controls">
               {!phonePortrait && <span className="eyebrow">MODE</span>}
@@ -896,6 +908,7 @@ export default function App({
                   aria-label="Split Screen"
                   aria-pressed={config.mode === 'split'}
                   className={config.mode === 'split' ? 'active' : ''}
+                  disabled={!canCompare}
                   onClick={() => setConfig((previous) => ({ ...previous, mode: 'split' }))}
                 >
                   <SplitSquareHorizontal size={16} aria-hidden="true" />
@@ -905,6 +918,7 @@ export default function App({
                   aria-label="Side-by-Side"
                   aria-pressed={config.mode === 'side'}
                   className={config.mode === 'side' ? 'active' : ''}
+                  disabled={!canCompare}
                   onClick={() => setConfig((previous) => ({ ...previous, mode: 'side' }))}
                 >
                   <Columns2 size={16} aria-hidden="true" />
@@ -953,7 +967,7 @@ export default function App({
           </div>
         )}
       </header>
-      {ready ? (
+      {hasImages ? (
         <main className="comparison-layout">
           <Viewer
             presentation={presentation}
@@ -996,9 +1010,50 @@ export default function App({
               }${desktopImageControls ? ' desktop-image-controls' : ''}`}
             >
               {([0, 1] as const).map((slot) => {
+                const letter = slot === 0 ? 'A' : 'B';
+                if (slot === 1 && !canCompare) {
+                  if (phone) {
+                    return (
+                      <div className="phone-image-slot selector-1" key={slot}>
+                        <button
+                          type="button"
+                          className="phone-image-trigger phone-quick-add"
+                          disabled={loading}
+                          onClick={() => {
+                            if (phoneLandscape && phonePanel.isOpen()) phonePanel.dismiss();
+                            requestFiles({ kind: 'add' });
+                          }}
+                        >
+                          <span className="slot-letter slot-1" aria-hidden="true">
+                            B
+                          </span>
+                          <span className="phone-quick-add-label">
+                            <Plus size={14} aria-hidden="true" />
+                            <span>Add image</span>
+                          </span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="image-selector selector-1 slot-add" key={slot}>
+                      <span className="slot-letter slot-1" aria-hidden="true">
+                        B
+                      </span>
+                      <button
+                        type="button"
+                        className="quick-add-button"
+                        disabled={loading}
+                        onClick={() => requestFiles({ kind: 'add' })}
+                      >
+                        <Plus size={15} aria-hidden="true" />
+                        <span>Add image</span>
+                      </button>
+                    </div>
+                  );
+                }
                 const index = config.selected[slot],
                   image = images[index];
-                const letter = slot === 0 ? 'A' : 'B';
                 if (phone) {
                   return (
                     <div className={`phone-image-slot selector-${slot}`} key={slot}>
@@ -1086,7 +1141,8 @@ export default function App({
               <button
                 className="swap-button icon-button"
                 aria-label="Swap images"
-                title="Swap A and B (X)"
+                title={canCompare ? 'Swap A and B (X)' : 'Add a second image to swap'}
+                disabled={!canCompare}
                 onClick={swap}
               >
                 <ArrowLeftRight size={16} />
@@ -1117,7 +1173,7 @@ export default function App({
             <p>
               {ANDROID_MODE ? (
                 <>
-                  Choose 2–4 screenshots to compare
+                  Choose up to {MAX_IMAGES} screenshots to compare
                   <br />
                   <button
                     className="text-button"
@@ -1128,7 +1184,7 @@ export default function App({
                   </button>
                 </>
               ) : (
-                'Drop 2–4 screenshots here to compare'
+                `Drop up to ${MAX_IMAGES} screenshots here to compare`
               )}
             </p>
             <span className="landing-hint">
@@ -1193,22 +1249,22 @@ export default function App({
           <Upload size={35} />
           <h2>Drop your screenshots</h2>
           <p>
-            {(ready || managing) && !readOnly
-              ? 'Add images to this comparison · Up to 4 total'
-              : '2–4 images · PNG, JPEG, or WebP'}
+            {(hasImages || managing) && !readOnly
+              ? `Add images to this comparison · Up to ${MAX_IMAGES} total`
+              : `Up to ${MAX_IMAGES} images · PNG, JPEG, or WebP`}
           </p>
         </div>
       )}
       {managing && (
         <Modal
           title={readOnly ? 'Start your own comparison' : 'Your images'}
-          onClose={() => void closeManageImages()}
+          onClose={closeManageImages}
           busy={loading}
         >
           <div className="manage-intro">
             <p className="muted">
               {readOnly
-                ? 'Choose two to four screenshots to start a new local comparison.'
+                ? `Choose up to ${MAX_IMAGES} screenshots to start a new local comparison.`
                 : ANDROID_MODE
                   ? 'Originals are stored privately on this device.'
                   : 'Files stay in your browser.'}
@@ -1224,7 +1280,13 @@ export default function App({
               </button>
             )}
           </div>
-          {pair && <AlignmentOptions mode={alignment} onSelect={setAlignment} disabled={loading} />}
+          {(pair || images.length === 1) && (
+            <AlignmentOptions
+              mode={alignment}
+              onSelect={setAlignment}
+              disabled={loading || !pair}
+            />
+          )}
           {ANDROID_MODE && (
             <label>
               Image source
@@ -1281,8 +1343,8 @@ export default function App({
           )}
           <p className="muted small">
             {ANDROID_MODE
-              ? 'PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session'
-              : 'PNG, JPEG, WebP · 20 MB per image · 36 MP per image'}
+              ? `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
+              : `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · 20 MB per image · 36 MP per image`}
           </p>
           {loading && (
             <p className="muted" role="status">
@@ -1316,7 +1378,7 @@ export default function App({
               <button
                 ref={addImagesButton}
                 className="primary"
-                disabled={loading || images.length === MAX_IMAGES}
+                disabled={loading || images.length >= MAX_IMAGES}
                 onClick={() => requestFiles({ kind: 'add' })}
               >
                 <ImagePlus size={16} />

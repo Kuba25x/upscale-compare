@@ -50,8 +50,14 @@ export function ChoiceMenu({
         title={valueDescription}
         aria-haspopup="menu"
         onClick={(event) => {
-          if ((focusOnPointer || event.detail === 0) && !isOpen())
-            focusWhenOpen((popup) => focusItem(popup, 'selected'));
+          if (!isOpen())
+            focusWhenOpen((popup) => {
+              if (focusOnPointer || event.detail === 0) focusItem(popup, 'selected');
+              else
+                popup
+                  .querySelector<HTMLButtonElement>('[aria-checked="true"]')
+                  ?.scrollIntoView({ block: 'nearest' });
+            });
         }}
         onKeyDown={(event) => {
           triggerProps.onKeyDown(event);
@@ -90,7 +96,9 @@ export function ChoiceMenu({
           const items = Array.from(event.currentTarget.querySelectorAll('button'));
           const index = items.indexOf(document.activeElement as HTMLButtonElement);
           const step = event.key === 'ArrowDown' ? 1 : -1;
-          items[(index + step + items.length) % items.length].focus();
+          const next = items[(index + step + items.length) % items.length];
+          next?.focus();
+          next?.scrollIntoView({ block: 'nearest' });
         }}
       >
         {choices.map(({ value, label }) => (
@@ -116,8 +124,8 @@ export function ChoiceMenu({
 function focusItem(menu: HTMLElement, target: FocusTarget) {
   const items = menu.querySelectorAll('button');
   const selected = menu.querySelector<HTMLButtonElement>('[aria-checked="true"]');
-  (target === 'last'
-    ? items[items.length - 1]
-    : (target === 'selected' && selected) || items[0]
-  ).focus();
+  const item =
+    target === 'last' ? items[items.length - 1] : (target === 'selected' && selected) || items[0];
+  item?.focus();
+  item?.scrollIntoView({ block: 'nearest' });
 }

@@ -26,7 +26,7 @@ const sessionSchema = z
           metadata: imageMetadataSchema,
         }),
       )
-      .min(2)
+      .min(1)
       .max(MAX_IMAGES),
     config: localConfigSchema,
     metadata: metadataSchema,
@@ -34,8 +34,10 @@ const sessionSchema = z
   })
   .refine(
     ({ config, images }) =>
-      config.selected[0] !== config.selected[1] &&
-      config.selected.every((index) => index < images.length) &&
+      (images.length === 1
+        ? config.selected[0] === 0 && config.selected[1] === 0
+        : config.selected[0] !== config.selected[1] &&
+          config.selected.every((index) => index < images.length)) &&
       new Set(images.map(({ id }) => id)).size === images.length,
   );
 type StoredSession = z.infer<typeof sessionSchema>;
@@ -138,7 +140,7 @@ export function createWebSessionStore() {
       const database = await open();
       const { images, ...config } = snapshot;
       const files =
-        images.length < 2
+        images.length === 0
           ? []
           : images.map(({ id, file }) => {
               if (!id || !file) throw new Error('A local original is unavailable.');
