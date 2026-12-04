@@ -109,7 +109,8 @@ fn vs_main(@builtin(vertex_index) idx: u32) -> VsOut {
 fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
     let uv = clamp((frag_pos.xy - b.dst_rect.xy) / b.dst_rect.zw, vec2<f32>(0.0), vec2<f32>(1.0));
     if (b.sigma_taps <= 0.001) {
-        return textureSampleLevel(t_src, s_linear, uv, 0.0);
+        let sampled = textureSampleLevel(t_src, s_linear, uv, 0.0);
+        return vec4<f32>(sampled.rgb, 1.0);
     }
     var acc = vec4<f32>(0.0);
     var weight_sum = 0.0;
@@ -121,7 +122,7 @@ fn fs_main(@builtin(position) frag_pos: vec4<f32>) -> @location(0) vec4<f32> {
         acc = acc + textureSampleLevel(t_src, s_linear, sample_uv, 0.0) * w;
         weight_sum = weight_sum + w;
     }
-    return acc / weight_sum;
+    return vec4<f32>((acc / weight_sum).rgb, 1.0);
 }
 "#;
 
@@ -278,7 +279,11 @@ impl BlurResources {
             h_uniform: make_uniform("blur-h-uniform"),
             v_uniform: make_uniform("blur-v-uniform"),
             blit_uniform: make_uniform("blur-blit-uniform"),
-            egui_renderer: egui_wgpu::Renderer::new(device, format, None, 1, false),
+            egui_renderer: egui_wgpu::Renderer::new(
+                device,
+                format,
+                egui_wgpu::RendererOptions::default(),
+            ),
             font_size: [0, 0],
             font_gen: 0,
         }
@@ -423,7 +428,14 @@ impl GpuImageStore {
                 compilation_options: wgpu::PipelineCompilationOptions::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format: target_format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    blend: Some(wgpu::BlendState {
+                        color: wgpu::BlendState::ALPHA_BLENDING.color,
+                        alpha: wgpu::BlendComponent {
+                            src_factor: wgpu::BlendFactor::Zero,
+                            dst_factor: wgpu::BlendFactor::One,
+                            operation: wgpu::BlendOperation::Add,
+                        },
+                    }),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -673,34 +685,53 @@ impl GpuImageStore {
 pub struct WgpuPresentationConfig {
     pub label: &'static str,
     pub backends: wgpu::Backends,
+    pub dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind,
+    pub transparent_backbuffer: bool,
     pub present_mode: wgpu::PresentMode,
     pub desired_maximum_frame_latency: Option<u32>,
 }
 
 /// Returns an ordered list of wgpu startup configurations from most optimal to safest fallback.
 ///
-/// On Windows, `wgpu` 24 initializes Vulkan ahead of DX12 when both are enabled. On NVIDIA
-/// Windows drivers, Vulkan + FIFO (`PresentMode::AutoVsync`) hits severe semaphore-wait pacing
-/// stalls (`gfx-rs/wgpu#8310`, `#8354`) that drop high-refresh-rate monitors (e.g. 180 Hz) well
+/// On Windows, `wgpu` prefers Vulkan ahead of DX12 when both are enabled, and Vulkan + FIFO
+/// (`PresentMode::AutoVsync`) hits severe semaphore-wait pacing stalls (`gfx-rs/wgpu#8310`,
+/// `#8354`) on NVIDIA Windows drivers that drop high-refresh-rate monitors (e.g. 180 Hz) well
 /// below native refresh and stall Win32's modal window-move loop.
 ///
-/// Selecting native `DX12` with `PresentMode::Mailbox` (`DXGI_SWAP_EFFECT_FLIP_DISCARD` +
-/// `Present(0, 0)`) and `desired_maximum_frame_latency = Some(2)` gives:
+/// On Windows 11 with high-refresh displays and NVIDIA GPUs that advertise hardware Multi-Plane
+/// Overlays (MPO), an opaque DX12 `CreateSwapChainForHwnd` (`DXGI_ALPHA_MODE_IGNORE`) swapchain
+/// gets promoted by DWM onto a hardware overlay plane (`Hardware Composed: Independent Flip`).
+/// Window state transitions (minimize/maximize/close) or even desktop occlusion changes from
+/// OTHER applications trigger MPO plane handoffs that can flash solid/tinted green or briefly
+/// drop the window for 1–few frames.
+///
+/// Presenting DX12 through DirectComposition (`Dx12SwapchainKind::DxgiFromVisual`) with a
+/// premultiplied-alpha swapchain (`transparent_backbuffer: true` → `DXGI_ALPHA_MODE_PREMULTIPLIED`,
+/// while rendering strictly opaque pixels with `alpha = 1.0`) keeps Windows 11 DWM in stable GPU
+/// composition (`Composed: Flip`) instead of hardware MPO promotion, while `PresentMode::Mailbox`
+/// + `desired_maximum_frame_latency = Some(2)` preserves:
 /// - True triple buffering (`swap_chain_buffer = maximum_frame_latency + 1 = 3` in `wgpu-hal`),
-///   preventing `WaitForSingleObject(waitable)` stalls when consecutive high-polling-rate
-///   input events arrive within a single 5.5 ms (180 Hz) VBlank interval
+///   preventing `WaitForSingleObject(waitable)` stalls during 180 Hz high-polling-rate panning
 /// - Tear-free 180 Hz+ DWM composition with non-blocking `Present(0, 0)` latest-frame discard
 /// - Zero idle CPU/GPU usage under `eframe`'s reactive event loop
 ///
-/// If the preferred configuration fails on an unusual driver, VM, or Wine setup, subsequent
-/// entries safely fall back to DX12 `AutoVsync` and then Vulkan/OpenGL `AutoVsync` instead of
-/// aborting startup.
-pub fn build_wgpu_presentation_fallbacks(
+/// If DirectComposition or DX12 Mailbox fails on an unusual driver, VM, or Wine setup,
+/// subsequent entries safely fall back to DX12 HWND `AutoVsync` and then Vulkan/OpenGL
+/// `AutoVsync` instead of aborting startup.
+pub fn build_wgpu_presentation_fallbacks_with_dx12(
     is_windows: bool,
     env_backends: Option<wgpu::Backends>,
+    env_dx12_swapchain: Option<wgpu::wgt::Dx12SwapchainKind>,
 ) -> Vec<WgpuPresentationConfig> {
     if let Some(backends) = env_backends {
         let is_win_dx12 = is_windows && backends == wgpu::Backends::DX12;
+        let dx12_swapchain_kind = if is_win_dx12 {
+            env_dx12_swapchain.unwrap_or(wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual)
+        } else {
+            env_dx12_swapchain.unwrap_or(wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd)
+        };
+        let transparent_backbuffer =
+            is_win_dx12 && dx12_swapchain_kind == wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
         let present_mode = if is_win_dx12 {
             wgpu::PresentMode::Mailbox
         } else {
@@ -710,14 +741,21 @@ pub fn build_wgpu_presentation_fallbacks(
         let mut candidates = vec![WgpuPresentationConfig {
             label: "WGPU_BACKEND override",
             backends,
+            dx12_swapchain_kind,
+            transparent_backbuffer,
             present_mode,
             desired_maximum_frame_latency: latency,
         }];
         let safe_backends = wgpu::Backends::PRIMARY | wgpu::Backends::GL;
-        if backends != safe_backends || present_mode != wgpu::PresentMode::AutoVsync {
+        if backends != safe_backends
+            || present_mode != wgpu::PresentMode::AutoVsync
+            || transparent_backbuffer
+        {
             candidates.push(WgpuPresentationConfig {
                 label: "Safe multi-backend fallback (AutoVsync, latency=2)",
                 backends: safe_backends,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: Some(2),
             });
@@ -726,22 +764,36 @@ pub fn build_wgpu_presentation_fallbacks(
     }
 
     if is_windows {
+        let primary_dx12_kind =
+            env_dx12_swapchain.unwrap_or(wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual);
+        let primary_transparent = primary_dx12_kind == wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual;
+        let primary_label = if primary_transparent {
+            "DX12 (DirectComposition, Mailbox, triple-buffered)"
+        } else {
+            "DX12 (HWND override, Mailbox, triple-buffered)"
+        };
         vec![
             WgpuPresentationConfig {
-                label: "DX12 (Mailbox, triple-buffered)",
+                label: primary_label,
                 backends: wgpu::Backends::DX12,
+                dx12_swapchain_kind: primary_dx12_kind,
+                transparent_backbuffer: primary_transparent,
                 present_mode: wgpu::PresentMode::Mailbox,
                 desired_maximum_frame_latency: Some(2),
             },
             WgpuPresentationConfig {
-                label: "DX12 fallback (AutoVsync, latency=2)",
+                label: "DX12 fallback (HWND, AutoVsync, latency=2)",
                 backends: wgpu::Backends::DX12,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: Some(2),
             },
             WgpuPresentationConfig {
                 label: "Vulkan/GL fallback (AutoVsync, latency=2)",
                 backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: Some(2),
             },
@@ -751,17 +803,29 @@ pub fn build_wgpu_presentation_fallbacks(
             WgpuPresentationConfig {
                 label: "Primary/GL (AutoVsync, latency=1)",
                 backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: Some(1),
             },
             WgpuPresentationConfig {
                 label: "Primary/GL fallback (AutoVsync, latency=2)",
                 backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: Some(2),
             },
         ]
     }
+}
+
+/// Convenience wrapper without an explicit `WGPU_DX12_PRESENTATION_SYSTEM` override.
+pub fn build_wgpu_presentation_fallbacks(
+    is_windows: bool,
+    env_backends: Option<wgpu::Backends>,
+) -> Vec<WgpuPresentationConfig> {
+    build_wgpu_presentation_fallbacks_with_dx12(is_windows, env_backends, None)
 }
 
 /// Selects the primary (preferred) wgpu backend and swapchain presentation parameters.
@@ -1007,7 +1071,7 @@ pub struct FullUiBackdropBlurCallback {
     pub stage_rect: egui::Rect,
     pub top_corner_radius: f32,
     pub after_stage: Vec<egui::epaint::ClippedPrimitive>,
-    pub font_image: Option<egui::epaint::FontImage>,
+    pub font_image: Option<egui::ColorImage>,
     pub font_gen: u64,
 }
 
@@ -1090,7 +1154,7 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
         if let Some(font_image) = &self.font_image {
             let font_size = font_image.size;
             let delta = egui::epaint::ImageDelta::full(
-                egui::ImageData::Font(font_image.clone()),
+                egui::ImageData::from(font_image.clone()),
                 egui::TextureOptions::LINEAR,
             );
             blur.egui_renderer
@@ -1207,6 +1271,7 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
                 label: Some("modal-backdrop-full-ui-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &blur.view_a,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(root_clear_color(*target_format)),
@@ -1263,6 +1328,7 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
                 label: Some("modal-blur-horizontal-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &blur.view_b,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
@@ -1287,6 +1353,7 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
                 label: Some("modal-blur-vertical-pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &blur.view_a,
+                    depth_slice: None,
                     resolve_target: None,
                     ops: wgpu::Operations {
                         load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),

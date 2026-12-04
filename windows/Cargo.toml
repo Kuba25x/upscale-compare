@@ -17,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 bytemuck = { version = "1.22", features = ["derive"] }
 dirs = "6.0"
-eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts"] }
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon", "moxcms"] }
 jxr = "0.5.2"
@@ -28,18 +28,19 @@ zenavif = "0.1.6"
 
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
-wgpu = { version = "24.0", default-features = false, features = ["dx12"] }
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+wgpu = { version = "27.0", default-features = false, features = ["std", "parking_lot", "wgsl", "dx12", "vulkan", "gles"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_System_LibraryLoader", "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [target.'cfg(unix)'.dependencies]
-eframe = { version = "0.31", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
+eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts", "x11", "wayland"] }
 rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
+wgpu = { version = "27.0", default-features = false, features = ["std", "parking_lot", "wgsl", "vulkan", "gles"] }
 
 [dev-dependencies]
 almost-enough = "0.4"
 imgref = "1.12"
 jxl-encoder = { version = "0.3.4", default-features = false, features = ["std"] }
-naga = { version = "24.0", features = ["wgsl-in", "hlsl-out"] }
+naga = { version = "27.0", features = ["wgsl-in", "hlsl-out"] }
 rgb = "0.8"
 zenavif = { version = "0.1.6", features = ["encode"] }
 

@@ -251,7 +251,8 @@ fn wgsl_image_shader_parses_validates_and_translates_to_hlsl_for_dx12() {
         shader_model: naga::back::hlsl::ShaderModel::V5_0,
         ..Default::default()
     };
-    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options);
+    let pipeline_options = naga::back::hlsl::PipelineOptions::default();
+    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options, &pipeline_options);
     writer
         .write(&module, &module_info, None)
         .expect("WGSL shader must translate cleanly to HLSL SM 5.0 for DX12");
@@ -263,22 +264,39 @@ fn wgsl_image_shader_parses_validates_and_translates_to_hlsl_for_dx12() {
 fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
     use eframe::wgpu;
     use upscale_compare::renderer::{
-        build_wgpu_presentation_fallbacks, select_wgpu_presentation_config,
+        build_wgpu_presentation_fallbacks, build_wgpu_presentation_fallbacks_with_dx12,
+        select_wgpu_presentation_config,
     };
 
     let win_default = select_wgpu_presentation_config(true, None);
     assert_eq!(win_default.backends, wgpu::Backends::DX12);
+    assert_eq!(
+        win_default.dx12_swapchain_kind,
+        wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual
+    );
+    assert!(win_default.transparent_backbuffer);
     assert_eq!(win_default.present_mode, wgpu::PresentMode::Mailbox);
     assert_eq!(win_default.desired_maximum_frame_latency, Some(2));
 
-    // Windows startup fallback chain: DX12 Mailbox (triple-buffered) -> DX12 AutoVsync -> Vulkan/GL AutoVsync.
+    // Windows startup fallback chain:
+    // DX12 DirectComposition Mailbox (triple-buffered) -> DX12 HWND AutoVsync -> Vulkan/GL AutoVsync.
     let win_chain = build_wgpu_presentation_fallbacks(true, None);
     assert_eq!(win_chain.len(), 3);
     assert_eq!(win_chain[0].backends, wgpu::Backends::DX12);
+    assert_eq!(
+        win_chain[0].dx12_swapchain_kind,
+        wgpu::wgt::Dx12SwapchainKind::DxgiFromVisual
+    );
+    assert!(win_chain[0].transparent_backbuffer);
     assert_eq!(win_chain[0].present_mode, wgpu::PresentMode::Mailbox);
     assert_eq!(win_chain[0].desired_maximum_frame_latency, Some(2));
 
     assert_eq!(win_chain[1].backends, wgpu::Backends::DX12);
+    assert_eq!(
+        win_chain[1].dx12_swapchain_kind,
+        wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd
+    );
+    assert!(!win_chain[1].transparent_backbuffer);
     assert_eq!(win_chain[1].present_mode, wgpu::PresentMode::AutoVsync);
     assert_eq!(win_chain[1].desired_maximum_frame_latency, Some(2));
 
@@ -286,13 +304,33 @@ fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
         win_chain[2].backends,
         wgpu::Backends::VULKAN | wgpu::Backends::GL
     );
+    assert_eq!(
+        win_chain[2].dx12_swapchain_kind,
+        wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd
+    );
+    assert!(!win_chain[2].transparent_backbuffer);
     assert_eq!(win_chain[2].present_mode, wgpu::PresentMode::AutoVsync);
     assert_eq!(win_chain[2].desired_maximum_frame_latency, Some(2));
+
+    // Explicit WGPU_DX12_PRESENTATION_SYSTEM=Hwnd override keeps opaque HWND swapchain on primary.
+    let win_hwnd_override = build_wgpu_presentation_fallbacks_with_dx12(
+        true,
+        None,
+        Some(wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd),
+    );
+    assert_eq!(win_hwnd_override.len(), 3);
+    assert_eq!(
+        win_hwnd_override[0].dx12_swapchain_kind,
+        wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd
+    );
+    assert!(!win_hwnd_override[0].transparent_backbuffer);
+    assert_eq!(win_hwnd_override[0].present_mode, wgpu::PresentMode::Mailbox);
 
     // Manual WGPU_BACKEND override tries the requested backend first, then falls back safely.
     let win_vulkan_chain = build_wgpu_presentation_fallbacks(true, Some(wgpu::Backends::VULKAN));
     assert_eq!(win_vulkan_chain.len(), 2);
     assert_eq!(win_vulkan_chain[0].backends, wgpu::Backends::VULKAN);
+    assert!(!win_vulkan_chain[0].transparent_backbuffer);
     assert_eq!(
         win_vulkan_chain[0].present_mode,
         wgpu::PresentMode::AutoVsync
@@ -302,20 +340,40 @@ fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
         win_vulkan_chain[1].backends,
         wgpu::Backends::PRIMARY | wgpu::Backends::GL
     );
+    assert!(!win_vulkan_chain[1].transparent_backbuffer);
 
     let non_win = select_wgpu_presentation_config(false, None);
     assert_eq!(
         non_win.backends,
         wgpu::Backends::PRIMARY | wgpu::Backends::GL
     );
+    assert!(!non_win.transparent_backbuffer);
     assert_eq!(non_win.present_mode, wgpu::PresentMode::AutoVsync);
     assert_eq!(non_win.desired_maximum_frame_latency, Some(1));
 }
 
 #[test]
+fn app_clear_color_and_gdi_brush_match_opaque_bg_root() {
+    use upscale_compare::ui::app_clear_color;
+    use upscale_compare::win32_move::{rgb_to_colorref, BG_ROOT_COLORREF, BG_ROOT_RGB};
+
+    let clear = app_clear_color();
+    assert!((clear[0] - (0x10 as f32 / 255.0)).abs() < 1e-6);
+    assert!((clear[1] - (0x11 as f32 / 255.0)).abs() < 1e-6);
+    assert!((clear[2] - (0x14 as f32 / 255.0)).abs() < 1e-6);
+    assert_eq!(clear[3], 1.0, "swapchain clear color must be strictly opaque");
+
+    // Win32 COLORREF layout is 0x00BBGGRR.
+    assert_eq!(BG_ROOT_RGB, (0x10, 0x11, 0x14));
+    assert_eq!(BG_ROOT_COLORREF, 0x0014_1110);
+    assert_eq!(rgb_to_colorref(0x10, 0x11, 0x14), 0x0014_1110);
+}
+
+#[test]
 fn win32_move_drag_filter_defers_pure_moves_but_allows_resizes_and_dpi_changes() {
     use upscale_compare::win32_move::{
-        ExitSizeMoveFlush, MoveDragFilter, SWP_FRAMECHANGED_FLAG, SWP_NOMOVE_FLAG, SWP_NOSIZE_FLAG,
+        ExitSizeMoveFlush, MoveDragFilter, SIZE_MAXIMIZED_TYPE, SIZE_MINIMIZED_TYPE,
+        SIZE_RESTORED_TYPE, SWP_FRAMECHANGED_FLAG, SWP_NOMOVE_FLAG, SWP_NOSIZE_FLAG,
     };
 
     let mut filter = MoveDragFilter::default();
@@ -323,11 +381,14 @@ fn win32_move_drag_filter_defers_pure_moves_but_allows_resizes_and_dpi_changes()
     // Outside a modal size/move drag, nothing is ever deferred.
     assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
     assert!(!filter.should_defer_paint());
+    assert!(!filter.should_skip_paint());
+    assert!(!filter.is_minimized());
 
     // Pure window drag: defers repeated WM_WINDOWPOSCHANGED and WM_PAINT until exit.
     filter.on_enter_size_move();
     assert!(filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
     assert!(filter.should_defer_paint());
+    assert!(filter.should_skip_paint());
     // SWP_NOMOVE | SWP_NOSIZE (e.g. z-order only) is not a move and passes through.
     assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG | SWP_NOMOVE_FLAG));
     assert_eq!(
@@ -340,6 +401,21 @@ fn win32_move_drag_filter_defers_pure_moves_but_allows_resizes_and_dpi_changes()
     // Subsequent events after exit pass through normally.
     assert!(!filter.should_defer_window_pos_changed(SWP_NOSIZE_FLAG));
     assert!(!filter.should_defer_paint());
+    assert!(!filter.should_skip_paint());
+
+    // Minimized state suppresses stale WM_PAINT until restored or maximized.
+    filter.on_size(SIZE_MINIMIZED_TYPE);
+    assert!(filter.is_minimized());
+    assert!(filter.should_skip_paint());
+    assert!(!filter.should_defer_paint());
+    filter.on_size(SIZE_RESTORED_TYPE);
+    assert!(!filter.is_minimized());
+    assert!(!filter.should_skip_paint());
+    filter.on_size(SIZE_MINIMIZED_TYPE);
+    assert!(filter.should_skip_paint());
+    filter.on_size(SIZE_MAXIMIZED_TYPE);
+    assert!(!filter.is_minimized());
+    assert!(!filter.should_skip_paint());
 
     // Live resize (WM_SIZING / missing SWP_NOSIZE): immediately bypasses deferral.
     filter.on_enter_size_move();
@@ -383,7 +459,8 @@ fn wgsl_blur_shader_parses_validates_and_translates_to_hlsl_for_dx12() {
         shader_model: naga::back::hlsl::ShaderModel::V5_0,
         ..Default::default()
     };
-    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options);
+    let pipeline_options = naga::back::hlsl::PipelineOptions::default();
+    let mut writer = naga::back::hlsl::Writer::new(&mut hlsl_output, &options, &pipeline_options);
     writer
         .write(&module, &module_info, None)
         .expect("Blur WGSL shader must translate cleanly to HLSL SM 5.0 for DX12");

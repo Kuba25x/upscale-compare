@@ -9,10 +9,15 @@ use std::sync::Arc;
 use upscale_compare::diagnostics::{install_panic_hook, report_fatal_error};
 use upscale_compare::loader::generate_brand_icon_rgba;
 use upscale_compare::parse_cli_paths;
-use upscale_compare::renderer::{build_wgpu_presentation_fallbacks, WgpuPresentationConfig};
+use upscale_compare::renderer::{
+    build_wgpu_presentation_fallbacks_with_dx12, WgpuPresentationConfig,
+};
 use upscale_compare::ui::UpscaleCompareApp;
 
 fn build_wgpu_configuration(presentation: WgpuPresentationConfig) -> WgpuConfiguration {
+    let mut backend_options = wgpu::BackendOptions::from_env_or_default();
+    backend_options.dx12.presentation_system = presentation.dx12_swapchain_kind;
+
     WgpuConfiguration {
         present_mode: presentation.present_mode,
         desired_maximum_frame_latency: presentation.desired_maximum_frame_latency,
@@ -20,7 +25,8 @@ fn build_wgpu_configuration(presentation: WgpuPresentationConfig) -> WgpuConfigu
             instance_descriptor: wgpu::InstanceDescriptor {
                 backends: presentation.backends,
                 flags: wgpu::InstanceFlags::from_build_config().with_env(),
-                backend_options: wgpu::BackendOptions::from_env_or_default(),
+                backend_options,
+                ..Default::default()
             },
             device_descriptor: Arc::new(|adapter| {
                 let adapter_limits = adapter.limits();
@@ -37,6 +43,7 @@ fn build_wgpu_configuration(presentation: WgpuPresentationConfig) -> WgpuConfigu
                     required_features: wgpu::Features::empty(),
                     required_limits: limits,
                     memory_hints: wgpu::MemoryHints::MemoryUsage,
+                    ..Default::default()
                 }
             }),
             ..Default::default()
@@ -50,6 +57,7 @@ fn describe_available_wgpu_adapters() -> String {
         backends: wgpu::Backends::all(),
         flags: wgpu::InstanceFlags::empty(),
         backend_options: wgpu::BackendOptions::from_env_or_default(),
+        ..Default::default()
     });
     let adapters = instance.enumerate_adapters(wgpu::Backends::all());
     if adapters.is_empty() {
@@ -80,8 +88,11 @@ fn main() -> ExitCode {
         height: icon_h,
     });
 
-    let candidates =
-        build_wgpu_presentation_fallbacks(cfg!(target_os = "windows"), wgpu::Backends::from_env());
+    let candidates = build_wgpu_presentation_fallbacks_with_dx12(
+        cfg!(target_os = "windows"),
+        wgpu::Backends::from_env(),
+        wgpu::wgt::Dx12SwapchainKind::from_env(),
+    );
 
     let mut attempt_errors: Vec<String> = Vec::new();
 
@@ -96,6 +107,7 @@ fn main() -> ExitCode {
                 .with_inner_size([1280.0, 800.0])
                 .with_min_inner_size([640.0, 420.0])
                 .with_drag_and_drop(true)
+                .with_transparent(presentation.transparent_backbuffer)
                 .with_icon(Arc::clone(&icon_data)),
             renderer: eframe::Renderer::Wgpu,
             wgpu_options: build_wgpu_configuration(presentation),
@@ -114,10 +126,12 @@ fn main() -> ExitCode {
             Ok(()) => return ExitCode::SUCCESS,
             Err(err) => {
                 attempt_errors.push(format!(
-                    "Attempt {} [{} | backends={:?}, present_mode={:?}, latency={:?}]: {err}",
+                    "Attempt {} [{} | backends={:?}, dx12_swapchain={:?}, transparent={}, present_mode={:?}, latency={:?}]: {err}",
                     attempt_idx + 1,
                     presentation.label,
                     presentation.backends,
+                    presentation.dx12_swapchain_kind,
+                    presentation.transparent_backbuffer,
                     presentation.present_mode,
                     presentation.desired_maximum_frame_latency,
                 ));

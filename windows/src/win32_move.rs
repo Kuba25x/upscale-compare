@@ -30,6 +30,19 @@ pub const SWP_FRAMECHANGED_FLAG: u32 = 0x0020;
 pub const SWP_SHOWWINDOW_FLAG: u32 = 0x0040;
 pub const SWP_HIDEWINDOW_FLAG: u32 = 0x0080;
 
+/// Win32 `WM_SIZE` `wParam` type constants mirrored here for platform-independent testing.
+pub const SIZE_RESTORED_TYPE: usize = 0;
+pub const SIZE_MINIMIZED_TYPE: usize = 1;
+pub const SIZE_MAXIMIZED_TYPE: usize = 2;
+
+/// Root background color (`BG_ROOT = #101114`) encoded as a Win32 `COLORREF` (`0x00BBGGRR`).
+pub const BG_ROOT_RGB: (u8, u8, u8) = (0x10, 0x11, 0x14);
+pub const BG_ROOT_COLORREF: u32 = rgb_to_colorref(BG_ROOT_RGB.0, BG_ROOT_RGB.1, BG_ROOT_RGB.2);
+
+pub const fn rgb_to_colorref(r: u8, g: u8, b: u8) -> u32 {
+    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ExitSizeMoveFlush {
     pub sync_final_position: bool,
@@ -37,13 +50,15 @@ pub struct ExitSizeMoveFlush {
 }
 
 /// Tracks whether the window is inside a pure move drag (`WM_ENTERSIZEMOVE` without any
-/// resize or DPI change) so redundant repaints can be deferred until `WM_EXITSIZEMOVE`.
+/// resize or DPI change) or minimized (`WM_SIZE(SIZE_MINIMIZED)`) so redundant or stale
+/// repaints can be suppressed cleanly.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct MoveDragFilter {
     in_size_move: bool,
     resized_during_size_move: bool,
     deferred_move: bool,
     deferred_paint: bool,
+    minimized: bool,
 }
 
 impl MoveDragFilter {
@@ -60,6 +75,18 @@ impl MoveDragFilter {
         if self.in_size_move {
             self.resized_during_size_move = true;
         }
+    }
+
+    /// Called on `WM_SIZE` with the Win32 `wParam` size type (`SIZE_MINIMIZED`, `SIZE_RESTORED`,
+    /// `SIZE_MAXIMIZED`, etc.). Tracks minimized state so `WM_PAINT` during minimize does not
+    /// trigger stale swapchain presents while the window has a `0x0` client rect.
+    pub fn on_size(&mut self, size_type: usize) {
+        self.on_size_or_dpi_change();
+        self.minimized = size_type == SIZE_MINIMIZED_TYPE;
+    }
+
+    pub fn is_minimized(&self) -> bool {
+        self.minimized
     }
 
     /// Returns `true` if a `WM_WINDOWPOSCHANGED` message represents a pure position change
@@ -96,6 +123,17 @@ impl MoveDragFilter {
             true
         } else {
             false
+        }
+    }
+
+    /// Returns `true` if `WM_PAINT` should be validated immediately without invoking
+    /// `winit`/`eframe` rendering (either because the window is minimized or because a
+    /// pure move drag is active).
+    pub fn should_skip_paint(&mut self) -> bool {
+        if self.minimized {
+            true
+        } else {
+            self.should_defer_paint()
         }
     }
 
@@ -143,21 +181,26 @@ impl PanCursor {
 
 #[cfg(target_os = "windows")]
 mod imp {
-    use super::{MoveDragFilter, PanCursor};
+    use super::{MoveDragFilter, PanCursor, BG_ROOT_COLORREF};
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use std::ffi::c_void;
     use std::sync::atomic::{AtomicPtr, AtomicU8, Ordering};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
-    use windows_sys::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
+    use windows_sys::Win32::Graphics::Dwm::{
+        DwmEnableBlurBehindWindow, DWM_BB_ENABLE, DWM_BLURBEHIND,
+    };
+    use windows_sys::Win32::Graphics::Gdi::{
+        CreateSolidBrush, DeleteObject, FillRect, InvalidateRect, ValidateRect, HBRUSH, HDC,
+    };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, GetWindowRect, LoadImageW, PostMessageW, SetCursor, HCURSOR, HTCLIENT,
-        IMAGE_CURSOR, LR_DEFAULTSIZE, LR_SHARED, SM_CXCURSOR, SM_CYCURSOR, SWP_NOACTIVATE,
-        SWP_NOSIZE, SWP_NOZORDER, WINDOWPOS, WM_DPICHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-        WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT, WM_SETCURSOR, WM_SIZE, WM_SIZING,
-        WM_WINDOWPOSCHANGED,
+        DefWindowProcW, GetClientRect, GetWindowRect, LoadImageW, PostMessageW, SetCursor,
+        ShowWindow, HCURSOR, HTCLIENT, IMAGE_CURSOR, LR_DEFAULTSIZE, LR_SHARED, SM_CXCURSOR,
+        SM_CYCURSOR, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SW_HIDE, WINDOWPOS, WM_DPICHANGED,
+        WM_ENTERSIZEMOVE, WM_ERASEBKGND, WM_EXITSIZEMOVE, WM_MOUSEMOVE, WM_NCDESTROY, WM_PAINT,
+        WM_SETCURSOR, WM_SIZE, WM_SIZING, WM_WINDOWPOSCHANGED,
     };
 
     const SUBCLASS_ID: usize = 0x5553_434D; // "USCM"
@@ -168,6 +211,11 @@ mod imp {
     static ROOT_HWND: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
     static GRAB_CURSOR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
     static GRABBING_CURSOR: AtomicPtr<c_void> = AtomicPtr::new(std::ptr::null_mut());
+
+    struct SubclassState {
+        filter: MoveDragFilter,
+        bg_brush: HBRUSH,
+    }
 
     unsafe fn load_cursor_resource(hwnd: HWND, res_id: usize) -> HCURSOR {
         let hinst = GetModuleHandleW(std::ptr::null());
@@ -224,7 +272,7 @@ mod imp {
         uid_subclass: usize,
         dw_ref_data: usize,
     ) -> LRESULT {
-        let state_ptr = dw_ref_data as *mut MoveDragFilter;
+        let state_ptr = dw_ref_data as *mut SubclassState;
         if state_ptr.is_null() {
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
@@ -235,24 +283,50 @@ mod imp {
             GRAB_CURSOR.store(std::ptr::null_mut(), Ordering::Release);
             GRABBING_CURSOR.store(std::ptr::null_mut(), Ordering::Release);
             let _ = RemoveWindowSubclass(hwnd, Some(move_drag_subclass_proc), uid_subclass);
-            drop(Box::from_raw(state_ptr));
+            let boxed = Box::from_raw(state_ptr);
+            if !boxed.bg_brush.is_null() {
+                DeleteObject(boxed.bg_brush as _);
+            }
+            drop(boxed);
             return DefSubclassProc(hwnd, msg, wparam, lparam);
         }
 
         let state = &mut *state_ptr;
         match msg {
+            WM_ERASEBKGND => {
+                // Keep the Win32 GDI redirection surface painted with BG_ROOT (#101114) so
+                // maximize/resize/close transitions never expose an unpainted white/stale GDI
+                // bitmap behind the DX12 DirectComposition swapchain.
+                if !state.bg_brush.is_null() && wparam != 0 {
+                    let mut rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 0,
+                        bottom: 0,
+                    };
+                    if GetClientRect(hwnd, &mut rect) != 0 {
+                        FillRect(wparam as HDC, &rect, state.bg_brush);
+                        return 1;
+                    }
+                }
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
             WM_ENTERSIZEMOVE => {
-                state.on_enter_size_move();
+                state.filter.on_enter_size_move();
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
             WM_DPICHANGED => {
-                state.on_size_or_dpi_change();
+                state.filter.on_size_or_dpi_change();
                 let res = DefSubclassProc(hwnd, msg, wparam, lparam);
                 refresh_cursor_resources(hwnd);
                 res
             }
-            WM_SIZING | WM_SIZE => {
-                state.on_size_or_dpi_change();
+            WM_SIZING => {
+                state.filter.on_size_or_dpi_change();
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+            WM_SIZE => {
+                state.filter.on_size(wparam);
                 DefSubclassProc(hwnd, msg, wparam, lparam)
             }
             WM_SETCURSOR => {
@@ -269,7 +343,7 @@ mod imp {
             }
             WM_WINDOWPOSCHANGED => {
                 let wp = lparam as *const WINDOWPOS;
-                if !wp.is_null() && state.should_defer_window_pos_changed((*wp).flags) {
+                if !wp.is_null() && state.filter.should_defer_window_pos_changed((*wp).flags) {
                     // Forward to DefWindowProcW directly so Windows completes its default
                     // move bookkeeping without triggering winit's WindowEvent::Moved repaint.
                     DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -278,9 +352,10 @@ mod imp {
                 }
             }
             WM_PAINT => {
-                if state.should_defer_paint() {
+                if state.filter.should_skip_paint() {
                     // Clear pending RDW_INTERNALPAINT / update rect so Windows does not
-                    // re-emit WM_PAINT in a loop while DWM moves the retained DX12 surface.
+                    // re-emit WM_PAINT in a loop while DWM moves the retained surface or
+                    // while the window is minimized.
                     ValidateRect(hwnd, std::ptr::null());
                     0
                 } else {
@@ -288,7 +363,7 @@ mod imp {
                 }
             }
             WM_EXITSIZEMOVE => {
-                let flush = state.on_exit_size_move();
+                let flush = state.filter.on_exit_size_move();
                 let res = DefSubclassProc(hwnd, msg, wparam, lparam);
 
                 if flush.sync_final_position {
@@ -339,7 +414,26 @@ mod imp {
             return;
         }
 
-        let state_ptr = Box::into_raw(Box::new(MoveDragFilter::default()));
+        // Disable winit's legacy DwmEnableBlurBehindWindow (enabled automatically when
+        // ViewportBuilder::with_transparent(true) is set to request DXGI_ALPHA_MODE_PREMULTIPLIED
+        // on our DirectComposition swapchain). Keeping the HWND's GDI redirection bitmap opaque
+        // prevents see-through/additive GDI artifacts during fast resize while the DirectComposition
+        // swapchain remains DXGI_ALPHA_MODE_PREMULTIPLIED (DWM Composed: Flip, no MPO promotion).
+        let disable_blur = DWM_BLURBEHIND {
+            dwFlags: DWM_BB_ENABLE,
+            fEnable: 0,
+            hRgnBlur: std::ptr::null_mut(),
+            fTransitionOnMaximized: 0,
+        };
+        unsafe {
+            let _ = DwmEnableBlurBehindWindow(hwnd, &disable_blur);
+        }
+
+        let bg_brush = unsafe { CreateSolidBrush(BG_ROOT_COLORREF) };
+        let state_ptr = Box::into_raw(Box::new(SubclassState {
+            filter: MoveDragFilter::default(),
+            bg_brush,
+        }));
         let installed = unsafe {
             SetWindowSubclass(
                 hwnd,
@@ -350,12 +444,26 @@ mod imp {
         };
         if installed == 0 {
             unsafe {
-                drop(Box::from_raw(state_ptr));
+                let boxed = Box::from_raw(state_ptr);
+                if !boxed.bg_brush.is_null() {
+                    DeleteObject(boxed.bg_brush as _);
+                }
             }
         } else {
             ROOT_HWND.store(hwnd, Ordering::Release);
             unsafe {
                 refresh_cursor_resources(hwnd);
+            }
+        }
+    }
+
+    /// Hides the root Win32 window before synchronous exit cleanup and swapchain teardown so
+    /// DWM stops compositing/animating the window before `DestroyWindow` detaches the swapchain.
+    pub fn hide_window_for_exit() {
+        let hwnd = ROOT_HWND.load(Ordering::Acquire);
+        if !hwnd.is_null() {
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
             }
         }
     }
@@ -386,10 +494,13 @@ mod imp {
 }
 
 #[cfg(target_os = "windows")]
-pub use imp::{install_smooth_move_subclass, set_pan_cursor};
+pub use imp::{hide_window_for_exit, install_smooth_move_subclass, set_pan_cursor};
 
 #[cfg(not(target_os = "windows"))]
 pub fn install_smooth_move_subclass(_cc: &eframe::CreationContext<'_>) {}
+
+#[cfg(not(target_os = "windows"))]
+pub fn hide_window_for_exit() {}
 
 #[cfg(not(target_os = "windows"))]
 pub fn set_pan_cursor(_cursor: PanCursor, _pointer_in_window: bool) {}
