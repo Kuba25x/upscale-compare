@@ -14,7 +14,7 @@ use crate::session::{
     default_session_path, load_session_from, BackgroundSessionWriter, SavedSession,
 };
 use crate::state::ComparisonState;
-use crate::win32_move::{set_pan_cursor, PanCursor};
+use crate::win32_move::{hide_window_for_exit, set_pan_cursor, PanCursor};
 use eframe::egui::epaint::text::TextWrapping;
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob};
 use eframe::egui::{
@@ -31,6 +31,15 @@ use std::time::{Duration, Instant};
 
 // Exact visual tokens matching src/styles.css
 const BG_ROOT: Color32 = Color32::from_rgb(0x10, 0x11, 0x14);
+
+/// Opaque gamma-space swapchain clear color matching `BG_ROOT` (`#101114`, `alpha = 1.0`).
+///
+/// Overriding `eframe::App::clear_color` with opaque `BG_ROOT` avoids `eframe`'s default
+/// semi-transparent `(12, 12, 12, 180)` clear and keeps every pixel of our DirectComposition
+/// `DXGI_ALPHA_MODE_PREMULTIPLIED` swapchain strictly opaque (`alpha == 1.0`).
+pub fn app_clear_color() -> [f32; 4] {
+    BG_ROOT.to_normalized_gamma_f32()
+}
 const BG_GUTTER: Color32 = Color32::from_rgb(0x0c, 0x0d, 0x10);
 const BG_HEADER: Color32 = Color32::from_rgb(0x14, 0x15, 0x19);
 const BG_SURFACE: Color32 = Color32::from_rgb(0x19, 0x1b, 0x20);
@@ -776,7 +785,7 @@ impl UpscaleCompareApp {
 
     fn render_header(&mut self, ctx: &egui::Context) {
         let ready = self.state.is_ready();
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let is_wide_screen = screen.width() >= 1600.0;
         let btn_font_size = if is_wide_screen { 12.0 } else { 11.0 };
         let title_font_size = if is_wide_screen { 18.0 } else { 17.0 };
@@ -2137,7 +2146,7 @@ impl UpscaleCompareApp {
                     trigger_rect,
                     max_choice_label_w,
                     images_snapshot.len(),
-                    ui.ctx().screen_rect(),
+                    ui.ctx().content_rect(),
                 );
                 let row_w = (menu_rect.width() - 8.0).max(80.0); // 3px padding + 1px border per side
 
@@ -2303,7 +2312,7 @@ impl UpscaleCompareApp {
         };
 
         let modal_before = self.modal.clone();
-        let screen = ctx.screen_rect();
+        let screen = ctx.content_rect();
         let stage_rect = self.last_stage_rect.intersect(screen);
         let backdrop_id = Id::new("modal_backdrop");
         let backdrop_was_sized = ctx.memory(|m| m.area_rect(backdrop_id).is_some());
@@ -3241,7 +3250,7 @@ impl UpscaleCompareApp {
         // Drag-and-drop overlay (`border: 2px dashed #a7d986; border-radius: 10px`)
         let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
         if hovering_files {
-            let screen = ctx.screen_rect().shrink(10.0);
+            let screen = ctx.content_rect().shrink(10.0);
             egui::Area::new(Id::new("drop_overlay"))
                 .fixed_pos(screen.min)
                 .order(Order::Tooltip)
@@ -3337,7 +3346,12 @@ impl eframe::App for UpscaleCompareApp {
         }
     }
 
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        app_clear_color()
+    }
+
     fn on_exit(&mut self) {
+        hide_window_for_exit();
         self.save_session_now();
         if let Some(writer) = &self.session_writer {
             writer.flush();
@@ -3378,7 +3392,7 @@ pub fn show_modal_card(
     reset_scroll: bool,
     add_body: impl FnOnce(&mut Ui, f32),
 ) -> ModalCardResponse {
-    let screen = ctx.screen_rect();
+    let screen = ctx.content_rect();
     let modal_w = compute_modal_outer_width(wide, screen.width());
     let max_modal_h = (screen.height() - 40.0).max(200.0);
     let inner_w = (modal_w - 50.0).max(200.0); // 24px padding + 1px border per side
