@@ -116,6 +116,30 @@ test('landing centers the complete brand within Android safe padding through rot
   await expect(header).toHaveCSS('padding-left', '54px');
   await expect(header).toHaveCSS('padding-right', '20px');
   await expectCenteredBrand(page);
+
+  await insets(page, {
+    cutoutLeft: 46,
+    gestureRight: 16,
+    gestureBottom: 48,
+    mandatoryGestureBottom: 48,
+    panelGuardBottom: 16,
+  });
+  await expect(page.getByRole('button', { name: 'Your images stay on this device.' })).toHaveCount(
+    0,
+  );
+  await expect(page.locator('.landing-hint')).toHaveText('PNG recommended · Original quality');
+  const [browseBox, hintBox, helpBox, licenseBox] = await Promise.all([
+    page.getByRole('button', { name: 'Browse files instead' }).boundingBox(),
+    page.locator('.landing-hint').boundingBox(),
+    page.getByRole('button', { name: 'Help & About' }).boundingBox(),
+    page.getByRole('link', { name: /Open source/ }).boundingBox(),
+  ]);
+  expect(browseBox!.y + browseBox!.height).toBeLessThan(hintBox!.y);
+  expect(hintBox!.y + hintBox!.height).toBeLessThan(helpBox!.y);
+  expect(hintBox!.y + hintBox!.height).toBeLessThan(licenseBox!.y);
+  // License link stays near the bottom-right corner above the 16px gesture bar.
+  expect(844 - (licenseBox!.x + licenseBox!.width)).toBeLessThanOrEqual(40);
+  expect(390 - (licenseBox!.y + licenseBox!.height)).toBeLessThanOrEqual(44);
 });
 
 test('native measurements feed shared presentation and stale revisions cannot change it', async ({

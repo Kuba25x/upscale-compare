@@ -80,6 +80,10 @@ const defaultLabel = (image: LocalImage) =>
   image.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot';
 
 const noChoices: AlignmentChoices = [];
+const ANDROID_IMAGE_SOURCES: { value: AndroidImageSource; label: string }[] = [
+  { value: 'photos', label: 'Photos — system Photo Picker' },
+  { value: 'files', label: 'Files — document picker' },
+];
 
 function AndroidThumbnail({
   id,
@@ -547,9 +551,8 @@ export default function App({
     });
     const listener = android.app.addListener('backButton', () => {
       if (loading) return;
-      if (modal) closeAndroidModal();
-      else if (phonePopovers.length > 0)
-        document.getElementById(phonePopovers.at(-1)!)?.hidePopover();
+      if (phonePopovers.length > 0) document.getElementById(phonePopovers.at(-1)!)?.hidePopover();
+      else if (modal) closeAndroidModal();
       else if (minimalist) void onSetMinimalist?.(false);
       else if (compactLayout && imagePanelOpen) setImagePanelOpen(false);
     });
@@ -1189,16 +1192,17 @@ export default function App({
               )}
             </p>
             <span className="landing-hint">
-              PNG recommended · Original quality ·{' '}
-              {ANDROID_MODE ? 'Images stay on this device' : 'Images stay in this browser'}
+              {ANDROID_MODE
+                ? 'PNG recommended · Original quality'
+                : 'PNG recommended · Original quality · Images stay in this browser'}
             </span>
           </div>
           <footer className="landing-footer">
-            <button className="text-button" onClick={() => setModal('privacy')}>
-              {ANDROID_MODE
-                ? 'Your images stay on this device.'
-                : 'Your images stay in this browser.'}
-            </button>
+            {!ANDROID_MODE && !phone && (
+              <button className="text-button" onClick={() => setModal('privacy')}>
+                Your images stay in this browser.
+              </button>
+            )}
             {phone && (
               <button ref={phoneHelpButton} className="text-button phone-help" onClick={help}>
                 Help &amp; About
@@ -1351,20 +1355,27 @@ export default function App({
                     />
                   )}
                   {ANDROID_MODE && (
-                    <label className="android-source-field">
-                      Image source
-                      <select
-                        aria-label="Image source"
-                        value={androidImageSource}
-                        disabled={loading}
-                        onChange={(event) =>
-                          setAndroidImageSource(event.target.value as AndroidImageSource)
+                    <div className="android-source-field">
+                      <span className="android-source-label" aria-hidden="true">
+                        Image source
+                      </span>
+                      <ChoiceMenu<AndroidImageSource>
+                        label="Image source"
+                        menuLabel="Image source options"
+                        value={
+                          ANDROID_IMAGE_SOURCES.find((item) => item.value === androidImageSource)
+                            ?.label ?? ANDROID_IMAGE_SOURCES[0].label
                         }
-                      >
-                        <option value="photos">Photos — system Photo Picker</option>
-                        <option value="files">Files — document picker</option>
-                      </select>
-                    </label>
+                        choices={ANDROID_IMAGE_SOURCES}
+                        selected={androidImageSource}
+                        triggerClass="android-source-trigger"
+                        menuClass="android-source-menu"
+                        placement="below"
+                        disabled={loading}
+                        onSelect={setAndroidImageSource}
+                        onOpenChange={onPhonePopoverChange}
+                      />
+                    </div>
                   )}
                   {landscapeManage && manageFooter}
                 </div>

@@ -29,7 +29,9 @@ for (const [width, height] of [
     await page.goto('/');
     await expect(
       page.getByRole('button', { name: 'Your images stay on this device.' }),
-    ).toBeVisible();
+    ).toHaveCount(0);
+    await expect(page.locator('.landing-hint')).toHaveText('PNG recommended · Original quality');
+    await expect(page.getByRole('link', { name: /Open source/ })).toBeVisible();
     await expectLocalComparisonUI(page);
     await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
     await expect(page.getByTestId('stage')).toBeVisible();

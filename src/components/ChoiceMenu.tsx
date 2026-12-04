@@ -4,7 +4,8 @@ import { useAnchoredPopover, type PopoverChange } from './useAnchoredPopover';
 
 type FocusTarget = 'first' | 'last' | 'selected';
 
-export function ChoiceMenu({
+export function ChoiceMenu<T extends string | number = number>({
+  id,
   label,
   menuLabel,
   value,
@@ -17,25 +18,31 @@ export function ChoiceMenu({
   menuClass,
   onSelect,
   onOpenChange,
+  placement = 'above',
+  disabled = false,
   focusOnPointer = false,
 }: {
+  id?: string;
   label: string;
   menuLabel: string;
   value: ReactNode;
   valueDescription?: string;
   valueRef?: Ref<HTMLSpanElement>;
   badge?: ReactNode;
-  choices: { value: number; label: string }[];
-  selected: number | null;
+  choices: { value: T; label: string }[];
+  selected: T | null;
   triggerClass: string;
   menuClass: string;
-  onSelect: (value: number) => void;
+  onSelect: (value: T) => void;
   onOpenChange?: PopoverChange;
+  placement?: 'above' | 'below';
+  disabled?: boolean;
   focusOnPointer?: boolean;
 }) {
   const { isOpen, dismiss, focusWhenOpen, triggerProps, popupProps } = useAnchoredPopover(
-    'above',
+    placement,
     onOpenChange,
+    !disabled,
   );
   const valueId = `${popupProps.id}-value`;
 
@@ -43,7 +50,9 @@ export function ChoiceMenu({
     <>
       <button
         {...triggerProps}
+        id={id}
         type="button"
+        disabled={disabled}
         className={triggerClass}
         aria-label={label}
         aria-describedby={valueDescription ? `${valueId} ${valueId}-description` : valueId}

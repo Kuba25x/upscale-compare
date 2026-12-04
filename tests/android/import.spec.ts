@@ -140,7 +140,9 @@ test('Files is available before import and for replacements; cancel/failure pres
   await expect.poll(async () => (await config(page))?.images.length).toBe(2);
   const previous = await config(page);
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
-  await expect(page.getByLabel('Image source')).toHaveValue('files');
+  await expect(page.getByRole('button', { name: 'Image source' })).toContainText(
+    'Files — document picker',
+  );
   await page.evaluate(() => {
     (window as any).cancelPick = true;
   });
@@ -297,13 +299,32 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
     });
   };
 
-  // Portrait with Image source selector visible.
-  await expect(dialog.getByLabel('Image source')).toBeVisible();
+  // Portrait with custom Image source dropdown (no native select, no focus-visible ring on touch tap).
+  const sourceTrigger = dialog.getByRole('button', { name: 'Image source' });
+  await expect(sourceTrigger).toBeVisible();
+  await expect(dialog.locator('select')).toHaveCount(0);
+  await sourceTrigger.tap();
+  const sourceMenu = page.getByRole('menu', { name: 'Image source options', exact: true });
+  await expect(sourceMenu).toBeVisible();
+  const sourceMenuBox = (await sourceMenu.boundingBox())!;
+  expect(sourceMenuBox.x).toBeGreaterThanOrEqual(0);
+  expect(sourceMenuBox.y).toBeGreaterThanOrEqual(0);
+  expect(sourceMenuBox.x + sourceMenuBox.width).toBeLessThanOrEqual(394);
+  expect(sourceMenuBox.y + sourceMenuBox.height).toBeLessThanOrEqual(853);
+  await sourceMenu.getByRole('menuitemradio', { name: 'Files — document picker' }).tap();
+  await expect(sourceMenu).toBeHidden();
+  await expect(sourceTrigger).toContainText('Files — document picker');
+  expect(await sourceTrigger.evaluate((el) => el.matches(':focus-visible'))).toBe(false);
   await assertModalLayout(150);
 
   // Landscape uses full safe height, places intro in the header, stacks actions in a non-scrolling
-  // left column, and dedicates the full right column height to the scrollable list.
-  const assertLandscapeLayout = async (width: number, height: number, minListHeight: number) => {
+  // left column, gives Image Alignment comfortable touch targets, and dedicates full right height to the list.
+  const assertLandscapeLayout = async (
+    width: number,
+    height: number,
+    minListHeight: number,
+    minAlignmentHeight: number,
+  ) => {
     await page.setViewportSize({ width, height });
     await page.evaluate(() => {
       (window as any).displayInsets = {
@@ -332,7 +353,28 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
       clientHeight: el.clientHeight,
     }));
     expect(controlsScroll.scrollHeight).toBeLessThanOrEqual(controlsScroll.clientHeight + 1);
-    await expect(controls.getByLabel('Image source')).toBeVisible();
+    const landscapeSource = controls.getByRole('button', { name: 'Image source' });
+    await expect(landscapeSource).toBeVisible();
+
+    // Custom Image source dropdown opens inside viewport in landscape and dismisses cleanly on Back/Escape.
+    await landscapeSource.tap();
+    await expect(sourceMenu).toBeVisible();
+    const menuRect = (await sourceMenu.boundingBox())!;
+    expect(menuRect.y).toBeGreaterThanOrEqual(0);
+    expect(menuRect.y + menuRect.height).toBeLessThanOrEqual(height);
+    await page.evaluate(() => (window as any)['listener-backButton']({ canGoBack: false }));
+    await expect(sourceMenu).toBeHidden();
+    await expect(dialog).toBeVisible();
+    expect(await landscapeSource.evaluate((el) => el.matches(':focus-visible'))).toBe(false);
+
+    // Alignment options have comfortable vertical touch height and separation between rows.
+    const alignmentLabels = controls.locator('.alignment-options label');
+    const [origBox, heightBox] = await Promise.all([
+      alignmentLabels.nth(0).boundingBox(),
+      alignmentLabels.nth(2).boundingBox(),
+    ]);
+    expect(origBox!.height).toBeGreaterThanOrEqual(minAlignmentHeight);
+    expect(heightBox!.y - (origBox!.y + origBox!.height)).toBeGreaterThanOrEqual(4);
 
     const [controlsBox, listShellBox, clearBox, replaceBox, addBox] = await Promise.all([
       controls.boundingBox(),
@@ -351,6 +393,6 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
     ).toBeLessThanOrEqual(6);
   };
 
-  await assertLandscapeLayout(853, 394, 270);
-  await assertLandscapeLayout(800, 360, 240);
+  await assertLandscapeLayout(853, 394, 270, 32);
+  await assertLandscapeLayout(800, 360, 240, 23);
 });

@@ -73,12 +73,14 @@ export function useAnchoredPopover(
         anchor.left,
         anchor.top,
         anchor.bottom,
+        anchor.width,
         element.getBoundingClientRect().width,
         height,
       ].join(':');
       if (bounds !== lastBounds) {
         lastBounds = bounds;
         element.style.maxWidth = `${Math.max(0, right - left)}px`;
+        element.style.setProperty('--popover-anchor-width', `${anchor.width}px`);
         const aboveEnd = Math.min(anchor.top - gap, bottom);
         const belowStart = Math.max(anchor.bottom + gap, top);
         const above = Math.max(0, aboveEnd - top);
