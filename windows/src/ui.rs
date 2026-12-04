@@ -3074,15 +3074,31 @@ impl UpscaleCompareApp {
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            let chip_font = font_mono(11.0);
+            let cap_galley = ui
+                .painter()
+                .layout_no_wrap("H".to_string(), chip_font.clone(), key_color);
+            let cap_center_y = if cap_galley.mesh_bounds.is_positive() {
+                cap_galley.mesh_bounds.center().y
+            } else {
+                cap_galley.size().y * 0.5
+            };
+            let chip_h = 24.0;
             for fmt in ["PNG", "JPEG", "WebP", "BMP", "AVIF", "JXL", "JXR"] {
-                Frame::new()
-                    .fill(BG_BUTTON)
-                    .stroke(Stroke::new(1.0_f32, BORDER_DEFAULT))
-                    .corner_radius(CornerRadius::same(6))
-                    .inner_margin(Margin::symmetric(8, 4))
-                    .show(ui, |ui| {
-                        ui.label(RichText::new(fmt).font(font_mono(11.0)).color(key_color));
-                    });
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(fmt.to_string(), chip_font.clone(), key_color);
+                let chip_w = (galley.size().x + 16.0).ceil();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(chip_w, chip_h), Sense::hover());
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(6),
+                    BG_BUTTON,
+                    Stroke::new(1.0_f32, BORDER_DEFAULT),
+                    StrokeKind::Inside,
+                );
+                let text_pos = compute_optical_chip_text_pos(rect, &galley, cap_center_y);
+                ui.painter().galley(text_pos, galley, key_color);
             }
         });
 
@@ -4463,4 +4479,20 @@ fn format_thousands(n: u32) -> String {
         out.push(ch);
     }
     out.chars().rev().collect()
+}
+
+/// Computes the galley origin so uppercase badge/chip text is optically centered both
+/// horizontally (using its own glyph `mesh_bounds`) and vertically (using a shared cap-height
+/// `cap_center_y` so every chip in a row shares the exact same baseline).
+pub fn compute_optical_chip_text_pos(
+    rect: Rect,
+    galley: &egui::Galley,
+    cap_center_y: f32,
+) -> Pos2 {
+    let ink_center_x = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.center().x
+    } else {
+        galley.size().x * 0.5
+    };
+    Pos2::new(rect.center().x - ink_center_x, rect.center().y - cap_center_y)
 }

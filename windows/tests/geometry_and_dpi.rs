@@ -1045,3 +1045,64 @@ fn windows_build_compiles_and_enumerates_dx12_backend() {
         .iter()
         .all(|adapter| adapter.get_info().backend == wgpu::Backend::Dx12));
 }
+
+#[test]
+fn format_chips_optically_center_glyph_ink_horizontally_and_vertically() {
+    use eframe::egui::{self, Color32, FontId, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{compute_optical_chip_text_pos, configure_fonts};
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+
+    let input = egui::RawInput {
+        screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(640.0, 480.0))),
+        ..Default::default()
+    };
+    let _ = ctx.run(input, |ctx| {
+        egui::CentralPanel::default().show(ctx, |ui| {
+            let font = FontId::monospace(11.0);
+            let cap_galley = ui
+                .painter()
+                .layout_no_wrap("H".to_string(), font.clone(), Color32::WHITE);
+            assert!(cap_galley.mesh_bounds.is_positive());
+            let cap_center_y = cap_galley.mesh_bounds.center().y;
+
+            let mut baseline_y: Option<f32> = None;
+            for fmt in ["PNG", "JPEG", "WebP", "BMP", "AVIF", "JXL", "JXR"] {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(fmt.to_string(), font.clone(), Color32::WHITE);
+                let chip_w = (galley.size().x + 16.0).ceil();
+                let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(chip_w, 24.0));
+                let pos = compute_optical_chip_text_pos(rect, &galley, cap_center_y);
+
+                // Every chip in the row shares the exact same vertical origin / baseline.
+                if let Some(prev_y) = baseline_y {
+                    assert!(
+                        (pos.y - prev_y).abs() < 1e-4,
+                        "{fmt} baseline drifted: prev={prev_y}, cur={}",
+                        pos.y
+                    );
+                } else {
+                    baseline_y = Some(pos.y);
+                }
+
+                // Rendered glyph ink is centered horizontally and vertically within the chip rect.
+                let ink = galley.mesh_bounds.translate(pos.to_vec2());
+                let left_pad = ink.left() - rect.left();
+                let right_pad = rect.right() - ink.right();
+                let top_pad = ink.top() - rect.top();
+                let bottom_pad = rect.bottom() - ink.bottom();
+
+                assert!(
+                    (left_pad - right_pad).abs() <= 0.5,
+                    "{fmt} horizontal ink imbalance: left={left_pad}, right={right_pad}"
+                );
+                assert!(
+                    (top_pad - bottom_pad).abs() <= 1.0,
+                    "{fmt} vertical ink imbalance: top={top_pad}, bottom={bottom_pad}"
+                );
+            }
+        });
+    });
+}
