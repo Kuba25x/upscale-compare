@@ -301,12 +301,56 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
   await expect(dialog.getByLabel('Image source')).toBeVisible();
   await assertModalLayout(150);
 
-  // Landscape keeps controls alongside the scrollable list without crushing it.
-  await page.setViewportSize({ width: 844, height: 390 });
-  await assertModalLayout(140);
-  const [controlsBox, listShellBox] = await Promise.all([
-    dialog.locator('.manage-images-controls').boundingBox(),
-    dialog.locator('.upload-list-shell').boundingBox(),
-  ]);
-  expect(controlsBox!.x + controlsBox!.width).toBeLessThanOrEqual(listShellBox!.x);
+  // Landscape uses full safe height, places intro in the header, stacks actions in a non-scrolling
+  // left column, and dedicates the full right column height to the scrollable list.
+  const assertLandscapeLayout = async (width: number, height: number, minListHeight: number) => {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => {
+      (window as any).displayInsets = {
+        cutoutLeft: 32,
+        gestureRight: 16,
+        gestureBottom: 48,
+        mandatoryGestureBottom: 48,
+        panelGuardBottom: 16,
+      };
+      (window as any).emitDisplayState();
+    });
+    await assertModalLayout(minListHeight);
+
+    const dialogRect = (await dialog.boundingBox())!;
+    expect(dialogRect.y).toBeLessThanOrEqual(10);
+    // Uses compact bottom margin above the 16px gesture bar rather than leaving a 60px gap.
+    expect(height - (dialogRect.y + dialogRect.height)).toBeLessThanOrEqual(26);
+
+    const heading = dialog.locator('.modal-heading');
+    await expect(heading.locator('.manage-intro')).toBeVisible();
+    await expect(heading.getByRole('button', { name: 'Help & About' })).toBeVisible();
+
+    const controls = dialog.locator('.manage-images-controls');
+    const controlsScroll = await controls.evaluate((el) => ({
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    }));
+    expect(controlsScroll.scrollHeight).toBeLessThanOrEqual(controlsScroll.clientHeight + 1);
+    await expect(controls.getByLabel('Image source')).toBeVisible();
+
+    const [controlsBox, listShellBox, clearBox, replaceBox, addBox] = await Promise.all([
+      controls.boundingBox(),
+      dialog.locator('.upload-list-shell').boundingBox(),
+      controls.getByRole('button', { name: 'Clear comparison' }).boundingBox(),
+      controls.getByRole('button', { name: 'Replace all images' }).boundingBox(),
+      controls.getByRole('button', { name: 'Add images' }).boundingBox(),
+    ]);
+    expect(controlsBox!.x + controlsBox!.width).toBeLessThanOrEqual(listShellBox!.x);
+    expect(clearBox!.y + clearBox!.height).toBeLessThanOrEqual(replaceBox!.y);
+    expect(replaceBox!.y + replaceBox!.height).toBeLessThanOrEqual(addBox!.y);
+    expect(clearBox!.width).toBeCloseTo(replaceBox!.width, 0);
+    expect(replaceBox!.width).toBeCloseTo(addBox!.width, 0);
+    expect(
+      Math.abs(listShellBox!.y + listShellBox!.height - (addBox!.y + addBox!.height)),
+    ).toBeLessThanOrEqual(6);
+  };
+
+  await assertLandscapeLayout(853, 394, 270);
+  await assertLandscapeLayout(800, 360, 240);
 });

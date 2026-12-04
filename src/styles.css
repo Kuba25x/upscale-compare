@@ -2428,53 +2428,151 @@ input[type='checkbox'] {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
-  width: min(700px, calc(100vw - 28px));
-  padding: 12px 16px;
+  width: min(760px, calc(100vw - 24px));
+  padding: 8px 14px 10px;
+}
+.comparison-phone-landscape .modal.manage-images-modal[open]:has(.upload-list-shell) {
+  height: calc(100dvh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: hidden;
+}
+.comparison-edge-to-edge.comparison-phone-landscape
+  .modal.manage-images-modal[open]:has(.upload-list-shell) {
+  height: calc(
+    100dvh - var(--comparison-safe-top, 0px) -
+      var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px)) - 16px
+  );
+  max-height: calc(
+    100dvh - var(--comparison-safe-top, 0px) -
+      var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px)) - 16px
+  );
+  translate: calc((var(--comparison-safe-left, 0px) - var(--comparison-safe-right, 0px)) / 2)
+    calc(
+      (
+          var(--comparison-safe-top, 0px) -
+            var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px))
+        ) /
+        2
+    );
+}
+.web-app.comparison-phone-landscape .modal.manage-images-modal[open]:has(.upload-list-shell) {
+  height: min(
+    calc(100dvh - 16px),
+    calc(
+      var(--web-visual-height, 100dvh) - var(--comparison-safe-top, 0px) -
+        var(--comparison-safe-bottom, 0px) - 16px
+    )
+  );
+  max-height: min(
+    calc(100dvh - 16px),
+    calc(
+      var(--web-visual-height, 100dvh) - var(--comparison-safe-top, 0px) -
+        var(--comparison-safe-bottom, 0px) - 16px
+    )
+  );
 }
 .comparison-phone-landscape .modal.manage-images-modal .modal-heading {
   flex: 0 0 auto;
+  gap: 10px;
   margin-bottom: 6px;
 }
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading h2 {
+  flex: 0 0 auto;
+  font-size: 16px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .manage-intro {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .manage-intro p {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .phone-help {
+  flex: 0 0 auto;
+  margin-left: auto;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .icon-button {
+  flex: 0 0 auto;
+  min-width: 30px;
+  min-height: 30px;
+  width: 30px;
+  height: 30px;
+  margin-right: -4px;
+}
 .comparison-phone-landscape .modal.manage-images-modal .manage-images-body {
-  flex: 0 1 auto;
+  flex: 1 1 auto;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 .comparison-phone-landscape .modal.manage-images-modal .manage-images-body:has(.upload-list-shell) {
   display: grid;
-  grid-template-columns: minmax(150px, 195px) minmax(0, 1fr);
+  grid-template-columns: clamp(172px, 31%, 236px) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   gap: 12px;
   align-items: stretch;
   overflow: hidden;
 }
 .comparison-phone-landscape .modal.manage-images-modal .manage-images-controls {
-  display: block;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
 }
 .comparison-phone-landscape .modal.manage-images-modal .image-alignment {
-  margin-block: 6px;
+  margin-block: 0;
+}
+.comparison-phone-landscape .modal.manage-images-modal .image-alignment legend {
+  font-size: 11px;
+  margin-bottom: 2px;
 }
 .comparison-phone-landscape .modal.manage-images-modal .alignment-options {
-  flex-direction: column;
-  gap: 0;
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 0 10px;
 }
 .comparison-phone-landscape .modal.manage-images-modal .alignment-options label {
-  min-height: 32px;
+  min-height: 20px;
+  gap: 5px;
+  font-size: 11px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .alignment-options input[type='radio'] {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
 }
 .comparison-phone-landscape .modal.manage-images-modal .android-source-field {
-  gap: 4px;
+  gap: 2px;
+  font-size: 11px;
 }
 .comparison-phone-landscape .modal.manage-images-modal .android-source-field select {
   max-width: 100%;
+  min-height: 28px;
+  height: 28px;
+  padding: 2px 8px;
+  font-size: 11px;
 }
 .comparison-phone-landscape .modal.manage-images-modal .upload-list-shell {
   min-width: 0;
   min-height: 0;
+  height: 100%;
   margin: 0;
 }
 .comparison-phone-landscape .modal.manage-images-modal .upload-list.custom-scroll-list {
@@ -2492,12 +2590,48 @@ input[type='checkbox'] {
   display: block;
   flex: 0 0 auto;
 }
+.comparison-phone-landscape
+  .modal.manage-images-modal
+  .manage-images-controls
+  .manage-images-footer {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-height: 0;
+}
 .comparison-phone-landscape .modal.manage-images-modal .manage-images-footer .muted.small {
-  margin: 6px 0 0;
-  line-height: 1.4;
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-footer .error,
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-footer [role='status'] {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.3;
 }
 .comparison-phone-landscape .modal.manage-images-modal .modal-actions {
   margin-top: 8px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-controls .modal-actions {
+  margin-top: auto;
+  padding-top: 2px;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.comparison-phone-landscape
+  .modal.manage-images-modal
+  .manage-images-controls
+  .modal-actions
+  button {
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 10px;
+  font-size: 11.5px;
+  justify-content: center;
 }
 
 .web-app.installed-fullscreen .stage {

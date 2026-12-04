@@ -62,6 +62,13 @@ export function useAndroidDisplay(onError: (message: string) => void) {
     revision.current = state.revision;
     // Native coordinates are physical pixels. Match the viewer's actual WebView DPR.
     const dpr = window.devicePixelRatio || 1;
+    const safeBottom = state.safeBottom / dpr;
+    const panelGuardBottom = (state.panelGuardBottom ?? state.mandatoryGestureBottom ?? 0) / dpr;
+    const panelObstructionBottom = (state.panelObstructionBottom ?? 0) / dpr;
+    const modalBottom =
+      panelGuardBottom > 0 && panelGuardBottom < safeBottom
+        ? Math.max(panelGuardBottom, panelObstructionBottom)
+        : safeBottom;
     const next: ComparisonPresentation = {
       edgeToEdge: true,
       ready: state.width > 0,
@@ -80,13 +87,14 @@ export function useAndroidDisplay(onError: (message: string) => void) {
         layoutBottom: state.layoutBottom / dpr,
         safeTop: state.safeTop / dpr,
         safeRight: state.safeRight / dpr,
-        safeBottom: state.safeBottom / dpr,
+        safeBottom,
         safeLeft: state.safeLeft / dpr,
-        panelGuardBottom: (state.panelGuardBottom ?? state.mandatoryGestureBottom ?? 0) / dpr,
+        panelGuardBottom,
         panelClearanceBottom:
           (state.panelClearanceBottom ?? Math.max(state.layoutBottom, state.panelSafeBottom ?? 0)) /
           dpr,
-        panelObstructionBottom: (state.panelObstructionBottom ?? 0) / dpr,
+        panelObstructionBottom,
+        modalBottom,
         ...(state.height > 0 && { panelViewportHeight: state.height / dpr }),
       },
     };

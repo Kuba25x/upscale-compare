@@ -120,7 +120,8 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
   await imageChoices(page, 'B').nth(9).tap();
   await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Shot 10');
 
-  // Open Manage Images in 390px landscape -> verify list scrolls within bounded height inside viewport.
+  // Open Manage Images in 390px landscape -> verify full-height layout, header intro,
+  // stacked non-scrolling left column, and full-height scrollable right list.
   await page.getByRole('button', { name: 'Manage Images', exact: true }).tap();
   const dialog = manageImages(page);
   await expect(dialog).toBeVisible();
@@ -136,23 +137,44 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
     };
   });
   expect(dialogMetrics.top).toBeGreaterThanOrEqual(0);
+  expect(dialogMetrics.top).toBeLessThanOrEqual(10);
   expect(dialogMetrics.bottom).toBeLessThanOrEqual(390);
+  expect(390 - dialogMetrics.bottom).toBeLessThanOrEqual(10);
   expect(dialogMetrics.scrollHeight).toBeLessThanOrEqual(dialogMetrics.clientHeight + 1);
   expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(dialogMetrics.clientWidth);
   for (const name of ['Close dialog', 'Clear comparison', 'Replace all images', 'Add images']) {
     await expect(dialog.getByRole('button', { name })).toBeInViewport();
   }
+  await expect(dialog.locator('.modal-heading .manage-intro')).toBeVisible();
+  await expect(
+    dialog.locator('.modal-heading').getByRole('button', { name: 'Help & About' }),
+  ).toBeVisible();
+
+  const controls = dialog.locator('.manage-images-controls');
+  const controlsScroll = await controls.evaluate((el) => ({
+    scrollHeight: el.scrollHeight,
+    clientHeight: el.clientHeight,
+  }));
+  expect(controlsScroll.scrollHeight).toBeLessThanOrEqual(controlsScroll.clientHeight + 1);
+
   const listMetrics = await dialog.locator('.upload-list').evaluate((el) => ({
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
   }));
-  expect(listMetrics.clientHeight).toBeGreaterThanOrEqual(140);
+  expect(listMetrics.clientHeight).toBeGreaterThanOrEqual(270);
   expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
-  const [controlsBox, listShellBox] = await Promise.all([
-    dialog.locator('.manage-images-controls').boundingBox(),
+  const [controlsBox, listShellBox, clearBox, replaceBox, addBox] = await Promise.all([
+    controls.boundingBox(),
     dialog.locator('.upload-list-shell').boundingBox(),
+    controls.getByRole('button', { name: 'Clear comparison' }).boundingBox(),
+    controls.getByRole('button', { name: 'Replace all images' }).boundingBox(),
+    controls.getByRole('button', { name: 'Add images' }).boundingBox(),
   ]);
   expect(controlsBox!.x + controlsBox!.width).toBeLessThanOrEqual(listShellBox!.x);
+  expect(clearBox!.y + clearBox!.height).toBeLessThanOrEqual(replaceBox!.y);
+  expect(replaceBox!.y + replaceBox!.height).toBeLessThanOrEqual(addBox!.y);
+  expect(clearBox!.width).toBeCloseTo(replaceBox!.width, 0);
+  expect(replaceBox!.width).toBeCloseTo(addBox!.width, 0);
   await expect(dialog.getByTestId('upload-list-scrollbar')).toBeVisible();
   await expect(dialog.getByTestId('upload-list-scrollbar-thumb')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Add images' })).toBeDisabled();

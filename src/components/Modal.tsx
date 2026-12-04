@@ -7,6 +7,7 @@ export function Modal({
   busy = false,
   wide = false,
   className = '',
+  headerContent,
 }: {
   title: string;
   onClose: () => void;
@@ -14,6 +15,7 @@ export function Modal({
   busy?: boolean;
   wide?: boolean;
   className?: string;
+  headerContent?: ReactNode;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -34,6 +36,7 @@ export function Modal({
     >
       <div className="modal-heading">
         <h2 id={titleId}>{title}</h2>
+        {headerContent}
         <button aria-label="Close dialog" className="icon-button" disabled={busy} onClick={onClose}>
           <X size={20} />
         </button>

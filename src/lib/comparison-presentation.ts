@@ -19,6 +19,7 @@ export interface ComparisonPresentation {
     panelClearanceBottom?: number;
     panelObstructionBottom?: number;
     panelViewportHeight?: number;
+    modalBottom?: number;
   };
 }
 
