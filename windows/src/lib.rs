@@ -1,5 +1,6 @@
 pub mod diagnostics;
 pub mod geometry;
+pub mod hdr;
 pub mod icons;
 pub mod loader;
 pub mod model;
@@ -38,4 +39,32 @@ where
         }
     }
     paths
+}
+
+/// Formats the user-facing version string (`Version <version>+<short-sha>`) matching the
+/// Web/PWA Help modal, falling back cleanly to `Version <version>` when no valid commit SHA
+/// is available (for example, when built from a source tarball outside a git repository).
+pub fn format_app_version_label(version: &str, git_sha: Option<&str>) -> String {
+    let version = version.trim();
+    if let Some(raw_sha) = git_sha {
+        let trimmed = raw_sha.trim();
+        if trimmed.len() >= 7 && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+            let short: String = trimmed
+                .chars()
+                .take(8)
+                .map(|c| c.to_ascii_lowercase())
+                .collect();
+            return format!("Version {version}+{short}");
+        }
+    }
+    format!("Version {version}")
+}
+
+/// Returns the build-time version label (`Version <Cargo.toml version>+<8-char-sha>` or
+/// `Version <Cargo.toml version>` outside a git repository).
+pub fn app_version_label() -> String {
+    format_app_version_label(
+        env!("CARGO_PKG_VERSION"),
+        option_env!("UPSCALE_COMPARE_GIT_SHA"),
+    )
 }

@@ -3,7 +3,8 @@ use crate::icons::{draw_brand_mark, draw_icon, draw_icon_with_stroke, Icon};
 use crate::loader::{BackgroundLoader, DecodedImage, LoadAction, LoadRequest};
 use crate::model::{
     format_bytes, format_physical_zoom, sanitize_text, AlignmentMode, CompareMode,
-    ComparisonMetadata, ImageEntry, Point, Size, MAX_IMAGES, MAX_LABEL_CHARS, ZOOM_PRESETS,
+    ComparisonMetadata, ImageEntry, Point, Size, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IMAGES,
+    MAX_LABEL_CHARS, MAX_PIXELS, ZOOM_PRESETS,
 };
 use crate::renderer::{
     BackdropStageSlot, ComparisonPaintCallback, FullUiBackdropBlurCallback, GpuImageStore,
@@ -209,6 +210,7 @@ enum ActiveModal {
     Metadata,
     Help,
     Privacy { return_to_help: bool },
+    SupportedFormats,
 }
 
 impl ActiveModal {
@@ -219,6 +221,7 @@ impl ActiveModal {
             ActiveModal::Metadata => "metadata",
             ActiveModal::Help => "help",
             ActiveModal::Privacy { .. } => "privacy",
+            ActiveModal::SupportedFormats => "supported_formats",
         }
     }
 
@@ -229,6 +232,7 @@ impl ActiveModal {
             ActiveModal::Metadata => "Edit comparison details",
             ActiveModal::Help => "A closer look at every pixel",
             ActiveModal::Privacy { .. } => "Your images, your choice",
+            ActiveModal::SupportedFormats => "Supported formats",
         }
     }
 
@@ -392,8 +396,8 @@ impl UpscaleCompareApp {
                 let dialog = rfd::FileDialog::new()
                     .set_title("Choose comparison images")
                     .add_filter(
-                        "Images (PNG, JPEG, WebP, BMP)",
-                        &["png", "jpg", "jpeg", "webp", "bmp"],
+                        "Images (PNG, JPEG, WebP, BMP, AVIF, JXL, JXR)",
+                        &["png", "jpg", "jpeg", "webp", "bmp", "avif", "jxl", "jxr"],
                     );
                 let paths = if single {
                     dialog.pick_file().into_iter().collect()
@@ -1059,17 +1063,62 @@ impl UpscaleCompareApp {
                     Color32::from_rgb(0x9b, 0xa0, 0xaa),
                 );
 
-                let hint_galley = ui.painter().layout_no_wrap(
-                    "PNG, JPEG, WebP, or BMP · Original quality · Files stay local on this PC"
-                        .to_string(),
+                let hint_prefix = ui.painter().layout_no_wrap(
+                    "Original quality · Files stay local on this PC · ".to_string(),
                     font_regular(10.0),
                     TEXT_HINT,
                 );
-                ui.painter().galley(
-                    Pos2::new(center.x - hint_galley.size().x * 0.5, sub_top + sub_h + 7.0),
-                    hint_galley,
-                    TEXT_HINT,
+                let link_rest_color = Color32::from_rgb(0x88, 0x90, 0x9e);
+                let link_hover_color = Color32::from_rgb(0xb3, 0xb8, 0xc3);
+                let link_measure = ui.painter().layout_no_wrap(
+                    "Supported formats".to_string(),
+                    font_regular(10.0),
+                    link_rest_color,
                 );
+                let hint_top = sub_top + sub_h + 7.0;
+                let total_hint_w = hint_prefix.size().x + link_measure.size().x;
+                let hint_left = center.x - total_hint_w * 0.5;
+                let link_left = hint_left + hint_prefix.size().x;
+                let link_w = link_measure.size().x;
+                let link_h = link_measure.size().y;
+
+                ui.painter().galley(Pos2::new(hint_left, hint_top), hint_prefix, TEXT_HINT);
+
+                let link_hit_rect = Rect::from_min_size(
+                    Pos2::new(link_left - 2.0, hint_top - 4.0),
+                    Vec2::new(link_w + 4.0, (link_h + 8.0).max(20.0)),
+                );
+                let link_resp = ui.allocate_rect(link_hit_rect, Sense::click());
+                let link_color = if link_resp.hovered() {
+                    link_hover_color
+                } else {
+                    link_rest_color
+                };
+                let link_galley = ui.painter().layout_no_wrap(
+                    "Supported formats".to_string(),
+                    font_regular(10.0),
+                    link_color,
+                );
+                ui.painter()
+                    .galley(Pos2::new(link_left, hint_top), link_galley, link_color);
+                let underline_color = if link_resp.hovered() {
+                    link_hover_color
+                } else {
+                    Color32::from_rgba_unmultiplied(0x88, 0x90, 0x9e, 0x66)
+                };
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(link_left, hint_top + link_h + 0.5),
+                        Pos2::new(link_left + link_w, hint_top + link_h + 0.5),
+                    ],
+                    Stroke::new(1.0_f32, underline_color),
+                );
+                if link_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if link_resp.clicked() {
+                    self.modal = Some(ActiveModal::SupportedFormats);
+                }
 
                 // Landing footer (bottom: 21px, left/right: 24px)
                 let footer_y = rect.bottom() - 21.0 - 12.0;
@@ -2307,6 +2356,7 @@ impl UpscaleCompareApp {
                 ActiveModal::Privacy { return_to_help } => {
                     self.render_privacy_modal(ctx, ui, return_to_help, body_w)
                 }
+                ActiveModal::SupportedFormats => self.render_supported_formats_modal(ui, body_w),
             },
         );
 
@@ -2516,7 +2566,7 @@ impl UpscaleCompareApp {
 
         ui.add_space(16.0);
         ui.label(
-            RichText::new("PNG, JPEG, WebP, BMP · Up to 4 images · 64 MP / 16,384 px per side")
+            RichText::new("PNG, JPEG, WebP, BMP, AVIF, JXL, JXR · Up to 4 images · 64 MP / 16,384 px per side")
                 .font(font_regular(10.0))
                 .color(TEXT_MUTED),
         );
@@ -2930,8 +2980,14 @@ impl UpscaleCompareApp {
             .font(font_regular(10.5))
             .color(TEXT_MUTED),
         );
+        ui.add_space(10.0);
+        ui.label(
+            RichText::new(crate::app_version_label())
+                .font(font_regular(10.5))
+                .color(TEXT_MUTED),
+        );
 
-        ui.add_space(23.0);
+        ui.add_space(20.0);
         let got_it_w = measure_text_button_width(ui.painter(), "Got it", font_semibold(12.0), 13.0);
         let privacy_w =
             measure_text_button_width(ui.painter(), "Privacy", font_semibold(12.0), 13.0);
@@ -3000,6 +3056,110 @@ impl UpscaleCompareApp {
                         };
                     }
                 });
+            },
+        );
+    }
+
+    fn render_supported_formats_modal(&mut self, ui: &mut Ui, inner_w: f32) {
+        let body_color = Color32::from_rgb(0x96, 0x9e, 0xac);
+        let key_color = Color32::from_rgb(0xc9, 0xd5, 0xbf);
+        let value_color = Color32::from_rgb(0xb3, 0xb9, 0xc6);
+
+        ui.label(
+            RichText::new("Image formats")
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
+        );
+        ui.add_space(9.0);
+
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+            let chip_font = font_mono(11.0);
+            let cap_galley = ui
+                .painter()
+                .layout_no_wrap("H".to_string(), chip_font.clone(), key_color);
+            let cap_center_y = if cap_galley.mesh_bounds.is_positive() {
+                cap_galley.mesh_bounds.center().y
+            } else {
+                cap_galley.size().y * 0.5
+            };
+            let chip_h = 24.0;
+            for fmt in ["PNG", "JPEG", "WebP", "BMP", "AVIF", "JXL", "JXR"] {
+                let galley = ui
+                    .painter()
+                    .layout_no_wrap(fmt.to_string(), chip_font.clone(), key_color);
+                let chip_w = (galley.size().x + 16.0).ceil();
+                let (rect, _) = ui.allocate_exact_size(Vec2::new(chip_w, chip_h), Sense::hover());
+                ui.painter().rect(
+                    rect,
+                    CornerRadius::same(6),
+                    BG_BUTTON,
+                    Stroke::new(1.0_f32, BORDER_DEFAULT),
+                    StrokeKind::Inside,
+                );
+                let text_pos = compute_optical_chip_text_pos(rect, &galley, cap_center_y);
+                ui.painter().galley(text_pos, galley, key_color);
+            }
+        });
+
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new("Limits")
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
+        );
+        ui.add_space(8.0);
+
+        let max_file_mib = MAX_FILE_BYTES / (1024 * 1024);
+        let max_mp = MAX_PIXELS / 1_000_000;
+        let limits = [
+            ("Comparison", format!("2–{MAX_IMAGES} images")),
+            ("File size", format!("Up to {max_file_mib} MiB per file")),
+            (
+                "Resolution",
+                format!("Up to {max_mp} MP · {} px per side", format_thousands(MAX_DIMENSION)),
+            ),
+        ];
+        egui::Grid::new("supported_formats_limits_grid")
+            .num_columns(2)
+            .min_col_width(88.0)
+            .spacing([12.0, 8.0])
+            .show(ui, |ui| {
+                for (label, value) in limits {
+                    ui.label(RichText::new(label).font(font_mono(11.0)).color(key_color));
+                    ui.label(
+                        RichText::new(value)
+                            .font(font_regular(12.0))
+                            .color(value_color),
+                    );
+                    ui.end_row();
+                }
+            });
+
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new("HDR inputs & original files")
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Source files are opened read-only and are never modified or recompressed on disk. HDR and wide-gamut inputs (16-bit/32-bit float scRGB JXR, or 10/12-bit PQ/HLG AVIF and JXL) are converted on load to 8-bit sRGB for SDR display using a fixed BT.2408 (203-nit) tone curve with smooth highlight rolloff, keeping exposure consistent across compared pairs.",
+            )
+            .font(font_regular(11.5))
+            .color(body_color),
+        );
+
+        ui.add_space(23.0);
+        let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                if primary_button(ui, "Close", Vec2::new(close_w, 36.0), true).clicked() {
+                    self.modal = None;
+                }
             },
         );
     }
@@ -3119,7 +3279,7 @@ impl UpscaleCompareApp {
                     let subtitle = if self.state.is_ready() || managing {
                         "Add images to this comparison · Up to 4 total"
                     } else {
-                        "2–4 images · PNG, JPEG, WebP, or BMP"
+                        "2–4 images · PNG, JPEG, WebP, BMP, AVIF, JXL, or JXR"
                     };
                     ui.painter().text(
                         c + Vec2::new(0.0, 36.0),
@@ -4307,4 +4467,32 @@ fn labeled_multiline(ui: &mut Ui, label: &str, value: &mut String, max_chars: us
             .desired_rows(3)
             .desired_width(f32::INFINITY),
     );
+}
+
+fn format_thousands(n: u32) -> String {
+    let digits = n.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (idx, ch) in digits.chars().rev().enumerate() {
+        if idx > 0 && idx % 3 == 0 {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out.chars().rev().collect()
+}
+
+/// Computes the galley origin so uppercase badge/chip text is optically centered both
+/// horizontally (using its own glyph `mesh_bounds`) and vertically (using a shared cap-height
+/// `cap_center_y` so every chip in a row shares the exact same baseline).
+pub fn compute_optical_chip_text_pos(
+    rect: Rect,
+    galley: &egui::Galley,
+    cap_center_y: f32,
+) -> Pos2 {
+    let ink_center_x = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.center().x
+    } else {
+        galley.size().x * 0.5
+    };
+    Pos2::new(rect.center().x - ink_center_x, rect.center().y - cap_center_y)
 }

@@ -22,10 +22,11 @@ Built with zero browser engines, zero WebView/WebView2, and zero embedded HTML/C
 
 ## Features
 
-- **Formats**: PNG, JPEG, WebP, and BMP (pure-Rust decoders via `image`).
+- **Formats**: PNG, JPEG, WebP, BMP (`image`), AVIF (`zenavif`), JXL (`jxl-oxide`), and JXR (`jxr`) — all pure-Rust decoders with zero external native DLLs.
+- **HDR-to-SDR Tone Mapping (`src/hdr.rs`)**: High-dynamic-range and wide-gamut inputs (16-bit/32-bit float scRGB JXR game screenshots, 10/12-bit PQ/HLG AVIF and JXL, BT.2020 / Display P3) are converted on load with a deterministic, stateless Rec.709/sRGB tone mapper anchored to ITU-R BT.2408 diffuse white (`203 nits`), keeping highlights natural and compared screenshot pairs exposure-consistent on standard SDR displays.
 - **Opening Images**: Native Windows file picker (`rfd`), drag-and-drop onto the window, or optional CLI file arguments:
   ```powershell
-  upscale-compare.exe shot_a.png shot_b.png [shot_c.webp shot_d.bmp]
+  upscale-compare.exe shot_a.png shot_b.jxr [shot_c.avif shot_d.jxl]
   ```
 - **Comparison Modes**: Split Screen (precision draggable divider with off-center handle grab interpolation) and synchronized Side-by-Side.
 - **2–4 Images**: Quick A/B slot selectors, inline label renaming, A/B swap (`X`), cycle slot A (`[` / `]`), and full **Manage Images** modal.
