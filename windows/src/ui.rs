@@ -392,8 +392,8 @@ impl UpscaleCompareApp {
                 let dialog = rfd::FileDialog::new()
                     .set_title("Choose comparison images")
                     .add_filter(
-                        "Images (PNG, JPEG, WebP, BMP)",
-                        &["png", "jpg", "jpeg", "webp", "bmp"],
+                        "Images (PNG, JPEG, WebP, BMP, AVIF, JXL, JXR)",
+                        &["png", "jpg", "jpeg", "webp", "bmp", "avif", "jxl", "jxr"],
                     );
                 let paths = if single {
                     dialog.pick_file().into_iter().collect()
@@ -1060,7 +1060,7 @@ impl UpscaleCompareApp {
                 );
 
                 let hint_galley = ui.painter().layout_no_wrap(
-                    "PNG, JPEG, WebP, or BMP · Original quality · Files stay local on this PC"
+                    "PNG, JPEG, WebP, BMP, AVIF, JXL, or JXR · Original quality · Files stay local on this PC"
                         .to_string(),
                     font_regular(10.0),
                     TEXT_HINT,
@@ -2516,7 +2516,7 @@ impl UpscaleCompareApp {
 
         ui.add_space(16.0);
         ui.label(
-            RichText::new("PNG, JPEG, WebP, BMP · Up to 4 images · 64 MP / 16,384 px per side")
+            RichText::new("PNG, JPEG, WebP, BMP, AVIF, JXL, JXR · Up to 4 images · 64 MP / 16,384 px per side")
                 .font(font_regular(10.0))
                 .color(TEXT_MUTED),
         );
@@ -3119,7 +3119,7 @@ impl UpscaleCompareApp {
                     let subtitle = if self.state.is_ready() || managing {
                         "Add images to this comparison · Up to 4 total"
                     } else {
-                        "2–4 images · PNG, JPEG, WebP, or BMP"
+                        "2–4 images · PNG, JPEG, WebP, BMP, AVIF, JXL, or JXR"
                     };
                     ui.painter().text(
                         c + Vec2::new(0.0, 36.0),

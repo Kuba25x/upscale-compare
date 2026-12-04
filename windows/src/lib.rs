@@ -1,5 +1,6 @@
 pub mod diagnostics;
 pub mod geometry;
+pub mod hdr;
 pub mod icons;
 pub mod loader;
 pub mod model;

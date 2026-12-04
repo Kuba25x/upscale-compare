@@ -148,6 +148,9 @@ pub enum ImageFormatKind {
     Jpeg,
     WebP,
     Bmp,
+    Avif,
+    Jxl,
+    Jxr,
 }
 
 impl ImageFormatKind {
@@ -157,6 +160,9 @@ impl ImageFormatKind {
             ImageFormatKind::Jpeg => "JPEG",
             ImageFormatKind::WebP => "WEBP",
             ImageFormatKind::Bmp => "BMP",
+            ImageFormatKind::Avif => "AVIF",
+            ImageFormatKind::Jxl => "JXL",
+            ImageFormatKind::Jxr => "JXR",
         }
     }
 }
