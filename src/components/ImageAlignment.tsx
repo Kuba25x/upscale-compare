@@ -97,6 +97,7 @@ export function AlignmentDialog({
         }}
       >
         <AlignmentOptions mode={draft} onSelect={setDraft} descriptions />
+        <p className="image-alignment-note">You can change this anytime in Manage Images.</p>
       </form>
     </Modal>
   );

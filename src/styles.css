@@ -771,6 +771,12 @@ input[type='checkbox'] {
   color: #bfc3cb;
   font-size: 13px;
 }
+.image-alignment-note {
+  margin: 12px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.4;
+}
 .modal::backdrop {
   background: #050609b3;
   backdrop-filter: blur(5px);

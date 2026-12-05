@@ -11,6 +11,7 @@ import { cacheSnapshot, control, originalBytes, serve } from './helpers';
 import { expectLocalComparisonUI } from '../shared/local-comparison';
 import {
   applyAlignment,
+  changeAlignment,
   expectAligned,
   geometry,
   mismatch,
@@ -60,15 +61,11 @@ test('offline shell restores originals, metadata, zoom and alignment from privat
   expect(await originalBytes(offline)).toEqual(Array.from(file.buffer));
   await selectImage(offline, 'A', 2);
   await expect(offline.getByTestId('image-A')).toHaveAttribute('alt', 'Private WebP');
-  const sizes = await geometry(offline);
-  if (
-    sizes.a.naturalWidth !== sizes.b.naturalWidth ||
-    sizes.a.naturalHeight !== sizes.b.naturalHeight
-  )
-    await applyAlignment(offline, 'Original Size');
+  await expect(mismatch(offline)).toHaveCount(0);
   expect(await originalBytes(offline)).toEqual(Array.from(webp.buffer));
   await selectImage(offline, 'B', 0);
-  await applyAlignment(offline, 'Match Width');
+  await expect(mismatch(offline)).toHaveCount(0);
+  await changeAlignment(offline, 'Match Width');
   await selectImage(offline, 'A', 1);
   expect(await originalBytes(offline)).toEqual(Array.from(jpeg.buffer));
   await selectImage(offline, 'B', 2);

@@ -749,10 +749,7 @@ export default function App({
   const setAlignment = (mode: AlignmentMode) => {
     if (!pair || choice?.mode === mode) return;
     setConfig((previous) => changeAlignment(previous, imageA, imageB, alignment, mode));
-    setAlignmentChoices((previous) => [
-      ...previous.filter((entry) => entry !== choiceFor(previous, pair)),
-      { pair, mode },
-    ]);
+    setAlignmentChoices([{ pair, mode }]);
   };
   const closeAlignment = (mode = alignment) => {
     setAlignment(mode);
