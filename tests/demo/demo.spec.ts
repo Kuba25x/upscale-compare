@@ -40,11 +40,21 @@ async function openDemo(page: Page) {
   await expect(page.getByTestId('stage')).toBeVisible();
 }
 
-test('uploads screenshots locally with a clean landing screen and header', async ({ page }) => {
+test('uploads screenshots locally with a clean landing screen and header', async ({
+  page,
+}, testInfo) => {
   await page.goto('./');
-  await expect(
-    page.getByRole('button', { name: 'Your images stay in this browser.' }),
-  ).toBeVisible();
+  if (testInfo.project.name === 'demo-mobile') {
+    await expect(
+      page.getByRole('button', { name: 'Your images stay in this browser.' }),
+    ).toHaveCount(0);
+    await expect(page.locator('.landing-hint')).toContainText('Images stay in this browser');
+    await expect(page.getByRole('button', { name: 'Help & About' })).toBeVisible();
+  } else {
+    await expect(
+      page.getByRole('button', { name: 'Your images stay in this browser.' }),
+    ).toBeVisible();
+  }
   await expectLocalComparisonUI(page);
   const heading = await page.getByRole('heading', { level: 1 }).boundingBox();
   expect(heading!.x + heading!.width / 2).toBeCloseTo(page.viewportSize()!.width / 2, 0);

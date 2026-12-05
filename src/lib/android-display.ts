@@ -62,6 +62,13 @@ export function useAndroidDisplay(onError: (message: string) => void) {
     revision.current = state.revision;
     // Native coordinates are physical pixels. Match the viewer's actual WebView DPR.
     const dpr = window.devicePixelRatio || 1;
+    const safeBottom = state.safeBottom / dpr;
+    const panelGuardBottom = (state.panelGuardBottom ?? state.mandatoryGestureBottom ?? 0) / dpr;
+    const panelObstructionBottom = (state.panelObstructionBottom ?? 0) / dpr;
+    const modalBottom =
+      panelGuardBottom > 0 && panelGuardBottom < safeBottom
+        ? Math.max(panelGuardBottom, panelObstructionBottom)
+        : safeBottom;
     const next: ComparisonPresentation = {
       edgeToEdge: true,
       ready: state.width > 0,
@@ -80,13 +87,14 @@ export function useAndroidDisplay(onError: (message: string) => void) {
         layoutBottom: state.layoutBottom / dpr,
         safeTop: state.safeTop / dpr,
         safeRight: state.safeRight / dpr,
-        safeBottom: state.safeBottom / dpr,
+        safeBottom,
         safeLeft: state.safeLeft / dpr,
-        panelGuardBottom: (state.panelGuardBottom ?? state.mandatoryGestureBottom ?? 0) / dpr,
+        panelGuardBottom,
         panelClearanceBottom:
           (state.panelClearanceBottom ?? Math.max(state.layoutBottom, state.panelSafeBottom ?? 0)) /
           dpr,
-        panelObstructionBottom: (state.panelObstructionBottom ?? 0) / dpr,
+        panelObstructionBottom,
+        modalBottom,
         ...(state.height > 0 && { panelViewportHeight: state.height / dpr }),
       },
     };
@@ -99,12 +107,32 @@ export function useAndroidDisplay(onError: (message: string) => void) {
     (panel: HTMLDivElement) => {
       const corners = state?.panelRoundedCorners;
       if (!state || state.height <= 0 || (!corners?.left && !corners?.right)) return;
-      const controls = Array.from(panel.querySelectorAll('.phone-image-trigger, .swap-button'));
-      if (controls.length !== 3) return;
 
       const property = '--phone-panel-rounded-bottom';
       const viewport = window.visualViewport;
+      const observed = new Set<Element>();
+      const readControls = (observer: ResizeObserver) => {
+        const controls = Array.from(panel.querySelectorAll('.phone-image-trigger, .swap-button'));
+        for (const element of observed) {
+          if (!controls.includes(element)) {
+            observer.unobserve(element);
+            observed.delete(element);
+          }
+        }
+        for (const control of controls) {
+          if (!observed.has(control)) {
+            observer.observe(control);
+            observed.add(control);
+          }
+        }
+        return controls;
+      };
       const update = () => {
+        const controls = readControls(observer);
+        if (controls.length !== 3) {
+          panel.style.removeProperty(property);
+          return;
+        }
         // Keep the conservative native estimate while the WebView is zoomed or panned.
         if (viewport && (viewport.scale !== 1 || viewport.offsetLeft !== 0)) {
           panel.style.removeProperty(property);
@@ -128,12 +156,14 @@ export function useAndroidDisplay(onError: (message: string) => void) {
       };
       const observer = new ResizeObserver(update);
       observer.observe(panel);
-      for (const control of controls) observer.observe(control);
+      const mutations = new MutationObserver(update);
+      mutations.observe(panel, { childList: true, subtree: true });
       viewport?.addEventListener('resize', update);
       viewport?.addEventListener('scroll', update);
       update();
       return () => {
         observer.disconnect();
+        mutations.disconnect();
         viewport?.removeEventListener('resize', update);
         viewport?.removeEventListener('scroll', update);
         panel.style.removeProperty(property);

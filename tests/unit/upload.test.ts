@@ -63,11 +63,11 @@ describe('bounded multipart uploads', () => {
     expect(Buffer.from(result.images[0].bytes)).toEqual(Buffer.from(binary));
     expect(result.images[0].type).toBe('image/png');
   });
-  it('accepts browser FormData with a quoted boundary and four images', async () => {
+  it('accepts browser FormData with a quoted boundary and up to ten images', async () => {
     const form = new FormData();
     form.set('manifest', '{}');
     form.set('challenge', '');
-    for (let i = 0; i < 4; i++)
+    for (let i = 0; i < 10; i++)
       form.append('images', new File([Uint8Array.of(i)], 'a";🎮.png', { type: 'image/png' }));
     const native = new Request('http://localhost', { method: 'POST', body: form });
     const type = native.headers.get('content-type')!;
@@ -79,7 +79,7 @@ describe('bounded multipart uploads', () => {
       }),
       limits,
     );
-    expect(result.images.map((image) => image.bytes[0])).toEqual([0, 1, 2, 3]);
+    expect(result.images.map((image) => image.bytes[0])).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
   });
   it('keeps near-boundaries inside an original file', async () => {
     const binary = encoder.encode(
@@ -169,7 +169,7 @@ describe('bounded multipart uploads', () => {
     [part('manifest', '{}'), part('images', 'not a file')],
     [part('manifest', '{}', 'not-text')],
     [part('images', 'abc', 'a')],
-    [part('manifest', '{}'), ...Array(5).fill(part('images', 'a', 'a'))],
+    [part('manifest', '{}'), ...Array(11).fill(part('images', 'a', 'a'))],
     [part('manifest', '{}'), part('challenge', 'x'.repeat(2049))],
     [part('manifest', 'x'.repeat(16001))],
     [part('manifest', Uint8Array.of(255))],

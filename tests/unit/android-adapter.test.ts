@@ -78,28 +78,47 @@ it('strips transient URLs from the persisted session and preserves cleanup warni
   expect(saved.size).toBe(original.size);
 });
 
-it('keeps a draft identifier outside the journal and rejects an incomplete journal', async () => {
+it('persists single-image and ten-image sessions and rejects invalid selections or over-limit batches', async () => {
   const { saveAndroidSession } = await import('../../src/lib/android');
-  const session = {
-    images: [],
-    metadata: emptyMetadata(),
-    config: {
-      mode: 'split' as const,
-      selected: [0, 1] as [number, number],
-      divider: 0.5,
-      view: { zoom: null, center: { x: 0, y: 0 } },
-    },
-  };
-  const draft = {
+  const makeImage = (n: number) => ({
     ...original,
-    label: 'Draft',
+    id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
+    label: `Image ${n}`,
     url: 'file:///private/transient',
     metadata: { technology: '', preset: '', renderingResolution: '' },
+  });
+  const baseConfig = {
+    mode: 'split' as const,
+    selected: [0, 0] as [number, number],
+    divider: 0.5,
+    view: { zoom: null, center: { x: 0, y: 0 } },
   };
-  await saveAndroidSession(session, draft);
-  expect(native.save).toHaveBeenCalledExactlyOnceWith({ session, draftId: original.id });
-  await expect(saveAndroidSession({ ...session, images: [draft] })).rejects.toThrow();
+  const one = makeImage(1);
+  await saveAndroidSession({ images: [one], metadata: emptyMetadata(), config: baseConfig });
   expect(native.save).toHaveBeenCalledOnce();
+  await expect(
+    saveAndroidSession({
+      images: [one],
+      metadata: emptyMetadata(),
+      config: { ...baseConfig, selected: [0, 1] },
+    }),
+  ).rejects.toThrow();
+
+  const ten = Array.from({ length: 10 }, (_, index) => makeImage(index + 1));
+  await saveAndroidSession({
+    images: ten,
+    metadata: emptyMetadata(),
+    config: { ...baseConfig, selected: [0, 9] },
+  });
+  expect(native.save).toHaveBeenCalledTimes(2);
+  await expect(
+    saveAndroidSession({
+      images: [...ten, makeImage(11)],
+      metadata: emptyMetadata(),
+      config: { ...baseConfig, selected: [0, 9] },
+    }),
+  ).rejects.toThrow();
+  expect(native.save).toHaveBeenCalledTimes(2);
 });
 
 it('delegates Android insets and light system icons to the native DisplayLayout integration', async () => {
@@ -115,24 +134,29 @@ it('sends Photo Picker bounds and explicit Files selection without changing sour
   native.pick.mockResolvedValue({ images: [original] });
   native.paths.mockResolvedValue({ paths: { [original.id]: '/private/original' } });
   const { pickOriginals } = await import('../../src/lib/android');
-  await pickOriginals(1, 1);
-  expect(native.pick).toHaveBeenLastCalledWith({ limit: 1, minimum: 1, source: 'photos' });
+  await pickOriginals(10, 1);
+  expect(native.pick).toHaveBeenLastCalledWith({ limit: 10, minimum: 1, source: 'photos' });
   await pickOriginals(1, 1, 'files');
   expect(native.pick).toHaveBeenLastCalledWith({ limit: 1, minimum: 1, source: 'files' });
 });
 it('cancels before constructing local URLs or changing native storage', async () => {
   native.pick.mockResolvedValue({ images: [] });
   const { pickOriginals } = await import('../../src/lib/android');
-  expect(await pickOriginals(4, 2)).toEqual([]);
+  expect(await pickOriginals(10, 1)).toEqual([]);
   expect(native.paths).not.toHaveBeenCalled();
   expect(native.save).not.toHaveBeenCalled();
   expect(native.discard).not.toHaveBeenCalled();
 });
-it('rejects too few returned images and unsupported formats without saving a session', async () => {
+it('rejects out-of-range returned images and unsupported formats without saving a session', async () => {
   const { pickOriginals } = await import('../../src/lib/android');
-  native.pick.mockResolvedValue({ images: [original] });
-  await expect(pickOriginals(4, 2)).rejects.toThrow('2–4');
-  expect(native.discard).toHaveBeenCalledWith({ ids: [original.id] });
+  native.pick.mockResolvedValue({
+    images: Array.from({ length: 11 }, (_, index) => ({
+      ...original,
+      id: `00000000-0000-4000-8000-${String(index + 1).padStart(12, '0')}`,
+    })),
+  });
+  await expect(pickOriginals(10, 1)).rejects.toThrow('up to 10');
+  expect(native.discard).toHaveBeenCalledOnce();
   native.pick.mockResolvedValue({ images: [{ ...original, type: 'image/heic' }] });
   await expect(pickOriginals(1, 1)).rejects.toThrow();
   expect(native.paths).not.toHaveBeenCalled();

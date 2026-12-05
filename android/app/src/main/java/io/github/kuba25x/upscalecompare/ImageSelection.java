@@ -15,7 +15,7 @@ final class ImageSelection {
   final String source;
 
   ImageSelection(int minimum, int limit, String source) throws IOException {
-    if (minimum < 1 || limit < minimum || limit > 4)
+    if (minimum < 1 || limit < minimum || limit > 10)
       throw new IOException("Invalid image selection limits.");
     if (!"photos".equals(source) && !"files".equals(source))
       throw new IOException("Choose Photos or Files as the image source.");

@@ -1,6 +1,7 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { z } from 'zod';
 import {
+  MAX_IMAGES,
   alignmentChoicesSchema,
   localConfigSchema,
   metadataSchema,
@@ -28,7 +29,7 @@ const imageSchema = originalSchema.and(
 );
 const sessionSchema = z
   .object({
-    images: z.array(imageSchema).max(4),
+    images: z.array(imageSchema).max(MAX_IMAGES),
     metadata: metadataSchema,
     config: localConfigSchema,
     alignmentChoices: alignmentChoicesSchema.optional(),
@@ -36,9 +37,10 @@ const sessionSchema = z
   .refine(
     (s) =>
       s.images.length === 0 ||
-      (s.images.length >= 2 &&
-        s.config.selected.every((i) => i < s.images.length) &&
-        s.config.selected[0] !== s.config.selected[1]),
+      (s.images.length === 1
+        ? s.config.selected[0] === 0 && s.config.selected[1] === 0
+        : s.config.selected.every((i) => i < s.images.length) &&
+          s.config.selected[0] !== s.config.selected[1]),
   );
 export type AndroidSession = z.infer<typeof sessionSchema>;
 type Original = z.infer<typeof originalSchema>;
@@ -73,10 +75,15 @@ export async function pickOriginals(
   const { images } = await Originals.pick({ limit, minimum, source });
   if (!images.length) return [];
   try {
-    if (images.length < minimum || images.length > limit)
-      throw new Error(
-        `Select ${minimum === limit ? minimum : `${minimum}–${limit}`} images. Your current comparison has not changed.`,
-      );
+    if (images.length < minimum || images.length > limit) {
+      const range =
+        minimum === limit
+          ? `${limit} ${limit === 1 ? 'image' : 'images'}`
+          : minimum === 1
+            ? `up to ${limit} images`
+            : `${minimum}–${limit} images`;
+      throw new Error(`Select ${range}. Your current comparison has not changed.`);
+    }
     const checked = images.map((image) => originalSchema.parse(image));
     const { paths } = await Originals.paths({ ids: checked.map((i) => i.id) });
     return checked.map((i) =>

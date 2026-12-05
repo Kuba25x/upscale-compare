@@ -205,11 +205,17 @@ public class OriginalsUriImportTest {
     return call.result.getJSONObject("session");
   }
 
-  private OriginalsPickerLifecycleTest.Call save(JSONArray images, String draftId) throws Exception {
+  private OriginalsPickerLifecycleTest.Call save(JSONArray images, String draftId)
+      throws Exception {
+    return save(images, draftId, images.length() == 1 ? "[0,0]" : "[0,1]");
+  }
+
+  private OriginalsPickerLifecycleTest.Call save(
+      JSONArray images, String draftId, String selectedJson) throws Exception {
     var session =
         new JSObject()
             .put("images", images)
-            .put("config", new JSONObject().put("selected", new JSONArray("[0,1]")));
+            .put("config", new JSONObject().put("selected", new JSONArray(selectedJson)));
     var call =
         new OriginalsPickerLifecycleTest.Call(
             "save", new JSObject().put("session", session).put("draftId", draftId));
@@ -294,22 +300,23 @@ public class OriginalsUriImportTest {
   }
 
   @Test
-  public void draftRetainsOnlyTheSurvivingOriginalAndCanRestoreAsACompletePair() throws Exception {
+  public void singleImageSessionPersistsAcrossRestartAndRejectsInvalidSelection() throws Exception {
     JSONArray originals = restore().getJSONArray("images");
     JSONObject survivor = originals.getJSONObject(1);
     String survivorId = survivor.getString("id");
-    assertNotNull(save(new JSONArray().put(survivor), null).error);
+    assertNotNull(save(new JSONArray().put(survivor), null, "[0,1]").error);
     assertEquals(2, root.listFiles().length);
 
-    assertNull(save(new JSONArray(), survivorId).error);
-    assertEquals(0, restore().getJSONArray("images").length());
+    assertNull(save(new JSONArray().put(survivor), null, "[0,0]").error);
+    recreatePlugin();
+    assertEquals(1, restore().getJSONArray("images").length());
     assertEquals(Set.of(survivorId), Set.of(root.list()));
     assertArrayEquals(bytes, Files.readAllBytes(new File(root, survivorId).toPath()));
 
     var picked = pick("third", "fourth");
     assertNull(picked.error);
     JSONArray added = picked.result.getJSONArray("images");
-    assertNull(save(added.put(survivor), null).error);
+    assertNull(save(added.put(survivor), null, "[0,1]").error);
     recreatePlugin();
     assertEquals(3, restore().getJSONArray("images").length());
     assertEquals(3, root.listFiles().length);

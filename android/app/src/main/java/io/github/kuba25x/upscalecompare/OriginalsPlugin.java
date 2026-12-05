@@ -23,7 +23,7 @@ import org.json.*;
 public class OriginalsPlugin extends Plugin {
   private final ExecutorService io = Executors.newSingleThreadExecutor();
   private final Set<String> pending = new HashSet<>();
-  private final LruCache<String, String> thumbnails = new LruCache<>(4);
+  private final LruCache<String, String> thumbnails = new LruCache<>(10);
   private final AtomicBoolean picking = new AtomicBoolean();
   private File root;
   private AtomicFile journal;
@@ -134,8 +134,8 @@ public class OriginalsPlugin extends Plugin {
 
   private void validate(JSONObject state) throws Exception {
     JSONArray images = state.getJSONArray("images");
-    if (images.length() > 4 || images.length() == 1)
-      throw new IOException("Choose two to four images.");
+    if (images.length() > 10)
+      throw new IOException("Choose up to 10 images.");
     long total = 0;
     Set<String> ids = new HashSet<>();
     for (int i = 0; i < images.length(); i++) {
@@ -150,7 +150,11 @@ public class OriginalsPlugin extends Plugin {
       total += file.length();
     }
     if (total > OriginalPolicy.SESSION_LIMIT) throw new IOException("Comparison exceeds 1 GiB.");
-    if (images.length() > 0) {
+    if (images.length() == 1) {
+      JSONArray selected = state.getJSONObject("config").getJSONArray("selected");
+      if (selected.getInt(0) != 0 || selected.getInt(1) != 0)
+        throw new IOException("Invalid comparison selection.");
+    } else if (images.length() > 1) {
       JSONArray selected = state.getJSONObject("config").getJSONArray("selected");
       int a = selected.getInt(0), b = selected.getInt(1);
       if (a < 0 || b < 0 || a >= images.length() || b >= images.length() || a == b)
@@ -289,9 +293,9 @@ public class OriginalsPlugin extends Plugin {
   }
 
   private ImageSelection selection(PluginCall call) throws IOException {
-    int limit = call.getInt("limit", 4);
+    int limit = call.getInt("limit", 10);
     return new ImageSelection(
-        call.getInt("minimum", limit == 1 ? 1 : 2), limit, call.getString("source", "photos"));
+        call.getInt("minimum", 1), limit, call.getString("source", "photos"));
   }
 
   @ActivityCallback

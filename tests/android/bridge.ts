@@ -17,7 +17,7 @@ export async function installAndroidBridge(
       const win = window as any;
       const originals = images.map((image, n) => ({
         ...image,
-        id: `00000000-0000-4000-8000-00000000000${n + 1}`,
+        id: `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`,
         sha256: 'a'.repeat(64),
       }));
       const paths = Object.fromEntries(
@@ -131,10 +131,15 @@ export async function installAndroidBridge(
               (i: number) => originals[i],
             );
             // Mirror only the native protocol outcome; Android contract/URI checks have native tests.
-            if (selected.length < args.minimum || selected.length > args.limit)
-              throw new Error(
-                `Select ${args.minimum}–${args.limit} images. Your current comparison has not changed.`,
-              );
+            if (selected.length < args.minimum || selected.length > args.limit) {
+              const range =
+                args.minimum === args.limit
+                  ? `${args.limit} ${args.limit === 1 ? 'image' : 'images'}`
+                  : args.minimum === 1
+                    ? `up to ${args.limit} images`
+                    : `${args.minimum}–${args.limit} images`;
+              throw new Error(`Select ${range}. Your current comparison has not changed.`);
+            }
             return { images: selected };
           }
           if (method === 'paths') return { paths };

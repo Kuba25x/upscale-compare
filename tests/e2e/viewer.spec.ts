@@ -67,10 +67,16 @@ test('desktop branding stays centered across header breakpoints', async ({ page 
   await expect(header).toHaveCSS('height', '68px');
 });
 
-test('requires two valid images and handles decode errors', async ({ page }) => {
+test('accepts a single image, enforces the 10-image limit, and handles decode errors', async ({
+  page,
+}) => {
   await page.goto('/');
-  await page.getByTestId('file-input').setInputFiles([imageFile()]);
-  await expect(page.getByRole('alert')).toContainText('two to four');
+  await expect(page.locator('.upload-center')).toContainText('up to 10');
+  await page
+    .getByTestId('file-input')
+    .setInputFiles(Array.from({ length: 11 }, (_, i) => imageFile(`Img ${i + 1}.png`, i % 2)));
+  await expect(page.getByRole('alert')).toContainText('up to 10');
+  await expect(page.getByTestId('stage')).toHaveCount(0);
   await page
     .getByTestId('file-input')
     .setInputFiles([
@@ -79,6 +85,10 @@ test('requires two valid images and handles decode errors', async ({ page }) => 
     ]);
   await expect(page.getByRole('alert')).toContainText('could not be decoded');
   await expect(page.getByTestId('stage')).toHaveCount(0);
+  await page.getByTestId('file-input').setInputFiles([imageFile()]);
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await expect(page.getByRole('slider')).toHaveCount(0);
+  await expect(page.getByTestId('image-B')).toHaveCount(0);
 });
 test('drag-and-drop opens a comparison without publishing', async ({ page }) => {
   await page.goto('/');

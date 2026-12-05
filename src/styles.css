@@ -324,6 +324,7 @@ input[type='checkbox'] {
   color: #737a87;
 }
 .landing-footer a {
+  margin-left: auto;
   color: #828996;
   display: flex;
   align-items: center;
@@ -665,6 +666,26 @@ input[type='checkbox'] {
   width: 29px;
   min-height: 29px;
 }
+.image-selector.slot-add {
+  align-items: center;
+}
+.quick-add-button {
+  min-height: 34px;
+  padding: 6px 12px;
+  font-size: 12px;
+  color: #d8dde6;
+  background: #14161b;
+  border: 1px dashed #3d4350;
+  border-radius: 6px;
+}
+.quick-add-button svg {
+  color: var(--accent);
+}
+.quick-add-button:hover:not(:disabled) {
+  background: #20242c;
+  border-color: #6f8a5b;
+  color: #eef3ea;
+}
 .published-notice {
   font-size: 9px;
   color: #929b89;
@@ -696,6 +717,12 @@ input[type='checkbox'] {
 }
 .image-alignment {
   margin-block: 10px;
+}
+.image-alignment:disabled {
+  opacity: 0.45;
+}
+.image-alignment:disabled label {
+  cursor: not-allowed;
 }
 .image-alignment legend {
   color: #bfc3cb;
@@ -815,11 +842,65 @@ input[type='checkbox'] {
 .metadata-image-heading .muted {
   font-size: 10px;
 }
+.manage-images-body,
+.manage-images-controls,
+.manage-images-footer {
+  display: contents;
+}
 .upload-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 18px 0;
+  margin: 14px -4px;
+  padding: 4px;
+  max-height: min(360px, 44dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.upload-list-shell,
+.modal-scroll-shell,
+.choice-menu-scroll-shell {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  min-height: 0;
+}
+.upload-list-shell {
+  margin: 14px 0;
+}
+:is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  padding: 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  scrollbar-width: none;
+}
+:is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list::-webkit-scrollbar {
+  display: none;
+}
+.upload-list-scrollbar,
+.custom-scrollbar-track {
+  flex: 0 0 6px;
+  position: relative;
+  margin-block: 4px;
+  border-radius: 999px;
+  background: #111318;
+  box-shadow: inset 0 0 0 1px #262932;
+  pointer-events: none;
+}
+.upload-list-scrollbar-thumb,
+.custom-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  border-radius: 999px;
+  background: #58606f;
+  will-change: transform;
 }
 .upload-list-item {
   display: flex;
@@ -1459,7 +1540,16 @@ input[type='checkbox'] {
 .comparison-edge-to-edge.comparison-compact .landing-footer {
   left: calc(16px + var(--comparison-safe-left, 0px));
   right: calc(16px + var(--comparison-safe-right, 0px));
-  bottom: calc(15px + var(--comparison-overlay-bottom));
+  bottom: calc(
+    8px +
+      max(
+        0px,
+        calc(
+          var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px)) -
+            var(--comparison-layout-bottom, 0px)
+        )
+      )
+  );
 }
 .comparison-edge-to-edge.comparison-compact .app-header {
   display: flex;
@@ -1535,7 +1625,8 @@ input[type='checkbox'] {
 }
 .comparison-edge-to-edge.comparison-compact .select-image select,
 .comparison-edge-to-edge.comparison-compact .rename-label input,
-.comparison-edge-to-edge.comparison-compact .swap-button {
+.comparison-edge-to-edge.comparison-compact .swap-button,
+.comparison-edge-to-edge.comparison-compact .quick-add-button {
   min-height: 44px;
 }
 .comparison-edge-to-edge.comparison-compact .rename-label {
@@ -1582,6 +1673,7 @@ input[type='checkbox'] {
   inset: auto;
   margin: 0;
   padding: 3px;
+  max-height: var(--popover-max-height, calc(100dvh - 12px));
   overflow: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
@@ -1618,12 +1710,34 @@ input[type='checkbox'] {
 .choice-menu button:focus-visible {
   outline-offset: -2px;
 }
+.choice-menu.choice-menu-scrollable:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.choice-menu.choice-menu-scrollable .choice-menu-scroll-shell {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+.choice-menu.choice-menu-scrollable .choice-menu-scroll-shell.is-scrollable {
+  padding-right: 3px;
+}
+.choice-menu.choice-menu-scrollable .choice-menu-list.custom-scroll-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  overflow-x: hidden;
+}
 .image-selection-bar.desktop-image-controls {
   min-height: 63px;
 }
 .desktop-image-controls .image-selector {
   align-items: flex-start;
   flex-wrap: nowrap;
+}
+.desktop-image-controls .image-selector.slot-add {
+  align-items: center;
 }
 .desktop-image-controls .image-selector-fields {
   min-width: 0;
@@ -1673,6 +1787,9 @@ input[type='checkbox'] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   width: max-content;
+  max-height: min(var(--popover-max-height, calc(100dvh - 12px)), 300px);
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .desktop-image-choices button {
   width: auto;
@@ -2133,6 +2250,10 @@ input[type='checkbox'] {
 .phone-image-slot {
   min-width: 0;
 }
+.phone-image-controls .phone-image-slot {
+  align-self: stretch;
+  display: flex;
+}
 .phone-image-controls .swap-button,
 .phone-images-popover .swap-button {
   width: 44px;
@@ -2149,6 +2270,29 @@ input[type='checkbox'] {
   padding: 4px;
   justify-content: flex-start;
   text-align: left;
+}
+.phone-image-controls .phone-image-trigger {
+  height: 100%;
+}
+.phone-image-trigger.phone-quick-add {
+  background: #14161b;
+  border-style: dashed;
+  border-color: #3d4350;
+}
+.phone-image-trigger.phone-quick-add:hover:not(:disabled) {
+  background: #20242c;
+  border-color: #6f8a5b;
+}
+.phone-quick-add-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  font-size: 12px;
+  color: #d8dde6;
+}
+.phone-quick-add-label svg {
+  color: var(--accent);
 }
 .phone-image-trigger > svg {
   flex-shrink: 0;
@@ -2189,6 +2333,9 @@ input[type='checkbox'] {
 }
 .phone-image-choices {
   width: 240px;
+  max-height: min(var(--popover-max-height, calc(100dvh - 12px)), 360px);
+  overflow-x: hidden;
+  overflow-y: auto;
 }
 .phone-image-slot.selector-1 {
   --choice-accent: #bccafa;
@@ -2255,6 +2402,448 @@ input[type='checkbox'] {
 }
 :is(.comparison-phone-portrait, .comparison-phone-landscape) .manage-intro p {
   margin-block: 0;
+}
+.android-app:not(.comparison-phone-landscape) .modal.manage-images-modal[open],
+.comparison-phone-portrait .modal.manage-images-modal[open] {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.comparison-phone-portrait .modal.manage-images-modal[open] {
+  padding: 16px 18px;
+}
+.android-app:not(.comparison-phone-landscape) .modal.manage-images-modal .modal-heading,
+.comparison-phone-portrait .modal.manage-images-modal .modal-heading {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+}
+.android-app:not(.comparison-phone-landscape) .modal.manage-images-modal .manage-images-body,
+.comparison-phone-portrait .modal.manage-images-modal .manage-images-body {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.android-app:not(.comparison-phone-landscape) .modal.manage-images-modal .manage-images-controls,
+.comparison-phone-portrait .modal.manage-images-modal .manage-images-controls {
+  display: block;
+  flex: 0 0 auto;
+}
+.comparison-phone-portrait .modal.manage-images-modal .image-alignment {
+  margin-block: 6px;
+}
+.comparison-phone-portrait .modal.manage-images-modal .android-source-field {
+  gap: 4px;
+}
+.android-app:not(.comparison-phone-landscape) .modal.manage-images-modal .upload-list-shell,
+.comparison-phone-portrait .modal.manage-images-modal .upload-list-shell {
+  flex: 0 1 auto;
+  min-height: 0;
+  margin: 10px 0;
+}
+.comparison-phone-portrait .modal.manage-images-modal .upload-list-shell:has(.upload-list-item) {
+  min-height: min(116px, 28dvh);
+}
+.android-app:not(.comparison-phone-landscape)
+  .modal.manage-images-modal
+  .upload-list.custom-scroll-list,
+.comparison-phone-portrait .modal.manage-images-modal .upload-list.custom-scroll-list {
+  max-height: none;
+}
+.android-app:not(.comparison-phone-landscape) .modal.manage-images-modal .manage-images-footer,
+.comparison-phone-portrait .modal.manage-images-modal .manage-images-footer {
+  display: block;
+  flex: 0 0 auto;
+}
+.comparison-phone-portrait .modal.manage-images-modal .manage-images-footer .muted.small {
+  margin: 0;
+}
+.comparison-phone-portrait .modal.manage-images-modal .modal-actions {
+  margin-top: 10px;
+}
+.comparison-phone-landscape .modal.manage-images-modal[open] {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  width: min(760px, calc(100vw - 24px));
+  padding: 8px 14px 10px;
+}
+.comparison-phone-landscape .modal.manage-images-modal[open]:has(.upload-list-shell) {
+  height: calc(100dvh - 16px);
+  max-height: calc(100dvh - 16px);
+  overflow: hidden;
+}
+.android-app.comparison-edge-to-edge.comparison-phone-landscape
+  .modal.manage-images-modal[open]:has(.upload-list-shell) {
+  height: calc(
+    100dvh - var(--comparison-safe-top, 0px) -
+      var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px)) - 16px
+  );
+  max-height: calc(
+    100dvh - var(--comparison-safe-top, 0px) -
+      var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px)) - 16px
+  );
+  translate: calc((var(--comparison-safe-left, 0px) - var(--comparison-safe-right, 0px)) / 2)
+    calc(
+      (
+          var(--comparison-safe-top, 0px) -
+            var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px))
+        ) /
+        2
+    );
+}
+.web-app.comparison-phone-landscape .modal.manage-images-modal[open]:has(.upload-list-shell) {
+  height: min(
+    calc(100dvh - 24px),
+    calc(
+      var(--web-visual-height, 100dvh) - var(--comparison-safe-top, 0px) -
+        var(--comparison-safe-bottom, 0px) - 24px
+    )
+  );
+  max-height: min(
+    calc(100dvh - 24px),
+    calc(
+      var(--web-visual-height, 100dvh) - var(--comparison-safe-top, 0px) -
+        var(--comparison-safe-bottom, 0px) - 24px
+    )
+  );
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading {
+  flex: 0 0 auto;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading h2 {
+  flex: 0 0 auto;
+  font-size: 16px;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .manage-intro {
+  flex: 1 1 auto;
+  min-width: 0;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+  gap: 8px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .manage-intro p {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .phone-help {
+  flex: 0 0 auto;
+  margin-left: auto;
+  min-height: 30px;
+  height: 30px;
+  padding: 0 6px;
+  font-size: 11px;
+  white-space: nowrap;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-heading .icon-button {
+  flex: 0 0 auto;
+  min-width: 30px;
+  min-height: 30px;
+  width: 30px;
+  height: 30px;
+  margin-right: -4px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-body:has(.upload-list-shell) {
+  display: grid;
+  grid-template-columns: clamp(172px, 31%, 236px) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  align-items: stretch;
+  overflow: hidden;
+}
+.android-source-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  color: #bfc3cb;
+  font-size: 12px;
+  font-weight: 500;
+}
+.android-source-trigger {
+  width: 100%;
+  min-height: 44px;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid #383c45;
+  border-radius: 6px;
+  background: #111318;
+  color: #e8e9ed;
+  font-size: 13px;
+  font-weight: 400;
+  text-align: left;
+}
+.android-source-trigger:hover:not(:disabled) {
+  background: #181b22;
+  border-color: #4b505d;
+}
+.android-source-trigger .choice-menu-value {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.android-source-menu {
+  width: var(--popover-anchor-width, auto);
+  min-width: 0;
+}
+.android-source-menu button {
+  min-width: 0;
+  white-space: normal;
+  text-align: left;
+  line-height: 1.3;
+  padding: 8px 10px;
+}
+.android-source-menu button span {
+  min-width: 0;
+}
+.comparison-phone-landscape .android-source-menu button {
+  min-height: 38px;
+  padding: 6px 10px;
+  font-size: 11.5px;
+}
+.android-app:not(.comparison-phone-landscape) .modal.modal-scrollable[open],
+.comparison-phone-portrait .modal.modal-scrollable[open] {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+}
+.comparison-phone-portrait .modal.modal-scrollable[open] {
+  padding: 16px 18px;
+}
+.android-app:not(.comparison-phone-landscape) .modal.modal-scrollable .modal-heading,
+.comparison-phone-portrait .modal.modal-scrollable .modal-heading {
+  flex: 0 0 auto;
+  margin-bottom: 10px;
+}
+.modal.modal-scrollable .modal-scroll-shell {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.modal.modal-scrollable .modal-scroll-content {
+  padding: 4px;
+}
+.modal.modal-scrollable .modal-scroll-content > :last-child {
+  margin-bottom: 0;
+}
+.android-app:not(.comparison-phone-landscape) .modal.modal-scrollable .modal-footer,
+.comparison-phone-portrait .modal.modal-scrollable .modal-footer {
+  flex: 0 0 auto;
+  padding-top: 12px;
+}
+.modal.modal-scrollable .modal-footer .modal-actions {
+  margin-top: 0;
+}
+.android-app:not(.comparison-phone-landscape) .modal.modal-scrollable .modal-footer .error,
+.comparison-phone-portrait .modal.modal-scrollable .modal-footer .error {
+  margin: 0 0 8px;
+}
+.comparison-phone-landscape .modal.modal-scrollable[open] {
+  display: flex;
+  flex-direction: column;
+  overflow-y: auto;
+  padding: 10px 16px 12px;
+}
+.android-app.comparison-edge-to-edge.comparison-phone-landscape .modal.modal-scrollable[open] {
+  max-height: calc(
+    100dvh - var(--comparison-safe-top, 0px) -
+      var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px)) - 16px
+  );
+  translate: calc((var(--comparison-safe-left, 0px) - var(--comparison-safe-right, 0px)) / 2)
+    calc(
+      (
+          var(--comparison-safe-top, 0px) -
+            var(--comparison-modal-bottom, var(--comparison-safe-bottom, 0px))
+        ) /
+        2
+    );
+}
+.web-app.comparison-phone-landscape .modal.modal-scrollable[open] {
+  max-height: min(
+    calc(100dvh - 24px),
+    calc(
+      var(--web-visual-height, 100dvh) - var(--comparison-safe-top, 0px) -
+        var(--comparison-safe-bottom, 0px) - 24px
+    )
+  );
+}
+.comparison-phone-landscape .modal.modal-scrollable .modal-heading {
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+.comparison-phone-landscape .modal.modal-scrollable .modal-heading h2 {
+  font-size: 16px;
+  line-height: 1.2;
+}
+.comparison-phone-landscape .modal.modal-scrollable .modal-heading .icon-button {
+  flex: 0 0 auto;
+  min-width: 32px;
+  min-height: 32px;
+  width: 32px;
+  height: 32px;
+  margin-right: -4px;
+}
+.comparison-phone-landscape .modal.modal-scrollable .modal-footer {
+  flex: 0 0 auto;
+  padding-top: 8px;
+}
+.comparison-phone-landscape .modal.modal-scrollable .modal-footer .error {
+  margin: 0 0 6px;
+}
+.comparison-phone-landscape .upload-center {
+  top: 43%;
+  transform: translate(-50%, -44%);
+}
+.comparison-phone-landscape .upload-center > p {
+  margin: 14px 0 6px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.comparison-phone-landscape .modal.manage-images-modal .image-alignment {
+  margin-block: 0;
+}
+.comparison-phone-landscape .modal.manage-images-modal .image-alignment legend {
+  font-size: 11px;
+  margin-bottom: 2px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .alignment-options {
+  flex-direction: row;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .alignment-options label {
+  min-height: 23px;
+  gap: 6px;
+  font-size: 11px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .alignment-options input[type='radio'] {
+  width: 15px;
+  height: 15px;
+  min-height: 0;
+}
+.comparison-phone-landscape .modal.manage-images-modal .android-source-field {
+  gap: 2px;
+  font-size: 11px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .android-source-trigger {
+  min-height: 28px;
+  height: 28px;
+  padding: 2px 8px;
+  font-size: 11px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .upload-list-shell {
+  min-width: 0;
+  min-height: 0;
+  height: 100%;
+  margin: 0;
+}
+.comparison-phone-landscape .modal.manage-images-modal .upload-list.custom-scroll-list {
+  max-height: none;
+}
+.comparison-phone-landscape .upload-list-item {
+  gap: 8px;
+  padding: 8px;
+}
+.comparison-phone-landscape .upload-list-item img {
+  width: 44px;
+  height: 32px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-footer {
+  display: block;
+  flex: 0 0 auto;
+}
+.comparison-phone-landscape
+  .modal.manage-images-modal
+  .manage-images-controls
+  .manage-images-footer {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-height: 0;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-footer .muted.small {
+  margin: 0;
+  font-size: 9.5px;
+  line-height: 1.25;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-footer .error,
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-footer [role='status'] {
+  margin: 0;
+  font-size: 10px;
+  line-height: 1.3;
+}
+.comparison-phone-landscape .modal.manage-images-modal .modal-actions {
+  margin-top: 8px;
+}
+.comparison-phone-landscape .modal.manage-images-modal .manage-images-controls .modal-actions {
+  margin-top: auto;
+  padding-top: 2px;
+  flex-direction: column;
+  align-items: stretch;
+  flex-wrap: nowrap;
+  gap: 5px;
+}
+.comparison-phone-landscape
+  .modal.manage-images-modal
+  .manage-images-controls
+  .modal-actions
+  button {
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 10px;
+  font-size: 11.5px;
+  justify-content: center;
+}
+@media (min-height: 385px) {
+  .comparison-phone-landscape .modal.manage-images-modal .manage-images-controls {
+    gap: 7px;
+  }
+  .comparison-phone-landscape .modal.manage-images-modal .alignment-options {
+    gap: 7px 14px;
+  }
+  .comparison-phone-landscape .modal.manage-images-modal .alignment-options label {
+    min-height: 32px;
+    font-size: 12px;
+  }
+  .comparison-phone-landscape .modal.manage-images-modal .android-source-trigger {
+    min-height: 32px;
+    height: 32px;
+    font-size: 11.5px;
+  }
+  .comparison-phone-landscape .modal.manage-images-modal .manage-images-controls .modal-actions {
+    gap: 5px;
+  }
+  .comparison-phone-landscape
+    .modal.manage-images-modal
+    .manage-images-controls
+    .modal-actions
+    button {
+    min-height: 31px;
+    padding: 5px 10px;
+    font-size: 12px;
+  }
 }
 
 .web-app.installed-fullscreen .stage {
