@@ -137,11 +137,11 @@ for (const sample of [
     await safe(page, page.getByRole('button', { name: 'Upload Images', exact: true }), sample);
     const landingHelp = page.getByRole('button', { name: 'Help & About' });
     await safe(page, landingHelp, sample);
-    await safe(
-      page,
+    await expect(
       page.locator('.landing-footer').getByRole('button', { name: /stay in/ }),
-      sample,
-    );
+    ).toHaveCount(0);
+    await expect(page.locator('.landing-hint')).toContainText('Images stay in this browser');
+    await safe(page, page.locator('.landing-footer a'), sample);
     expect(await page.evaluate(() => (window as any).fullscreenCalls)).toEqual([]);
     await page.getByTestId('file-input').setInputFiles([imageFile('A.png'), imageFile('B.png', 1)]);
     await expect(page.getByTestId('stage')).toBeVisible();

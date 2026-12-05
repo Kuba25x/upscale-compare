@@ -28,12 +28,15 @@ export function imagePair(
 }
 
 export function choiceFor(choices: AlignmentChoices, pair: [string, string] | undefined) {
-  return choices.find(({ pair: [a, b] }) => a === pair?.[0] && b === pair[1]);
+  if (!pair) return undefined;
+  return choices.find(({ pair: [a, b] }) => a === pair[0] && b === pair[1]) ?? choices.at(-1);
 }
 
 export function retainChoices(choices: AlignmentChoices, images: LocalImage[]): AlignmentChoices {
+  if (images.length === 0 || choices.length === 0) return [];
   const ids = new Set(images.map(({ id }) => id));
-  return choices.filter(({ pair }) => pair.every((id) => ids.has(id)));
+  const retained = choices.filter(({ pair }) => pair.every((id) => ids.has(id)));
+  return retained.length > 0 ? retained : [choices.at(-1)!];
 }
 
 export function selectImages(
@@ -45,7 +48,15 @@ export function selectImages(
   swap = true,
 ): Config {
   const [a, b] = selected.map((index) => images[index]);
-  if (!a || !b) return { ...config, selected };
+  if (!a) return { ...config, selected };
+  if (!b || selected[0] === selected[1]) {
+    return {
+      ...config,
+      selected,
+      view:
+        centerFit && config.view.zoom === null ? { zoom: null, center: centerOf(a) } : config.view,
+    };
+  }
   const mode = choiceFor(choices, imagePair(images, selected))?.mode ?? 'original';
   const { relativeScale, bounds } = comparisonGeometry(a, b, mode);
   const reversed = swap && config.selected[0] === selected[1] && config.selected[1] === selected[0];

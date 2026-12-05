@@ -31,9 +31,7 @@ async function openComparison(page: Page, mode: string) {
   await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
   await applyAlignment(page, 'Original Size');
   await selectImage(page, 'A', 2);
-  await applyAlignment(page, 'Original Size');
   await selectImage(page, 'B', 0);
-  await applyAlignment(page, 'Original Size');
   await page.getByRole('button', { name: mode, exact: true }).click();
   await expect
     .poll(() => page.getByTestId('image-A').evaluate((node: HTMLImageElement) => node.naturalWidth))

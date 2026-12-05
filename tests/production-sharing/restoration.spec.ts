@@ -3,7 +3,7 @@ import { PNG } from 'pngjs';
 import type { Config, Manifest, PublicComparison } from '../../shared/model';
 import { browserFile, original, type Original } from '../fixtures/fidelity';
 import { imageFile } from '../e2e/fixtures';
-import { applyAlignment } from '../shared/image-alignment';
+import { applyAlignment, mismatch } from '../shared/image-alignment';
 import {
   chooseZoomPreset,
   renameSelectedImage,
@@ -169,14 +169,18 @@ for (const scenario of scenarios) {
     await page.goto('./');
     await page.getByTestId('file-input').setInputFiles(files.map(browserFile));
     await expect(page.getByTestId('stage')).toBeVisible();
-    const checkedPairs = new Set<string>();
+    let alignmentConfirmed = false;
     const selectedIndices = [0, 1];
     const keepOriginalSize = async () => {
-      const pair = [...selectedIndices].sort().join(':');
-      if (checkedPairs.has(pair)) return;
+      if (alignmentConfirmed) {
+        await expect(mismatch(page)).toHaveCount(0);
+        return;
+      }
       const [a, b] = selectedIndices.map((index) => files[index]);
-      if (a.width !== b.width || a.height !== b.height) await applyAlignment(page, 'Original Size');
-      checkedPairs.add(pair);
+      if (a.width !== b.width || a.height !== b.height) {
+        await applyAlignment(page, 'Original Size');
+        alignmentConfirmed = true;
+      }
     };
     const choose = async (slot: 0 | 1, index: number) => {
       await selectImage(page, slot === 0 ? 'A' : 'B', index);

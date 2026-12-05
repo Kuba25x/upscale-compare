@@ -64,7 +64,18 @@ export function useAnchoredPopover(
         gap;
       const bottom =
         Math.min(y + (viewport?.height ?? innerHeight), innerHeight - inset('bottom')) - gap;
-      const height = element.scrollHeight + element.offsetHeight - element.clientHeight;
+      const anchorWidthChanged = anchor.width !== Number(element.dataset.anchorWidth ?? -1);
+      const maxWidthChanged = right - left !== Number(element.dataset.maxWidth ?? -1);
+      if (anchorWidthChanged || maxWidthChanged) {
+        element.dataset.anchorWidth = String(anchor.width);
+        element.dataset.maxWidth = String(right - left);
+        element.style.maxWidth = `${Math.max(0, right - left)}px`;
+        element.style.setProperty('--popover-anchor-width', `${anchor.width}px`);
+      }
+      const scroller = element.querySelector<HTMLElement>('.custom-scroll-list');
+      const height = scroller
+        ? scroller.scrollHeight + element.offsetHeight - scroller.clientHeight
+        : element.scrollHeight + element.offsetHeight - element.clientHeight;
       const bounds = [
         left,
         top,
@@ -73,12 +84,12 @@ export function useAnchoredPopover(
         anchor.left,
         anchor.top,
         anchor.bottom,
+        anchor.width,
         element.getBoundingClientRect().width,
         height,
       ].join(':');
       if (bounds !== lastBounds) {
         lastBounds = bounds;
-        element.style.maxWidth = `${Math.max(0, right - left)}px`;
         const aboveEnd = Math.min(anchor.top - gap, bottom);
         const belowStart = Math.max(anchor.bottom + gap, top);
         const above = Math.max(0, aboveEnd - top);
@@ -87,7 +98,7 @@ export function useAnchoredPopover(
           placement === 'above'
             ? above >= height || above >= below
             : below < height && above > below;
-        element.style.maxHeight = `${opensUp ? above : below}px`;
+        element.style.setProperty('--popover-max-height', `${opensUp ? above : below}px`);
         const rect = element.getBoundingClientRect();
         element.style.left = `${clamp(anchor.left, left, Math.max(left, right - rect.width))}px`;
         element.style.top = `${opensUp ? aboveEnd - rect.height : belowStart}px`;

@@ -93,6 +93,7 @@ export function DesktopImageName({
             menuClass="desktop-image-choices"
             onSelect={onSelect}
             focusOnPointer
+            customScrollbar
           />
           {onRename && (
             <button

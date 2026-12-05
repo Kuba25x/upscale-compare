@@ -116,6 +116,30 @@ test('landing centers the complete brand within Android safe padding through rot
   await expect(header).toHaveCSS('padding-left', '54px');
   await expect(header).toHaveCSS('padding-right', '20px');
   await expectCenteredBrand(page);
+
+  await insets(page, {
+    cutoutLeft: 46,
+    gestureRight: 16,
+    gestureBottom: 48,
+    mandatoryGestureBottom: 48,
+    panelGuardBottom: 16,
+  });
+  await expect(page.getByRole('button', { name: 'Your images stay on this device.' })).toHaveCount(
+    0,
+  );
+  await expect(page.locator('.landing-hint')).toHaveText('PNG recommended · Original quality');
+  const [browseBox, hintBox, helpBox, licenseBox] = await Promise.all([
+    page.getByRole('button', { name: 'Browse files instead' }).boundingBox(),
+    page.locator('.landing-hint').boundingBox(),
+    page.getByRole('button', { name: 'Help & About' }).boundingBox(),
+    page.getByRole('link', { name: /Open source/ }).boundingBox(),
+  ]);
+  expect(browseBox!.y + browseBox!.height).toBeLessThan(hintBox!.y);
+  expect(hintBox!.y + hintBox!.height).toBeLessThan(helpBox!.y);
+  expect(hintBox!.y + hintBox!.height).toBeLessThan(licenseBox!.y);
+  // License link stays near the bottom-right corner above the 16px gesture bar.
+  expect(844 - (licenseBox!.x + licenseBox!.width)).toBeLessThanOrEqual(40);
+  expect(390 - (licenseBox!.y + licenseBox!.height)).toBeLessThanOrEqual(44);
 });
 
 test('native measurements feed shared presentation and stale revisions cannot change it', async ({
@@ -408,6 +432,69 @@ test.describe('portrait device with rounded corners and a full-width gesture are
     // With layout measurement unavailable, retain the conservative corner estimate.
     await insets(page, { ...fixture, panelGuardBottom: fixture.navigationBottom });
     await expect.poll(setback).toBeCloseTo(60, 1);
+  });
+
+  test('reducing to 1 image and adding a second preserves the rounded-corner bottom bar setback without native re-layout', async ({
+    page,
+  }) => {
+    await open(page);
+    const dpr = 3.25;
+    const windowWidth = 1280 / dpr;
+    const windowHeight = 2772 / dpr;
+    await page.addStyleTag({ content: `.app { width: ${windowWidth}px; }` });
+    const navigationBottom = 52 / dpr;
+    const gestureNavigation = {
+      windowWidth,
+      windowHeight,
+      navigationBottom,
+      panelGuardBottom: navigationBottom,
+      mandatoryGestureBottom: (2772 - 2616) / dpr,
+      gestureBottom: (2772 - 2616) / dpr,
+      roundedBottom: 156 / dpr,
+      panelRoundedCorners: {
+        left: { x: 156, y: 2616, radius: 156 },
+        right: { x: 1124, y: 2616, radius: 156 },
+      },
+    };
+    const panel = page.locator('.phone-image-controls');
+    const setback = async () => {
+      const boxes = await panel
+        .locator('.phone-image-trigger, .swap-button')
+        .evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().toJSON()));
+      expect(boxes).toHaveLength(3);
+      return windowHeight - Math.max(...boxes.map((b) => b.bottom));
+    };
+    const roundedBottomPx = () =>
+      panel.evaluate((node) =>
+        parseFloat(getComputedStyle(node).getPropertyValue('--phone-panel-rounded-bottom')),
+      );
+
+    await insets(page, gestureNavigation);
+    const expectedSetback = (156 - Math.sqrt(156 ** 2 - (156 - 42.25) ** 2)) / dpr + 12;
+    await expect.poll(setback).toBeCloseTo(expectedSetback, 1);
+    const initialRoundedBottom = await roundedBottomPx();
+    expect(initialRoundedBottom * dpr).toBeCloseTo(49.24, 1);
+
+    // Delete images down to 1 inside Manage Images and close without emitting any native layout event.
+    await page.getByRole('button', { name: 'Manage Images', exact: true }).tap();
+    const dialog = manageImages(page);
+    await dialog.getByRole('button', { name: 'Remove image C.png' }).tap();
+    await dialog.getByRole('button', { name: 'Remove image B.png' }).tap();
+    await dialog.getByRole('button', { name: 'Close dialog' }).tap();
+
+    const quickAdd = panel.getByRole('button', { name: 'Add image', exact: true });
+    await expect(quickAdd).toBeVisible();
+    await expect.poll(roundedBottomPx).toBeCloseTo(initialRoundedBottom, 2);
+    await expect.poll(setback).toBeCloseTo(expectedSetback, 1);
+
+    // Transition 1 -> 2 via Slot B quick-add and verify bottom bar stays in place.
+    await page.evaluate(() => {
+      (window as any).pickIndices = [1];
+    });
+    await quickAdd.tap();
+    await expect(page.getByTestId('image-B')).toBeVisible();
+    await expect.poll(roundedBottomPx).toBeCloseTo(initialRoundedBottom, 2);
+    await expect.poll(setback).toBeCloseTo(expectedSetback, 1);
   });
 });
 

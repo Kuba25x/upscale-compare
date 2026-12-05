@@ -23,7 +23,7 @@ public class ImageSelectionTest {
 
   @Test
   public void multiPhotoPickerHasImageFilterAndRequestedLimit() throws Exception {
-    for (int limit : new int[] {2, 3, 4}) {
+    for (int limit : new int[] {2, 4, 10}) {
       Intent intent =
           new ImageSelection(1, limit, "photos").createIntent(RuntimeEnvironment.getApplication());
       assertEquals(MediaStore.ACTION_PICK_IMAGES, intent.getAction());
@@ -44,7 +44,8 @@ public class ImageSelectionTest {
   @Config(sdk = 28)
   public void unavailablePhotoPickerFallsBackToLocalSaf() throws Exception {
     assertSaf(
-        new ImageSelection(2, 4, "photos").createIntent(RuntimeEnvironment.getApplication()), true);
+        new ImageSelection(1, 10, "photos").createIntent(RuntimeEnvironment.getApplication()),
+        true);
   }
 
   @Test
@@ -52,7 +53,7 @@ public class ImageSelectionTest {
     assertSaf(
         new ImageSelection(1, 1, "files").createIntent(RuntimeEnvironment.getApplication()), false);
     assertSaf(
-        new ImageSelection(2, 4, "files").createIntent(RuntimeEnvironment.getApplication()), true);
+        new ImageSelection(1, 10, "files").createIntent(RuntimeEnvironment.getApplication()), true);
   }
 
   private void assertSaf(Intent intent, boolean multiple) {
@@ -67,14 +68,14 @@ public class ImageSelectionTest {
 
   @Test
   public void cancelOrEmptyResultHasNoSelections() throws Exception {
-    var selection = new ImageSelection(2, 4, "photos");
+    var selection = new ImageSelection(1, 10, "photos");
     assertTrue(selection.parseResult(Activity.RESULT_CANCELED, new Intent().setData(A)).isEmpty());
     assertTrue(selection.parseResult(Activity.RESULT_OK, null).isEmpty());
   }
 
   @Test
   public void parsesDataAndClipDataInOrderWithoutDuplicateCopies() throws Exception {
-    var selection = new ImageSelection(2, 4, "photos");
+    var selection = new ImageSelection(1, 10, "photos");
     Intent intent = new Intent().setData(A);
     ClipData clip = ClipData.newRawUri("", A);
     clip.addItem(new ClipData.Item(B));
@@ -88,11 +89,12 @@ public class ImageSelectionTest {
 
   @Test
   public void countAndSchemeAreCheckedBeforeImport() throws Exception {
-    var selection = new ImageSelection(2, 4, "photos");
-    assertThrows(IOException.class, () -> selection.validate(List.of(A)));
-    selection.validate(List.of(A, B));
-    selection.validate(List.of(A, B, A, B));
-    assertThrows(IOException.class, () -> selection.validate(List.of(A, B, A, B, A)));
+    var selection = new ImageSelection(1, 10, "photos");
+    selection.validate(List.of(A));
+    selection.validate(List.of(A, B, A, B, A, B, A, B, A, B));
+    assertThrows(
+        IOException.class, () -> selection.validate(List.of(A, B, A, B, A, B, A, B, A, B, A)));
+    assertThrows(IOException.class, () -> new ImageSelection(2, 10, "photos").validate(List.of(A)));
     assertThrows(
         IOException.class, () -> new ImageSelection(1, 1, "files").validate(List.of(A, B)));
     assertThrows(
@@ -106,8 +108,8 @@ public class ImageSelectionTest {
   @Test
   public void rejectsInvalidClientOptions() {
     assertThrows(IOException.class, () -> new ImageSelection(2, 1, "photos"));
-    assertThrows(IOException.class, () -> new ImageSelection(1, 5, "photos"));
-    assertThrows(IOException.class, () -> new ImageSelection(0, 4, "files"));
-    assertThrows(IOException.class, () -> new ImageSelection(2, 4, "unknown"));
+    assertThrows(IOException.class, () -> new ImageSelection(1, 11, "photos"));
+    assertThrows(IOException.class, () -> new ImageSelection(0, 10, "files"));
+    assertThrows(IOException.class, () -> new ImageSelection(1, 10, "unknown"));
   }
 }

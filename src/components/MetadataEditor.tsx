@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import type { LocalImage, Metadata } from '../../shared/model';
 import { metadataSchema, imageMetadataSchema } from '../../shared/model';
 import { Modal } from './Modal';
@@ -19,16 +19,43 @@ export function MetadataEditor({
   const [draft, setDraft] = useState(metadata);
   const [screenshots, setScreenshots] = useState(images);
   const [error, setError] = useState('');
+  const formId = useId();
   return (
     <Modal
       title={readOnly ? 'Comparison details' : 'Edit comparison details'}
       onClose={onClose}
       wide
+      footer={
+        <>
+          {error && (
+            <p role="alert" className="error">
+              {error}
+            </p>
+          )}
+          <div className="modal-actions">
+            {readOnly ? (
+              <button type="button" onClick={onClose}>
+                Close
+              </button>
+            ) : (
+              <>
+                <button type="button" onClick={onClose}>
+                  Cancel
+                </button>
+                <button className="primary" type="submit" form={formId}>
+                  Save details
+                </button>
+              </>
+            )}
+          </div>
+        </>
+      }
     >
       <p className="muted">
         All fields are optional. Image dimensions are read from the original files.
       </p>
       <form
+        id={formId}
         onSubmit={(event) => {
           event.preventDefault();
           const parsed = metadataSchema.safeParse(draft);
@@ -122,27 +149,6 @@ export function MetadataEditor({
             />
           </label>
         </fieldset>
-        {error && (
-          <p role="alert" className="error">
-            {error}
-          </p>
-        )}
-        <div className="modal-actions">
-          {readOnly ? (
-            <button type="button" onClick={onClose}>
-              Close
-            </button>
-          ) : (
-            <>
-              <button type="button" onClick={onClose}>
-                Cancel
-              </button>
-              <button className="primary" type="submit">
-                Save details
-              </button>
-            </>
-          )}
-        </div>
       </form>
     </Modal>
   );

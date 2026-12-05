@@ -26,6 +26,7 @@ test('applies proportional geometry, physical pixel zoom and actual clipping in 
   const dialog = mismatch(page);
   await expect(dialog).toContainText('Image A 320 × 240');
   await expect(dialog).toContainText('Image B 160 × 240');
+  await expect(dialog).toContainText('You can change this anytime in Manage Images.');
   await expect(dialog.getByRole('radio', { name: 'Original Size' })).toBeChecked();
   await applyAlignment(page, 'Match Width');
   await expectAligned(page, 2);
@@ -79,7 +80,7 @@ test('applies proportional geometry, physical pixel zoom and actual clipping in 
   expect((await geometry(page)).a).toEqual(panned.a);
 });
 
-test('remembers choices and dismissal per pair across selectors, swaps, and reload', async ({
+test('prompts at most once per session, applies alignment across pairs, and resets on a new session', async ({
   page,
 }) => {
   const files = [
@@ -104,10 +105,10 @@ test('remembers choices and dismissal per pair across selectors, swaps, and relo
   await expectAligned(page, 2);
   await selectImage(page, 'B', 2);
   await expect(mismatch(page)).toHaveCount(0);
-  await changeAlignment(page, 'Match Width');
   await expectAligned(page, 1);
+  // Switching to another mismatched pair applies the session's alignment without re-prompting.
   await selectImage(page, 'B', 3);
-  await applyAlignment(page, 'Match Height');
+  await expect(mismatch(page)).toHaveCount(0);
   await expectAligned(page, 1.6);
   await selectImage(page, 'B', 1);
   await expect(mismatch(page)).toHaveCount(0);
@@ -122,16 +123,30 @@ test('remembers choices and dismissal per pair across selectors, swaps, and relo
   await expectAligned(page, 1.6);
   await expect(mismatch(page)).toHaveCount(0);
 
+  // Removing images (while keeping the session active) and switching pairs does not re-prompt.
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
   const manage = page.getByRole('dialog', { name: 'Your images' });
   await manage.getByRole('button', { name: 'Remove image B.png' }).click();
+  const addChooser = page.waitForEvent('filechooser');
+  await manage.getByRole('button', { name: 'Add images' }).click();
+  await (await addChooser).setFiles([imageFile('E.png', 1, 160, 120)]);
   await manage.getByRole('button', { name: 'Close dialog' }).click();
   await expectAligned(page, 1.6);
   await expect(mismatch(page)).toHaveCount(0);
-  await page.getByTestId('stage').focus();
-  await page.keyboard.press(']');
+  await selectImage(page, 'B', 3);
+  await expect(mismatch(page)).toHaveCount(0);
+  await expectAligned(page, 4);
+
+  // Replacing all images starts a brand-new session and prompts once again on mismatch.
+  await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
+  const replaceChooser = page.waitForEvent('filechooser');
+  await manage.getByRole('button', { name: 'Replace all images' }).click();
+  await (
+    await replaceChooser
+  ).setFiles([imageFile('NewA.png'), imageFile('NewB.png', 1, 320, 240)]);
+  await manage.getByRole('button', { name: 'Close dialog' }).click();
   await applyAlignment(page, 'Match Width');
-  await expectAligned(page, 3.2);
+  await expectAligned(page, 2);
 });
 
 test('renders visible pixels of very large layers and restores their positions', async ({

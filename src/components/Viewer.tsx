@@ -151,18 +151,27 @@ export function Viewer({
       touchContacts.current.clear();
     };
   }, [cancelPanning]);
-  const [a, b] = config.selected.map((index) => images[index]);
-  const { bounds, alignedB, relativeScale } = comparisonGeometry(a, b, alignment);
+  const singleImage = images.length < 2;
+  const a = images[config.selected[0]] ?? images[0];
+  const b = singleImage ? undefined : images[config.selected[1]];
+  const effectiveSide = !singleImage && config.mode === 'side';
+  const { bounds, alignedB, relativeScale } = b
+    ? comparisonGeometry(a, b, alignment)
+    : {
+        bounds: { width: a.width, height: a.height },
+        alignedB: { width: a.width, height: a.height },
+        relativeScale: 1,
+      };
   const panel = {
-    width: config.mode === 'side' ? (size.width - 1) / 2 : size.width,
+    width: effectiveSide ? (size.width - 1) / 2 : size.width,
     height: size.height,
   };
   const scale = scaleFor(config.view, panel, bounds, dpr);
   const scaledZoom = (zoom: number) =>
     `Image A: ${formatPhysicalZoom(zoom)}. Image B: ${formatPhysicalZoom(zoom * relativeScale)}.`;
   const zoomDescription = relativeScale === 1 ? undefined : scaledZoom(scale * dpr);
-  const latest = useRef({ config, panel, bounds, dpr });
-  latest.current = { config, panel, bounds, dpr };
+  const latest = useRef({ config, panel, bounds, dpr, singleImage, effectiveSide });
+  latest.current = { config, panel, bounds, dpr, singleImage, effectiveSide };
   const diagnosticFrame = useRef<DiagnosticData>({});
   const diagnosticCommit = useRef(0);
   const diagnosticPointers = useCallback(() => {
@@ -224,7 +233,10 @@ export function Viewer({
       stage: { ...size },
       panel: { ...panel },
       bounds: { ...bounds },
-      imageDimensions: [a, b].map((image) => ({ width: image.width, height: image.height })),
+      imageDimensions: (b ? [a, b] : [a]).map((image) => ({
+        width: image.width,
+        height: image.height,
+      })),
       renderedStyles: [
         ...stage.current!.querySelectorAll<HTMLImageElement>('.comparison-image'),
       ].map((image, index) => ({
@@ -345,14 +357,14 @@ export function Viewer({
       if (touchPinch.current && (pointers.current.size > 0 || touchContacts.current.size > 0))
         return;
       const {
-        config: current,
         panel: currentPanel,
         bounds: currentBounds,
         dpr: ratio,
+        effectiveSide: currentSide,
       } = latest.current;
       const rect = stage.current!.getBoundingClientRect();
       let x = event.clientX - rect.left;
-      const rightPanel = current.mode === 'side' && x > currentPanel.width;
+      const rightPanel = currentSide && x > currentPanel.width;
       if (rightPanel) x -= currentPanel.width + 1;
       const offset = {
         x: x - currentPanel.width / 2,
@@ -398,12 +410,18 @@ export function Viewer({
         event.altKey
       )
         return;
-      const { panel: currentPanel, bounds: currentBounds, dpr: ratio } = latest.current;
+      const {
+        panel: currentPanel,
+        bounds: currentBounds,
+        dpr: ratio,
+        singleImage: isSingle,
+      } = latest.current;
       const fit = () =>
         onChange((previous) => ({
           ...previous,
           view: { zoom: null, center: { x: currentBounds.width / 2, y: currentBounds.height / 2 } },
         }));
+      const comparisonKeys = ['s', 'v', 'x', '[', ']'];
       if (
         [
           '0',
@@ -413,17 +431,13 @@ export function Viewer({
           '+',
           '=',
           '-',
-          's',
-          'v',
-          'x',
           'f',
           '?',
           'ArrowLeft',
           'ArrowRight',
           'ArrowUp',
           'ArrowDown',
-          '[',
-          ']',
+          ...(isSingle ? [] : comparisonKeys),
         ].includes(event.key)
       )
         event.preventDefault();
@@ -447,9 +461,9 @@ export function Viewer({
             ),
           },
         }));
-      if (event.key === 's' || event.key === 'v')
+      if (!isSingle && (event.key === 's' || event.key === 'v'))
         onChange((previous) => ({ ...previous, mode: event.key === 's' ? 'split' : 'side' }));
-      if (event.key === 'x') onSwap();
+      if (!isSingle && event.key === 'x') onSwap();
       if (event.key === 'f') void toggleFullscreen();
       if (event.key === '?' && !comparisonFullscreen) onHelp();
       if (event.key.startsWith('Arrow')) {
@@ -466,7 +480,7 @@ export function Viewer({
           ),
         }));
       }
-      if (event.key === '[' || event.key === ']')
+      if (!isSingle && (event.key === '[' || event.key === ']'))
         onCycleImage(event.key === '[' ? 'previous' : 'next');
     };
     window.addEventListener('keydown', keyboard);
@@ -507,7 +521,7 @@ export function Viewer({
       };
       const rect = stage.current!.getBoundingClientRect();
       // Keep the panel selected when the second contact joined, even across the seam.
-      const panelOffset = config.mode === 'side' && pinchRightPanel.current ? panel.width + 1 : 0;
+      const panelOffset = effectiveSide && pinchRightPanel.current ? panel.width + 1 : 0;
       const localX = midpoint.x - rect.left - panelOffset;
       updateView((view) => {
         const oldScale = scaleFor(view, panel, bounds, dpr);
@@ -610,7 +624,7 @@ export function Viewer({
         const [first, second] = [...next.values()];
         const rect = event.currentTarget.getBoundingClientRect();
         pinchRightPanel.current =
-          config.mode === 'side' && (first.x + second.x) / 2 - rect.left > panel.width;
+          effectiveSide && (first.x + second.x) / 2 - rect.left > panel.width;
       }
     }
     const diagnosticEvent = gestureDiagnostics?.eventId(event.nativeEvent);
@@ -640,7 +654,7 @@ export function Viewer({
     );
   };
   const layer = (image: LocalImage, side: 'A' | 'B') => {
-    const panelOffset = config.mode === 'side' && side === 'B' ? panel.width + 1 : 0;
+    const panelOffset = effectiveSide && side === 'B' ? panel.width + 1 : 0;
     const origin = originFor(config.view, panel, scale, dpr, {
       x: size.x + panelOffset,
       y: size.y,
@@ -709,7 +723,7 @@ export function Viewer({
         data-scale={scale}
         data-zoom={config.view.zoom ?? 'fit'}
         style={
-          config.mode === 'split'
+          !singleImage && config.mode === 'split'
             ? ({ '--split-position': `${config.divider * 100}%` } as CSSProperties)
             : undefined
         }
@@ -749,7 +763,7 @@ export function Viewer({
             const [first, second] = [...pointers.current.values()];
             const rect = event.currentTarget.getBoundingClientRect();
             pinchRightPanel.current =
-              config.mode === 'side' && (first.x + second.x) / 2 - rect.left > panel.width;
+              effectiveSide && (first.x + second.x) / 2 - rect.left > panel.width;
           }
           if (gestureDiagnostics?.recording)
             gestureDiagnostics.record('pointer-down-handler', {
@@ -819,7 +833,9 @@ export function Viewer({
             endPointer(event.pointerId, 'lostpointercapture');
         }}
       >
-        {config.mode === 'split' ? (
+        {singleImage ? (
+          <div className="image-panel split-layer">{layer(a, 'A')}</div>
+        ) : config.mode === 'split' ? (
           <>
             <div
               className="image-panel split-layer"
@@ -831,7 +847,7 @@ export function Viewer({
               className="image-panel split-layer"
               style={{ clipPath: 'inset(0 0 0 var(--split-position))' }}
             >
-              {layer(b, 'B')}
+              {layer(b!, 'B')}
             </div>
             <div
               className="divider"
@@ -936,7 +952,7 @@ export function Viewer({
               className="image-panel side-layer"
               style={{ clipPath: `inset(0 0 0 ${((panel.width + 1) / size.width) * 100}%)` }}
             >
-              {layer(b, 'B')}
+              {layer(b!, 'B')}
             </div>
           </div>
         )}
@@ -944,15 +960,17 @@ export function Viewer({
           <b>A</b>
           {a.label}
         </span>
-        <span className="image-badge badge-b">
-          <b>B</b>
-          {b.label}
-        </span>
+        {b && (
+          <span className="image-badge badge-b">
+            <b>B</b>
+            {b.label}
+          </span>
+        )}
         <div className="inspection-toolbar" onDoubleClick={(event) => event.stopPropagation()}>
           <button
             className={config.view.zoom === null ? 'selected' : ''}
             onClick={() => setZoom(null)}
-            title="Fit both images (0)"
+            title={singleImage ? 'Fit image (0)' : 'Fit both images (0)'}
           >
             Fit
           </button>

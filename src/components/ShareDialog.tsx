@@ -224,11 +224,62 @@ export function ShareDialog({
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
+  const errorAlert = (verificationError || error) && (
+    <p className="error" role="alert">
+      {verificationError || error}
+    </p>
+  );
+  const publishFooter = !deleted && !published && (
+    <>
+      {errorAlert}
+      <div className="modal-actions">
+        {terminal && (
+          <button
+            disabled={busy}
+            onClick={() => {
+              attempt.current = undefined;
+              forceNew.current = true;
+              setTerminal(false);
+              setConsent(false);
+              setError(
+                'A new publication needs your consent. The previous recovery key is retained; an expired attempt may still have a public link.',
+              );
+            }}
+          >
+            Start a new publication
+          </button>
+        )}
+        {attempt.current && (
+          <button disabled={busy} onClick={() => void share(true)}>
+            Check publication result
+          </button>
+        )}
+        <button disabled={busy} onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          className="primary"
+          disabled={
+            busy ||
+            terminal ||
+            !consent ||
+            !health?.uploadsEnabled ||
+            (health.verificationRequired && !challenge)
+          }
+          onClick={() => void share()}
+        >
+          <Globe size={16} />
+          {busy ? 'Publishing original images…' : 'Publish comparison'}
+        </button>
+      </div>
+    </>
+  );
   return (
     <Modal
       title={published ? 'Share comparison' : 'Publish your comparison'}
       onClose={onClose}
       busy={busy}
+      footer={publishFooter || undefined}
     >
       {deleted ? (
         <div className="share-success">
@@ -325,6 +376,7 @@ export function ShareDialog({
               </div>
             )}
           </details>
+          {errorAlert}
         </>
       ) : (
         <>
@@ -377,52 +429,7 @@ export function ShareDialog({
               The site operator needs to configure verification before publishing.
             </p>
           )}
-          <div className="modal-actions">
-            {terminal && (
-              <button
-                disabled={busy}
-                onClick={() => {
-                  attempt.current = undefined;
-                  forceNew.current = true;
-                  setTerminal(false);
-                  setConsent(false);
-                  setError(
-                    'A new publication needs your consent. The previous recovery key is retained; an expired attempt may still have a public link.',
-                  );
-                }}
-              >
-                Start a new publication
-              </button>
-            )}
-            {attempt.current && (
-              <button disabled={busy} onClick={() => void share(true)}>
-                Check publication result
-              </button>
-            )}
-            <button disabled={busy} onClick={onClose}>
-              Cancel
-            </button>
-            <button
-              className="primary"
-              disabled={
-                busy ||
-                terminal ||
-                !consent ||
-                !health?.uploadsEnabled ||
-                (health.verificationRequired && !challenge)
-              }
-              onClick={() => void share()}
-            >
-              <Globe size={16} />
-              {busy ? 'Publishing original images…' : 'Publish comparison'}
-            </button>
-          </div>
         </>
-      )}
-      {(verificationError || error) && (
-        <p className="error" role="alert">
-          {verificationError || error}
-        </p>
       )}
     </Modal>
   );

@@ -8,6 +8,7 @@ import {
   ImagePlus,
   LoaderCircle,
   Pencil,
+  Plus,
   Share2,
   SplitSquareHorizontal,
   Upload,
@@ -31,7 +32,8 @@ import { DesktopImageName } from './components/DesktopImageName';
 import { useAnchoredPopover } from './components/useAnchoredPopover';
 import { GestureDiagnostics } from './components/GestureDiagnostics';
 import { InstallationHelp } from './components/InstallationHelp';
-import { Modal } from './components/Modal';
+import { Modal, ModalCustomScrollbarContext } from './components/Modal';
+import { ScrollableUploadList } from './components/ScrollableUploadList';
 import { MetadataEditor } from './components/MetadataEditor';
 import { readDeletionKey, ShareDialog, type Published } from './components/ShareDialog';
 import { PublicationRecoveryDialog } from './components/PublicationRecoveryDialog';
@@ -78,6 +80,10 @@ const defaultLabel = (image: LocalImage) =>
   image.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot';
 
 const noChoices: AlignmentChoices = [];
+const ANDROID_IMAGE_SOURCES: { value: AndroidImageSource; label: string }[] = [
+  { value: 'photos', label: 'Photos — system Photo Picker' },
+  { value: 'files', label: 'Files — document picker' },
+];
 
 function AndroidThumbnail({
   id,
@@ -297,7 +303,7 @@ export default function App({
   const latestSession = useRef(snapshot);
   latestSession.current = snapshot;
   useEffect(() => {
-    if (!restored || loading || route || readOnly || images.length < 2) return;
+    if (!restored || loading || route || readOnly || images.length === 0) return;
     const save = () => {
       const current = latestSession.current;
       if (
@@ -363,7 +369,7 @@ export default function App({
     readOnly,
   ]);
   useEffect(() => {
-    if (restored && !loading && minimalist && images.length < 2) void onSetMinimalist?.(false);
+    if (restored && !loading && minimalist && images.length === 0) void onSetMinimalist?.(false);
   }, [images.length, restored, loading, minimalist, onSetMinimalist]);
   const fileInput = useRef<HTMLInputElement>(null);
   const uploadAction = useRef<UploadAction>({ kind: 'all' });
@@ -449,18 +455,7 @@ export default function App({
     savingImages.current = true;
     try {
       if (android) {
-        const draft = nextImages.length === 1 ? nextImages[0] : undefined;
-        const result = await android.saveAndroidSession(
-          draft
-            ? {
-                images: [],
-                config: initialConfig,
-                metadata: emptyMetadata(),
-                alignmentChoices: noChoices,
-              }
-            : nextSession,
-          draft,
-        );
+        const result = await android.saveAndroidSession(nextSession);
         if (result.warning) setError(result.warning);
         setRestored(true);
       } else {
@@ -493,8 +488,7 @@ export default function App({
     const nextChoices = retainChoices(alignmentChoices, nextImages);
     let nextConfig = initialConfig;
     if (nextImages.length === 1) {
-      // Keep the other comparison settings while the user fills the draft.
-      nextConfig = { ...config, selected: initialConfig.selected };
+      nextConfig = selectImages(config, nextImages, [0, 0], nextChoices, true, false);
     } else if (nextImages.length >= 2) {
       const [a, b] = config.selected.map((i) => nextImages.indexOf(images[i]));
       // Keep any surviving selection in its slot; fill a vacant slot with the first free image.
@@ -518,6 +512,11 @@ export default function App({
         nextChoices,
         index === undefined && restoreFocus,
       );
+      if (index !== undefined && nextImages.length === 0) {
+        focusAfterRemoval.current = null;
+        focusAfterClose.current = true;
+        setModal(null);
+      }
       return true;
     } catch (reason) {
       focusAfterRemoval.current = null;
@@ -527,13 +526,13 @@ export default function App({
       setLoading(false);
     }
   };
-  const closeManageImages = async () => {
-    if (loading || (images.length === 1 && !(await removeImages(undefined, false)))) return;
+  const closeManageImages = () => {
+    if (loading) return;
     focusAfterClose.current = true;
     setModal(null);
   };
   const closeAndroidModal = useEffectEvent(() => {
-    if (modal === 'upload') void closeManageImages();
+    if (modal === 'upload') closeManageImages();
     else if (modal === 'alignment') closeAlignment();
     else if (modal === 'help' || modal === 'upload-help') closeHelp();
     else if (modal === 'upload-privacy') closePrivacy();
@@ -552,9 +551,8 @@ export default function App({
     });
     const listener = android.app.addListener('backButton', () => {
       if (loading) return;
-      if (modal) closeAndroidModal();
-      else if (phonePopovers.length > 0)
-        document.getElementById(phonePopovers.at(-1)!)?.hidePopover();
+      if (phonePopovers.length > 0) document.getElementById(phonePopovers.at(-1)!)?.hidePopover();
+      else if (modal) closeAndroidModal();
       else if (minimalist) void onSetMinimalist?.(false);
       else if (compactLayout && imagePanelOpen) setImagePanelOpen(false);
     });
@@ -581,7 +579,7 @@ export default function App({
       void android
         .pickOriginals(
           replacingAll ? MAX_IMAGES : action.kind === 'one' ? 1 : MAX_IMAGES - images.length,
-          replacingAll ? 2 : 1,
+          1,
           source,
         )
         .then((selected) => upload(selected, action))
@@ -603,15 +601,16 @@ export default function App({
       : action.kind === 'one'
         ? 1
         : MAX_IMAGES - images.length;
-    const minimum = replacingAll ? 2 : 1;
-    if (files.length < minimum || files.length > maximum) {
+    if (files.length > maximum) {
       if (android) await android.discardOriginals(files as LocalImage[]);
       setError(
         replacingAll
-          ? 'Select two to four images for a comparison.'
+          ? `Select up to ${MAX_IMAGES} images.`
           : action.kind === 'one'
             ? 'Choose one replacement image.'
-            : 'A comparison can contain up to four images.',
+            : maximum === 0
+              ? `A session can contain up to ${MAX_IMAGES} images. Remove an image to add another.`
+              : `You can add up to ${maximum} more ${maximum === 1 ? 'image' : 'images'} (up to ${MAX_IMAGES} total).`,
       );
       return;
     }
@@ -637,9 +636,21 @@ export default function App({
           : [...images, ...loaded];
       const nextChoices = replacingAll ? noChoices : retainChoices(alignmentChoices, nextImages);
       const nextConfig = replacingAll
-        ? selectImages(initialConfig, nextImages, initialConfig.selected, nextChoices, true)
+        ? selectImages(
+            initialConfig,
+            nextImages,
+            nextImages.length >= 2 ? initialConfig.selected : [0, 0],
+            nextChoices,
+            true,
+          )
         : images.length < 2
-          ? selectImages(config, nextImages, initialConfig.selected, nextChoices, true)
+          ? selectImages(
+              config,
+              nextImages,
+              nextImages.length >= 2 ? [0, 1] : [0, 0],
+              nextChoices,
+              true,
+            )
           : action.kind === 'one' && config.selected.includes(action.index)
             ? selectImages(config, nextImages, config.selected, nextChoices, true)
             : config;
@@ -686,6 +697,7 @@ export default function App({
   const select = useCallback(
     (slot: 0 | 1, index: number | 'next' | 'previous') =>
       setConfig((previous) => {
+        if (images.length < 2) return previous;
         const nextIndex =
           typeof index === 'number'
             ? index
@@ -707,18 +719,20 @@ export default function App({
   );
   const swap = useCallback(
     () =>
-      setConfig((previous) =>
-        selectImages(
+      setConfig((previous) => {
+        if (images.length < 2) return previous;
+        return selectImages(
           previous,
           images,
           [previous.selected[1], previous.selected[0]],
           alignmentChoices,
           false,
-        ),
-      ),
+        );
+      }),
     [images, alignmentChoices],
   );
-  const ready = images.length >= 2;
+  const hasImages = images.length >= 1;
+  const canCompare = images.length >= 2;
   const pair = imagePair(images, config.selected);
   const [imageA, imageB] = config.selected.map((index) => images[index]);
   const choice = choiceFor(alignmentChoices, pair);
@@ -735,10 +749,7 @@ export default function App({
   const setAlignment = (mode: AlignmentMode) => {
     if (!pair || choice?.mode === mode) return;
     setConfig((previous) => changeAlignment(previous, imageA, imageB, alignment, mode));
-    setAlignmentChoices((previous) => [
-      ...previous.filter((entry) => entry !== choiceFor(previous, pair)),
-      { pair, mode },
-    ]);
+    setAlignmentChoices([{ pair, mode }]);
   };
   const closeAlignment = (mode = alignment) => {
     setAlignment(mode);
@@ -759,13 +770,13 @@ export default function App({
     };
   }, [portraitPanelEdges, installedAndroidFullscreen]);
   useLayoutEffect(() => {
-    if (phonePortrait && ready && !minimalist && imagePanel.current)
+    if (phonePortrait && hasImages && !minimalist && imagePanel.current)
       return observePortraitImagePanel?.(imagePanel.current);
-  }, [phonePortrait, ready, minimalist, observePortraitImagePanel]);
+  }, [phonePortrait, hasImages, minimalist, observePortraitImagePanel]);
   const phonePanel = useAnchoredPopover(
     'below',
     onPhonePopoverChange,
-    phoneLandscape && ready && !minimalist,
+    phoneLandscape && hasImages && !minimalist,
   );
   const openAlignment = useEffectEvent(() => {
     if (phonePanel.isOpen()) phonePanel.dismiss(true);
@@ -795,7 +806,7 @@ export default function App({
       document.fonts.removeEventListener('loadingdone', update);
       row.removeAttribute('data-fit-icons');
     };
-  }, [phonePortrait, minimalist, ready]);
+  }, [phonePortrait, minimalist, hasImages]);
   const manifest = {
     images: images.map((image) => ({ label: image.label, metadata: image.metadata })),
     metadata,
@@ -804,11 +815,13 @@ export default function App({
   const shareControl = localSharingTest && (
     <button
       onClick={() => setModal('share')}
-      disabled={loading || images.some((image) => !image.label.trim())}
+      disabled={loading || !canCompare || images.some((image) => !image.label.trim())}
       title={
-        images.some((image) => !image.label.trim())
-          ? 'Give each image a label before sharing.'
-          : 'Create or copy a public comparison link'
+        !canCompare
+          ? 'Add a second image before sharing.'
+          : images.some((image) => !image.label.trim())
+            ? 'Give each image a label before sharing.'
+            : 'Create or copy a public comparison link'
       }
     >
       <Share2 size={16} />
@@ -825,660 +838,768 @@ export default function App({
     </div>
   );
   return (
-    <div
-      className={`app ${ready ? 'has-images' : ''}${ANDROID_MODE ? ' android-app' : ' web-app'} ${presentationClasses(presentation)}${className ? ` ${className}` : ''}${portraitPanelEdges ? ' portrait-panel-edges' : ''}`}
-      onKeyDown={(event) => {
-        if (
-          compactWeb &&
-          !phone &&
-          imagePanelOpen &&
-          !modal &&
-          event.key === 'Escape' &&
-          !document.querySelector('dialog[open]')
-        ) {
+    <ModalCustomScrollbarContext.Provider value={Boolean(phone) || ANDROID_MODE}>
+      <div
+        className={`app ${hasImages ? 'has-images' : ''}${ANDROID_MODE ? ' android-app' : ' web-app'} ${presentationClasses(presentation)}${className ? ` ${className}` : ''}${portraitPanelEdges ? ' portrait-panel-edges' : ''}`}
+        onKeyDown={(event) => {
+          if (
+            compactWeb &&
+            !phone &&
+            imagePanelOpen &&
+            !modal &&
+            event.key === 'Escape' &&
+            !document.querySelector('dialog[open]')
+          ) {
+            event.preventDefault();
+            setImagePanelOpen(false);
+            imagePanelToggle.current?.focus({ preventScroll: true });
+          }
+        }}
+        onDragEnter={(event) => {
+          if (ANDROID_MODE || !event.dataTransfer.types.includes('Files')) return;
           event.preventDefault();
-          setImagePanelOpen(false);
-          imagePanelToggle.current?.focus({ preventScroll: true });
-        }
-      }}
-      onDragEnter={(event) => {
-        if (ANDROID_MODE || !event.dataTransfer.types.includes('Files')) return;
-        event.preventDefault();
-        dragDepth.current++;
-        setDragging(true);
-      }}
-      onDragOver={(event) => {
-        if (event.dataTransfer.types.includes('Files')) event.preventDefault();
-      }}
-      onDragLeave={(event) => {
-        event.preventDefault();
-        dragDepth.current--;
-        if (dragDepth.current <= 0) setDragging(false);
-      }}
-      onDrop={(event) => {
-        event.preventDefault();
-        if (ANDROID_MODE) return;
-        dragDepth.current = 0;
-        setDragging(false);
-        if (!loading)
-          void upload([...event.dataTransfer.files], {
-            kind: (ready || managing) && !readOnly ? 'add' : 'all',
-          });
-      }}
-    >
-      <input
-        className="sr-only"
-        type="file"
-        disabled={ANDROID_MODE}
-        tabIndex={-1}
-        accept="image/png,image/jpeg,image/webp"
-        multiple
-        ref={fileInput}
-        data-testid="file-input"
-        aria-label="Choose comparison images"
-        onChange={(event) =>
-          void upload([...(event.currentTarget.files || [])], uploadAction.current)
-        }
-      />
-      <header className="app-header">
-        <h1>
-          <span className="brand-mark" aria-hidden="true">
-            <span />
-          </span>
-          <span className="brand-name">Upscale Compare</span>
-        </h1>
-        {ready && (
-          <div className="header-controls" ref={headerControls}>
-            <div className="mode-controls">
-              {!phonePortrait && <span className="eyebrow">MODE</span>}
-              <div className="segmented" role="group" aria-label="Comparison mode">
+          dragDepth.current++;
+          setDragging(true);
+        }}
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes('Files')) event.preventDefault();
+        }}
+        onDragLeave={(event) => {
+          event.preventDefault();
+          dragDepth.current--;
+          if (dragDepth.current <= 0) setDragging(false);
+        }}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (ANDROID_MODE) return;
+          dragDepth.current = 0;
+          setDragging(false);
+          if (!loading)
+            void upload([...event.dataTransfer.files], {
+              kind: (hasImages || managing) && !readOnly ? 'add' : 'all',
+            });
+        }}
+      >
+        <input
+          className="sr-only"
+          type="file"
+          disabled={ANDROID_MODE}
+          tabIndex={-1}
+          accept="image/png,image/jpeg,image/webp"
+          multiple
+          ref={fileInput}
+          data-testid="file-input"
+          aria-label="Choose comparison images"
+          onChange={(event) =>
+            void upload([...(event.currentTarget.files || [])], uploadAction.current)
+          }
+        />
+        <header className="app-header">
+          <h1>
+            <span className="brand-mark" aria-hidden="true">
+              <span />
+            </span>
+            <span className="brand-name">Upscale Compare</span>
+          </h1>
+          {hasImages && (
+            <div className="header-controls" ref={headerControls}>
+              <div className="mode-controls">
+                {!phonePortrait && <span className="eyebrow">MODE</span>}
+                <div className="segmented" role="group" aria-label="Comparison mode">
+                  <button
+                    aria-label="Split Screen"
+                    aria-pressed={config.mode === 'split'}
+                    className={config.mode === 'split' ? 'active' : ''}
+                    disabled={!canCompare}
+                    onClick={() => setConfig((previous) => ({ ...previous, mode: 'split' }))}
+                  >
+                    <SplitSquareHorizontal size={16} aria-hidden="true" />
+                    <span>Split Screen</span>
+                  </button>
+                  <button
+                    aria-label="Side-by-Side"
+                    aria-pressed={config.mode === 'side'}
+                    className={config.mode === 'side' ? 'active' : ''}
+                    disabled={!canCompare}
+                    onClick={() => setConfig((previous) => ({ ...previous, mode: 'side' }))}
+                  >
+                    <Columns2 size={16} aria-hidden="true" />
+                    <span>Side-by-Side</span>
+                  </button>
+                </div>
+              </div>
+              <div className="header-actions">
+                {(phoneLandscape || (!phone && presentation.edgeToEdge)) && (
+                  <button
+                    {...(phoneLandscape
+                      ? {
+                          ...phonePanel.triggerProps,
+                          onClick: (event: React.MouseEvent) => {
+                            if (event.detail === 0 && !phonePanel.isOpen())
+                              phonePanel.focusWhenOpen((popup) =>
+                                popup.querySelector('button')?.focus(),
+                              );
+                          },
+                        }
+                      : {
+                          ref: imagePanelToggle,
+                          'aria-expanded': compactLayout && imagePanelOpen,
+                          'aria-controls': 'image-controls',
+                          onClick: () => setImagePanelOpen((open) => !open),
+                        })}
+                    className="images-toggle"
+                    aria-label="Image controls"
+                  >
+                    <ChevronDown size={17} />
+                    <span>Images</span>
+                  </button>
+                )}
+                {!compactWeb && shareControl}
                 <button
-                  aria-label="Split Screen"
-                  aria-pressed={config.mode === 'split'}
-                  className={config.mode === 'split' ? 'active' : ''}
-                  onClick={() => setConfig((previous) => ({ ...previous, mode: 'split' }))}
+                  ref={manageTrigger}
+                  className="primary"
+                  aria-label="Manage Images"
+                  onClick={() => setModal('upload')}
+                  disabled={loading}
                 >
-                  <SplitSquareHorizontal size={16} aria-hidden="true" />
-                  <span>Split Screen</span>
-                </button>
-                <button
-                  aria-label="Side-by-Side"
-                  aria-pressed={config.mode === 'side'}
-                  className={config.mode === 'side' ? 'active' : ''}
-                  onClick={() => setConfig((previous) => ({ ...previous, mode: 'side' }))}
-                >
-                  <Columns2 size={16} aria-hidden="true" />
-                  <span>Side-by-Side</span>
+                  <ImagePlus size={17} aria-hidden="true" />
+                  <span>Manage Images</span>
                 </button>
               </div>
             </div>
-            <div className="header-actions">
-              {(phoneLandscape || (!phone && presentation.edgeToEdge)) && (
-                <button
-                  {...(phoneLandscape
-                    ? {
-                        ...phonePanel.triggerProps,
-                        onClick: (event: React.MouseEvent) => {
-                          if (event.detail === 0 && !phonePanel.isOpen())
-                            phonePanel.focusWhenOpen((popup) =>
-                              popup.querySelector('button')?.focus(),
-                            );
-                        },
-                      }
-                    : {
-                        ref: imagePanelToggle,
-                        'aria-expanded': compactLayout && imagePanelOpen,
-                        'aria-controls': 'image-controls',
-                        onClick: () => setImagePanelOpen((open) => !open),
-                      })}
-                  className="images-toggle"
-                  aria-label="Image controls"
-                >
-                  <ChevronDown size={17} />
-                  <span>Images</span>
-                </button>
-              )}
-              {!compactWeb && shareControl}
-              <button
-                ref={manageTrigger}
-                className="primary"
-                aria-label="Manage Images"
-                onClick={() => setModal('upload')}
-                disabled={loading}
+          )}
+        </header>
+        {hasImages ? (
+          <main className="comparison-layout">
+            <Viewer
+              presentation={presentation}
+              fullscreenOverride={onSetMinimalist ? minimalist : undefined}
+              onToggleFullscreen={onSetMinimalist ? () => onSetMinimalist(!minimalist) : undefined}
+              renderFullscreenControl={renderFullscreenControl}
+              minimalistExitLabel={minimalistExitLabel}
+              onImageError={
+                ANDROID_MODE
+                  ? () =>
+                      setError(
+                        'The original could not be displayed. The file may be damaged or WebView may have run out of image memory. Original bytes have not been changed.',
+                      )
+                  : undefined
+              }
+              images={images}
+              config={config}
+              alignment={alignment}
+              onChange={updateConfig}
+              onSwap={swap}
+              onCycleImage={(direction) => select(0, direction)}
+              onMetadata={details}
+              onHelp={help}
+              onPhonePopoverChange={onPhonePopoverChange}
+            />
+            {(!phone || !minimalist) && (
+              <div
+                key={phone ?? 'default'}
+                {...(phoneLandscape
+                  ? { ...phonePanel.popupProps, role: 'group', 'aria-label': 'Image controls' }
+                  : { id: 'image-controls', ref: imagePanel })}
+                className={`image-selection-bar${
+                  phoneLandscape
+                    ? ' anchored-popover phone-images-popover'
+                    : phonePortrait
+                      ? ' phone-image-controls'
+                      : imagePanelOpen
+                        ? ' image-panel-open'
+                        : ''
+                }${desktopImageControls ? ' desktop-image-controls' : ''}`}
               >
-                <ImagePlus size={17} aria-hidden="true" />
-                <span>Manage Images</span>
-              </button>
-            </div>
-          </div>
-        )}
-      </header>
-      {ready ? (
-        <main className="comparison-layout">
-          <Viewer
-            presentation={presentation}
-            fullscreenOverride={onSetMinimalist ? minimalist : undefined}
-            onToggleFullscreen={onSetMinimalist ? () => onSetMinimalist(!minimalist) : undefined}
-            renderFullscreenControl={renderFullscreenControl}
-            minimalistExitLabel={minimalistExitLabel}
-            onImageError={
-              ANDROID_MODE
-                ? () =>
-                    setError(
-                      'The original could not be displayed. The file may be damaged or WebView may have run out of image memory. Original bytes have not been changed.',
-                    )
-                : undefined
-            }
-            images={images}
-            config={config}
-            alignment={alignment}
-            onChange={updateConfig}
-            onSwap={swap}
-            onCycleImage={(direction) => select(0, direction)}
-            onMetadata={details}
-            onHelp={help}
-            onPhonePopoverChange={onPhonePopoverChange}
-          />
-          {(!phone || !minimalist) && (
-            <div
-              key={phone ?? 'default'}
-              {...(phoneLandscape
-                ? { ...phonePanel.popupProps, role: 'group', 'aria-label': 'Image controls' }
-                : { id: 'image-controls', ref: imagePanel })}
-              className={`image-selection-bar${
-                phoneLandscape
-                  ? ' anchored-popover phone-images-popover'
-                  : phonePortrait
-                    ? ' phone-image-controls'
-                    : imagePanelOpen
-                      ? ' image-panel-open'
-                      : ''
-              }${desktopImageControls ? ' desktop-image-controls' : ''}`}
-            >
-              {([0, 1] as const).map((slot) => {
-                const index = config.selected[slot],
-                  image = images[index];
-                const letter = slot === 0 ? 'A' : 'B';
-                if (phone) {
-                  return (
-                    <div className={`phone-image-slot selector-${slot}`} key={slot}>
-                      <ChoiceMenu
-                        label={`Select image ${letter}`}
-                        menuLabel={`Image ${letter} screenshots`}
-                        value={
-                          <>
-                            <span className="phone-image-label">{image.label || image.name}</span>
-                            <span className="file-info">
-                              {image.width} × {image.height}
+                {([0, 1] as const).map((slot) => {
+                  const letter = slot === 0 ? 'A' : 'B';
+                  if (slot === 1 && !canCompare) {
+                    if (phone) {
+                      return (
+                        <div className="phone-image-slot selector-1" key={slot}>
+                          <button
+                            type="button"
+                            className="phone-image-trigger phone-quick-add"
+                            disabled={loading}
+                            onClick={() => {
+                              if (phoneLandscape && phonePanel.isOpen()) phonePanel.dismiss();
+                              requestFiles({ kind: 'add' });
+                            }}
+                          >
+                            <span className="slot-letter slot-1" aria-hidden="true">
+                              B
                             </span>
-                          </>
-                        }
-                        badge={
-                          <span className={`slot-letter slot-${slot}`} aria-hidden="true">
-                            {letter}
-                          </span>
-                        }
-                        choices={imageChoices}
-                        selected={index}
-                        triggerClass="phone-image-trigger"
-                        menuClass="phone-image-choices"
-                        onSelect={(index) => select(slot, index)}
-                        onOpenChange={onPhonePopoverChange}
-                      />
-                    </div>
-                  );
-                }
-                return (
-                  <div className={`image-selector selector-${slot}`} key={slot}>
-                    <span className={`slot-letter slot-${slot}`}>{slot === 0 ? 'A' : 'B'}</span>
-                    <div className="image-selector-fields">
-                      {desktopImageControls ? (
-                        <DesktopImageName
-                          slot={letter}
-                          imageUrl={image.url}
-                          label={image.label || image.name}
+                            <span className="phone-quick-add-label">
+                              <Plus size={14} aria-hidden="true" />
+                              <span>Add image</span>
+                            </span>
+                          </button>
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="image-selector selector-1 slot-add" key={slot}>
+                        <span className="slot-letter slot-1" aria-hidden="true">
+                          B
+                        </span>
+                        <button
+                          type="button"
+                          className="quick-add-button"
+                          disabled={loading}
+                          onClick={() => requestFiles({ kind: 'add' })}
+                        >
+                          <Plus size={15} aria-hidden="true" />
+                          <span>Add image</span>
+                        </button>
+                      </div>
+                    );
+                  }
+                  const index = config.selected[slot],
+                    image = images[index];
+                  if (phone) {
+                    return (
+                      <div className={`phone-image-slot selector-${slot}`} key={slot}>
+                        <ChoiceMenu
+                          label={`Select image ${letter}`}
+                          menuLabel={`Image ${letter} screenshots`}
+                          value={
+                            <>
+                              <span className="phone-image-label">{image.label || image.name}</span>
+                              <span className="file-info">
+                                {image.width} × {image.height}
+                              </span>
+                            </>
+                          }
+                          badge={
+                            <span className={`slot-letter slot-${slot}`} aria-hidden="true">
+                              {letter}
+                            </span>
+                          }
                           choices={imageChoices}
                           selected={index}
-                          onSelect={(value) => select(slot, value)}
-                          onRename={
-                            readOnly
-                              ? undefined
-                              : (draft) => {
-                                  const label = draft.trim() ? draft : defaultLabel(image);
-                                  if (label !== image.label) editLabel(index, label);
-                                }
-                          }
+                          triggerClass="phone-image-trigger"
+                          menuClass="phone-image-choices"
+                          onSelect={(index) => select(slot, index)}
+                          onOpenChange={onPhonePopoverChange}
+                          customScrollbar
                         />
-                      ) : (
-                        <label className="select-image">
-                          <span className="sr-only">Image {letter}</span>
-                          <select
-                            aria-label={`Select image ${letter}`}
-                            value={index}
-                            onChange={(event) => select(slot, Number(event.target.value))}
-                          >
-                            {images.map((item, i) => (
-                              <option value={i} key={i}>
-                                {item.label || item.name}
-                              </option>
-                            ))}
-                          </select>
-                          <ChevronDown size={13} />
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className={`image-selector selector-${slot}`} key={slot}>
+                      <span className={`slot-letter slot-${slot}`}>{slot === 0 ? 'A' : 'B'}</span>
+                      <div className="image-selector-fields">
+                        {desktopImageControls ? (
+                          <DesktopImageName
+                            slot={letter}
+                            imageUrl={image.url}
+                            label={image.label || image.name}
+                            choices={imageChoices}
+                            selected={index}
+                            onSelect={(value) => select(slot, value)}
+                            onRename={
+                              readOnly
+                                ? undefined
+                                : (draft) => {
+                                    const label = draft.trim() ? draft : defaultLabel(image);
+                                    if (label !== image.label) editLabel(index, label);
+                                  }
+                            }
+                          />
+                        ) : (
+                          <label className="select-image">
+                            <span className="sr-only">Image {letter}</span>
+                            <select
+                              aria-label={`Select image ${letter}`}
+                              value={index}
+                              onChange={(event) => select(slot, Number(event.target.value))}
+                            >
+                              {images.map((item, i) => (
+                                <option value={i} key={i}>
+                                  {item.label || item.name}
+                                </option>
+                              ))}
+                            </select>
+                            <ChevronDown size={13} />
+                          </label>
+                        )}
+                        <span className="file-info">
+                          {image.width} × {image.height}
+                          <span>
+                            {' '}
+                            · {formatBytes(image.size)} · {image.type.split('/')[1].toUpperCase()}
+                          </span>
+                        </span>
+                      </div>
+                      {!desktopImageControls && !readOnly && (
+                        <label className="rename-label" title="Customize screenshot label">
+                          <Pencil size={13} />
+                          {labelEditor(image, index, `Label for image ${slot === 0 ? 'A' : 'B'}`)}
                         </label>
                       )}
-                      <span className="file-info">
-                        {image.width} × {image.height}
-                        <span>
-                          {' '}
-                          · {formatBytes(image.size)} · {image.type.split('/')[1].toUpperCase()}
-                        </span>
-                      </span>
                     </div>
-                    {!desktopImageControls && !readOnly && (
-                      <label className="rename-label" title="Customize screenshot label">
-                        <Pencil size={13} />
-                        {labelEditor(image, index, `Label for image ${slot === 0 ? 'A' : 'B'}`)}
-                      </label>
-                    )}
+                  );
+                })}
+                <button
+                  className="swap-button icon-button"
+                  aria-label="Swap images"
+                  title={canCompare ? 'Swap A and B (X)' : 'Add a second image to swap'}
+                  disabled={!canCompare}
+                  onClick={swap}
+                >
+                  <ArrowLeftRight size={16} />
+                  {phoneLandscape && <span>Swap images</span>}
+                </button>
+                {compactWeb && (localSharingTest || publishedNotice) && (
+                  <div className="image-panel-publication">
+                    {shareControl}
+                    {publishedNotice}
                   </div>
-                );
-              })}
+                )}
+              </div>
+            )}
+            {!compactWeb && publishedNotice}
+          </main>
+        ) : !managing ? (
+          <main className="landing">
+            <div className="upload-center">
               <button
-                className="swap-button icon-button"
-                aria-label="Swap images"
-                title="Swap A and B (X)"
-                onClick={swap}
+                ref={manageTrigger}
+                className="primary upload-hero"
+                onClick={() => requestFiles({ kind: 'all' }, 'photos')}
+                disabled={loading}
               >
-                <ArrowLeftRight size={16} />
-                {phoneLandscape && <span>Swap images</span>}
+                <Upload size={23} strokeWidth={1.6} />
+                Upload Images
               </button>
-              {compactWeb && (localSharingTest || publishedNotice) && (
-                <div className="image-panel-publication">
-                  {shareControl}
-                  {publishedNotice}
-                </div>
-              )}
+              <p>
+                {ANDROID_MODE ? (
+                  <>
+                    Choose up to {MAX_IMAGES} screenshots to compare
+                    <br />
+                    <button
+                      className="text-button"
+                      disabled={loading}
+                      onClick={() => requestFiles({ kind: 'all' }, 'files')}
+                    >
+                      Browse files instead
+                    </button>
+                  </>
+                ) : (
+                  `Drop up to ${MAX_IMAGES} screenshots here to compare`
+                )}
+              </p>
+              <span className="landing-hint">
+                {ANDROID_MODE
+                  ? 'PNG recommended · Original quality'
+                  : 'PNG recommended · Original quality · Images stay in this browser'}
+              </span>
             </div>
-          )}
-          {!compactWeb && publishedNotice}
-        </main>
-      ) : !managing ? (
-        <main className="landing">
-          <div className="upload-center">
-            <button
-              ref={manageTrigger}
-              className="primary upload-hero"
-              onClick={() => requestFiles({ kind: 'all' }, 'photos')}
-              disabled={loading}
-            >
-              <Upload size={23} strokeWidth={1.6} />
-              Upload Images
-            </button>
-            <p>
-              {ANDROID_MODE ? (
-                <>
-                  Choose 2–4 screenshots to compare
-                  <br />
-                  <button
-                    className="text-button"
-                    disabled={loading}
-                    onClick={() => requestFiles({ kind: 'all' }, 'files')}
-                  >
-                    Browse files instead
-                  </button>
-                </>
-              ) : (
-                'Drop 2–4 screenshots here to compare'
+            <footer className="landing-footer">
+              {!ANDROID_MODE && !phone && (
+                <button className="text-button" onClick={() => setModal('privacy')}>
+                  Your images stay in this browser.
+                </button>
               )}
-            </p>
-            <span className="landing-hint">
-              PNG recommended · Original quality ·{' '}
-              {ANDROID_MODE ? 'Images stay on this device' : 'Images stay in this browser'}
-            </span>
-          </div>
-          <footer className="landing-footer">
-            <button className="text-button" onClick={() => setModal('privacy')}>
-              {ANDROID_MODE
-                ? 'Your images stay on this device.'
-                : 'Your images stay in this browser.'}
+              {phone && (
+                <button ref={phoneHelpButton} className="text-button phone-help" onClick={help}>
+                  Help &amp; About
+                </button>
+              )}
+              <a href={SOURCE} target="_blank" rel="noreferrer">
+                <Github size={14} />
+                Open source · AGPL-3.0
+              </a>
+            </footer>
+          </main>
+        ) : null}
+        {localSharingTest && pendingCount > 0 && (
+          <aside className="recovery-notice">
+            <button onClick={() => setModal('recovery')}>
+              Recover publication ({pendingCount})
             </button>
-            {phone && (
-              <button ref={phoneHelpButton} className="text-button phone-help" onClick={help}>
-                Help &amp; About
-              </button>
-            )}
-            <a href={SOURCE} target="_blank" rel="noreferrer">
-              <Github size={14} />
-              Open source · AGPL-3.0
-            </a>
-          </footer>
-        </main>
-      ) : null}
-      {localSharingTest && pendingCount > 0 && (
-        <aside className="recovery-notice">
-          <button onClick={() => setModal('recovery')}>Recover publication ({pendingCount})</button>
-        </aside>
-      )}
-      {modal === 'recovery' && localSharingTest && (
-        <PublicationRecoveryDialog onClose={() => setModal(null)} />
-      )}
-      {loading && !managing && (
-        <div className="loading-indicator" role="status">
-          <LoaderCircle size={17} className="spinner" />
-          {route ? 'Opening comparison…' : 'Loading original images…'}
-        </div>
-      )}
-      {error && !managing && (
-        <div className="toast" role="alert">
-          <span>{error}</span>
-          <button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
-            <X size={16} />
-          </button>
-        </div>
-      )}
-      {storageError && !managing && !error && (
-        <div className="toast storage-toast" role="alert">
-          <span>{storageError}</span>
-          <button
-            className="icon-button"
-            aria-label="Dismiss error"
-            onClick={() => setStorageError('')}
-          >
-            <X size={16} />
-          </button>
-        </div>
-      )}
-      {dragging && (
-        <div className="drop-overlay">
-          <Upload size={35} />
-          <h2>Drop your screenshots</h2>
-          <p>
-            {(ready || managing) && !readOnly
-              ? 'Add images to this comparison · Up to 4 total'
-              : '2–4 images · PNG, JPEG, or WebP'}
-          </p>
-        </div>
-      )}
-      {managing && (
-        <Modal
-          title={readOnly ? 'Start your own comparison' : 'Your images'}
-          onClose={() => void closeManageImages()}
-          busy={loading}
-        >
-          <div className="manage-intro">
-            <p className="muted">
-              {readOnly
-                ? 'Choose two to four screenshots to start a new local comparison.'
-                : ANDROID_MODE
-                  ? 'Originals are stored privately on this device.'
-                  : 'Files stay in your browser.'}
-            </p>
-            {phone && (
-              <button
-                ref={phoneHelpButton}
-                className="text-button phone-help"
-                onClick={() => setModal('upload-help')}
-                disabled={loading}
-              >
-                Help &amp; About
-              </button>
-            )}
+          </aside>
+        )}
+        {modal === 'recovery' && localSharingTest && (
+          <PublicationRecoveryDialog onClose={() => setModal(null)} />
+        )}
+        {loading && !managing && (
+          <div className="loading-indicator" role="status">
+            <LoaderCircle size={17} className="spinner" />
+            {route ? 'Opening comparison…' : 'Loading original images…'}
           </div>
-          {pair && <AlignmentOptions mode={alignment} onSelect={setAlignment} disabled={loading} />}
-          {ANDROID_MODE && (
-            <label>
-              Image source
-              <select
-                aria-label="Image source"
-                value={androidImageSource}
-                disabled={loading}
-                onChange={(event) =>
-                  setAndroidImageSource(event.target.value as AndroidImageSource)
-                }
-              >
-                <option value="photos">Photos — system Photo Picker</option>
-                <option value="files">Files — document picker</option>
-              </select>
-            </label>
-          )}
-          {!readOnly && (
-            <div className="upload-list" ref={uploadList}>
-              {images.length === 0 && <p className="muted">No images in this comparison.</p>}
-              {images.map((image, index) => (
-                <div className="upload-list-item" key={image.url}>
-                  {android ? (
-                    <AndroidThumbnail
-                      id={(image as AndroidImage).id}
-                      load={android.loadAndroidThumbnail}
-                    />
-                  ) : (
-                    <img src={image.url} alt="" />
+        )}
+        {error && !managing && (
+          <div className="toast" role="alert">
+            <span>{error}</span>
+            <button className="icon-button" aria-label="Dismiss error" onClick={() => setError('')}>
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {storageError && !managing && !error && (
+          <div className="toast storage-toast" role="alert">
+            <span>{storageError}</span>
+            <button
+              className="icon-button"
+              aria-label="Dismiss error"
+              onClick={() => setStorageError('')}
+            >
+              <X size={16} />
+            </button>
+          </div>
+        )}
+        {dragging && (
+          <div className="drop-overlay">
+            <Upload size={35} />
+            <h2>Drop your screenshots</h2>
+            <p>
+              {(hasImages || managing) && !readOnly
+                ? `Add images to this comparison · Up to ${MAX_IMAGES} total`
+                : `Up to ${MAX_IMAGES} images · PNG, JPEG, or WebP`}
+            </p>
+          </div>
+        )}
+        {managing &&
+          (() => {
+            const landscapeManage = phoneLandscape && !readOnly;
+            const manageIntro = (
+              <div className="manage-intro">
+                <p className="muted">
+                  {readOnly
+                    ? `Choose up to ${MAX_IMAGES} screenshots to start a new local comparison.`
+                    : ANDROID_MODE
+                      ? 'Originals are stored privately on this device.'
+                      : 'Files stay in your browser.'}
+                </p>
+                {phone && (
+                  <button
+                    ref={phoneHelpButton}
+                    className="text-button phone-help"
+                    onClick={() => setModal('upload-help')}
+                    disabled={loading}
+                  >
+                    Help &amp; About
+                  </button>
+                )}
+              </div>
+            );
+            const manageFooter = (
+              <div className="manage-images-footer">
+                <p className="muted small">
+                  {ANDROID_MODE
+                    ? `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
+                    : `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · 20 MB per image · 36 MP per image`}
+                </p>
+                {loading && (
+                  <p className="muted" role="status">
+                    Updating images…
+                  </p>
+                )}
+                {error && (
+                  <p className="error" role="alert">
+                    {error}
+                  </p>
+                )}
+                {storageError && !error && (
+                  <p className="error" role="alert">
+                    {storageError}
+                  </p>
+                )}
+                <div className="modal-actions">
+                  {!readOnly && (
+                    <button
+                      disabled={loading || images.length === 0}
+                      onClick={() => void removeImages()}
+                    >
+                      Clear comparison
+                    </button>
                   )}
-                  <div>
-                    {phone ? (
-                      labelEditor(image, index, `Label for ${image.name}`, loading)
-                    ) : (
-                      <b>{image.label}</b>
-                    )}
-                    <span className="muted">
-                      {image.width} × {image.height} · {formatBytes(image.size)}
-                    </span>
-                  </div>
-                  <button disabled={loading} onClick={() => requestFiles({ kind: 'one', index })}>
-                    Replace
-                  </button>
                   <button
-                    className="icon-button"
-                    aria-label={`Remove image ${image.name}`}
+                    className={readOnly ? 'primary' : undefined}
                     disabled={loading}
-                    onClick={() => void removeImages(index)}
+                    onClick={() => requestFiles({ kind: 'all' })}
                   >
-                    <X size={16} />
+                    {readOnly ? 'Upload Images' : 'Replace all images'}
                   </button>
+                  {!readOnly && (
+                    <button
+                      ref={addImagesButton}
+                      className="primary"
+                      disabled={loading || images.length >= MAX_IMAGES}
+                      onClick={() => requestFiles({ kind: 'add' })}
+                    >
+                      <ImagePlus size={16} />
+                      Add images
+                    </button>
+                  )}
                 </div>
-              ))}
-            </div>
-          )}
-          <p className="muted small">
-            {ANDROID_MODE
-              ? 'PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session'
-              : 'PNG, JPEG, WebP · 20 MB per image · 36 MP per image'}
-          </p>
-          {loading && (
-            <p className="muted" role="status">
-              Updating images…
-            </p>
-          )}
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-          {storageError && !error && (
-            <p className="error" role="alert">
-              {storageError}
-            </p>
-          )}
-          <div className="modal-actions">
-            {!readOnly && (
-              <button disabled={loading || images.length === 0} onClick={() => void removeImages()}>
-                Clear comparison
-              </button>
-            )}
-            <button
-              className={readOnly ? 'primary' : undefined}
-              disabled={loading}
-              onClick={() => requestFiles({ kind: 'all' })}
-            >
-              {readOnly ? 'Upload Images' : 'Replace all images'}
-            </button>
-            {!readOnly && (
-              <button
-                ref={addImagesButton}
-                className="primary"
-                disabled={loading || images.length === MAX_IMAGES}
-                onClick={() => requestFiles({ kind: 'add' })}
+              </div>
+            );
+            return (
+              <Modal
+                title={readOnly ? 'Start your own comparison' : 'Your images'}
+                onClose={closeManageImages}
+                busy={loading}
+                className="manage-images-modal"
+                headerContent={landscapeManage ? manageIntro : undefined}
+                scrollable={false}
               >
-                <ImagePlus size={16} />
-                Add images
-              </button>
-            )}
-          </div>
-        </Modal>
-      )}
-      {modal === 'alignment' && pair && (
-        <AlignmentDialog
-          key={pair.join(':')}
-          a={imageA}
-          b={imageB}
-          mode={alignment}
-          onApply={closeAlignment}
-          onClose={() => closeAlignment()}
-        />
-      )}
-      {modal === 'metadata' && (
-        <MetadataEditor
-          images={images}
-          metadata={metadata}
-          readOnly={readOnly}
-          onClose={() => setModal(null)}
-          onSave={(nextMetadata, nextImages) => {
-            setMetadata(nextMetadata);
-            setImages(nextImages);
-            setPublished(undefined);
-            setModal(null);
-          }}
-        />
-      )}
-      {modal === 'share' && localSharingTest && (
-        <ShareDialog
-          images={images}
-          manifest={manifest}
-          existing={
-            readOnly || publishedSnapshot === JSON.stringify(manifest) ? published : undefined
-          }
-          readOnly={readOnly}
-          onDeleted={() =>
-            setPublished((previous) => (previous ? { ...previous, deleted: true } : previous))
-          }
-          onPublished={(value) => {
-            setPublished(value);
-            setPublishedSnapshot(JSON.stringify(manifest));
-          }}
-          onClose={() => setModal(null)}
-        />
-      )}
-      {(modal === 'help' || modal === 'upload-help') && (
-        <Modal title="A closer look at every pixel" onClose={closeHelp}>
-          <p className="muted">
-            Drag the image to pan. Scroll to zoom at the cursor. On touchscreens, drag with one
-            finger and pinch with two.
-          </p>
-          <dl className="shortcuts">
-            <dt>0</dt>
-            <dd>Fit the complete images</dd>
-            <dt>1 / 2 / 4</dt>
-            <dd>100% / 200% / 400% source-pixel zoom</dd>
-            <dt>+ / −</dt>
-            <dd>Zoom in / out</dd>
-            <dt>Arrow keys</dt>
-            <dd>Pan the images</dd>
-            <dt>S / V</dt>
-            <dd>Split Screen / Side-by-Side</dd>
-            <dt>X</dt>
-            <dd>Swap image A and B</dd>
-            <dt>[ / ]</dt>
-            <dd>Previous / next image for A</dd>
-            <dt>F</dt>
-            <dd>Toggle fullscreen</dd>
-            <dt>?</dt>
-            <dd>Show this guide</dd>
-          </dl>
-          <p className="muted small">
-            At 100%, one source pixel of image A maps to one physical display pixel. In Original
-            Size this also applies to B. Match Width and Match Height scale B proportionally and
-            keep the same top-left origin. Fit adapts to your window. Browser color management may
-            affect displayed colors; HDR inspection is not supported.
-          </p>
-          {__WEB_PWA__ && <InstallationHelp />}
-          {phone && !__WEB_PWA__ && <p className="muted small">Build {__APP_RELEASE__}</p>}
-          <p className="muted small">
-            <a
-              href={`${import.meta.env.BASE_URL}third-party-licenses.txt`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Third-party licenses ↗
-            </a>
-          </p>
-          <div className="modal-actions">
-            <a className="text-link" href={SOURCE} target="_blank" rel="noreferrer">
-              Source code · AGPL-3.0 ↗
-            </a>
-            <button onClick={() => setModal(manageHelpOpen ? 'upload-privacy' : 'privacy')}>
-              Privacy
-            </button>
-            <button className="primary" onClick={closeHelp}>
-              Got it
-            </button>
-          </div>
-        </Modal>
-      )}
-      <GestureDiagnostics />
-      {(modal === 'privacy' || modal === 'upload-privacy') && (
-        <Modal title="Your images, your choice" onClose={closePrivacy}>
-          <div className="privacy-copy">
-            <h3>Compare privately</h3>
-            <p>
+                <div className="manage-images-body">
+                  <div className="manage-images-controls">
+                    {!landscapeManage && manageIntro}
+                    {(pair || images.length === 1) && (
+                      <AlignmentOptions
+                        mode={alignment}
+                        onSelect={setAlignment}
+                        disabled={loading || !pair}
+                      />
+                    )}
+                    {ANDROID_MODE && (
+                      <div className="android-source-field">
+                        <span className="android-source-label" aria-hidden="true">
+                          Image source
+                        </span>
+                        <ChoiceMenu<AndroidImageSource>
+                          label="Image source"
+                          menuLabel="Image source options"
+                          value={
+                            ANDROID_IMAGE_SOURCES.find((item) => item.value === androidImageSource)
+                              ?.label ?? ANDROID_IMAGE_SOURCES[0].label
+                          }
+                          choices={ANDROID_IMAGE_SOURCES}
+                          selected={androidImageSource}
+                          triggerClass="android-source-trigger"
+                          menuClass="android-source-menu"
+                          placement="below"
+                          disabled={loading}
+                          onSelect={setAndroidImageSource}
+                          onOpenChange={onPhonePopoverChange}
+                        />
+                      </div>
+                    )}
+                    {landscapeManage && manageFooter}
+                  </div>
+                  {!readOnly && (
+                    <ScrollableUploadList
+                      listRef={uploadList}
+                      customScrollbar={Boolean(phone) || ANDROID_MODE}
+                    >
+                      {images.length === 0 && (
+                        <p className="muted">No images in this comparison.</p>
+                      )}
+                      {images.map((image, index) => (
+                        <div className="upload-list-item" key={image.url}>
+                          {android ? (
+                            <AndroidThumbnail
+                              id={(image as AndroidImage).id}
+                              load={android.loadAndroidThumbnail}
+                            />
+                          ) : (
+                            <img src={image.url} alt="" />
+                          )}
+                          <div>
+                            {phone ? (
+                              labelEditor(image, index, `Label for ${image.name}`, loading)
+                            ) : (
+                              <b>{image.label}</b>
+                            )}
+                            <span className="muted">
+                              {image.width} × {image.height} · {formatBytes(image.size)}
+                            </span>
+                          </div>
+                          <button
+                            disabled={loading}
+                            onClick={() => requestFiles({ kind: 'one', index })}
+                          >
+                            Replace
+                          </button>
+                          <button
+                            className="icon-button"
+                            aria-label={`Remove image ${image.name}`}
+                            disabled={loading}
+                            onClick={() => void removeImages(index)}
+                          >
+                            <X size={16} />
+                          </button>
+                        </div>
+                      ))}
+                    </ScrollableUploadList>
+                  )}
+                </div>
+                {!landscapeManage && manageFooter}
+              </Modal>
+            );
+          })()}
+        {modal === 'alignment' && pair && (
+          <AlignmentDialog
+            key={pair.join(':')}
+            a={imageA}
+            b={imageB}
+            mode={alignment}
+            onApply={closeAlignment}
+            onClose={() => closeAlignment()}
+          />
+        )}
+        {modal === 'metadata' && (
+          <MetadataEditor
+            images={images}
+            metadata={metadata}
+            readOnly={readOnly}
+            onClose={() => setModal(null)}
+            onSave={(nextMetadata, nextImages) => {
+              setMetadata(nextMetadata);
+              setImages(nextImages);
+              setPublished(undefined);
+              setModal(null);
+            }}
+          />
+        )}
+        {modal === 'share' && localSharingTest && (
+          <ShareDialog
+            images={images}
+            manifest={manifest}
+            existing={
+              readOnly || publishedSnapshot === JSON.stringify(manifest) ? published : undefined
+            }
+            readOnly={readOnly}
+            onDeleted={() =>
+              setPublished((previous) => (previous ? { ...previous, deleted: true } : previous))
+            }
+            onPublished={(value) => {
+              setPublished(value);
+              setPublishedSnapshot(JSON.stringify(manifest));
+            }}
+            onClose={() => setModal(null)}
+          />
+        )}
+        {(modal === 'help' || modal === 'upload-help') && (
+          <Modal
+            title="A closer look at every pixel"
+            onClose={closeHelp}
+            footer={
+              <div className="modal-actions">
+                <a className="text-link" href={SOURCE} target="_blank" rel="noreferrer">
+                  Source code · AGPL-3.0 ↗
+                </a>
+                <button onClick={() => setModal(manageHelpOpen ? 'upload-privacy' : 'privacy')}>
+                  Privacy
+                </button>
+                <button className="primary" onClick={closeHelp}>
+                  Got it
+                </button>
+              </div>
+            }
+          >
+            <p className="muted">
               {ANDROID_MODE
-                ? 'Original images are copied without recompression into private device storage. The current comparison is restored after restarting. Clear comparison removes its stored originals. App data is excluded from Android backup.'
-                : 'Original images, labels, and comparison details are saved in this browser to reopen the last comparison. They are never uploaded automatically. Use Clear comparison to remove the saved files and session. Your browser may clear this storage.'}
+                ? 'Drag with one finger to pan and pinch with two to zoom.'
+                : 'Drag the image to pan. Scroll to zoom at the cursor. On touchscreens, drag with one finger and pinch with two.'}
             </p>
-            {ANDROID_MODE ? (
-              <p>Files available only in cloud storage cannot be imported offline.</p>
-            ) : localSharingTest ? (
-              <>
-                <h3>Share publicly</h3>
-                <p>
-                  Publishing sends the unmodified files and comparison metadata to the configured
-                  sharing service. Anyone with the link can view or download them. Files may include
-                  embedded EXIF or other metadata.
-                </p>
-                <h3>Stay in control</h3>
-                <p>
-                  A private key is saved in this browser before uploading. Recover publication can
-                  check an interrupted attempt for 24 hours, even after refresh. Download a backup
-                  and keep it private: clearing browser data removes saved keys. Deleted links stop
-                  working, but copies already saved by other people cannot be removed.
-                </p>
-                <h3>Service protection</h3>
-                <p>
-                  The sharing service temporarily stores hashed network identifiers to enforce rate
-                  limits. Production publishing uses Cloudflare Turnstile. Hosting providers may
-                  process connection logs under their own policies.
-                </p>
-                <p>
-                  For abuse reports, contact the operator of your sharing service with the
-                  comparison URL. This open-source project does not operate a hosted upload service.
-                </p>
-              </>
-            ) : null}
-          </div>
-          <div className="modal-actions">
-            <a
-              className="text-link"
-              href={`${SOURCE}/blob/main/docs/PRIVACY.md`}
-              target="_blank"
-              rel="noreferrer"
-            >
-              Privacy documentation ↗
-            </a>
-            <button className="primary" onClick={closePrivacy}>
-              Close
-            </button>
-          </div>
-        </Modal>
-      )}
-    </div>
+            {!ANDROID_MODE && (
+              <dl className="shortcuts">
+                <dt>0</dt>
+                <dd>Fit the complete images</dd>
+                <dt>1 / 2 / 4</dt>
+                <dd>100% / 200% / 400% source-pixel zoom</dd>
+                <dt>+ / −</dt>
+                <dd>Zoom in / out</dd>
+                <dt>Arrow keys</dt>
+                <dd>Pan the images</dd>
+                <dt>S / V</dt>
+                <dd>Split Screen / Side-by-Side</dd>
+                <dt>X</dt>
+                <dd>Swap image A and B</dd>
+                <dt>[ / ]</dt>
+                <dd>Previous / next image for A</dd>
+                <dt>F</dt>
+                <dd>Toggle fullscreen</dd>
+                <dt>?</dt>
+                <dd>Show this guide</dd>
+              </dl>
+            )}
+            <p className="muted small">
+              At 100%, one source pixel of image A maps to one physical display pixel. In Original
+              Size this also applies to B. Match Width and Match Height scale B proportionally and
+              keep the same top-left origin. Fit adapts to your window. Browser color management may
+              affect displayed colors; HDR inspection is not supported.
+            </p>
+            {__WEB_PWA__ && <InstallationHelp />}
+            {phone && !__WEB_PWA__ && <p className="muted small">Build {__APP_RELEASE__}</p>}
+            <p className="muted small">
+              <a
+                href={`${import.meta.env.BASE_URL}third-party-licenses.txt`}
+                target="_blank"
+                rel="noreferrer"
+              >
+                Third-party licenses ↗
+              </a>
+            </p>
+          </Modal>
+        )}
+        <GestureDiagnostics />
+        {(modal === 'privacy' || modal === 'upload-privacy') && (
+          <Modal
+            title="Your images, your choice"
+            onClose={closePrivacy}
+            footer={
+              <div className="modal-actions">
+                <a
+                  className="text-link"
+                  href={`${SOURCE}/blob/main/docs/PRIVACY.md`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  Privacy documentation ↗
+                </a>
+                <button className="primary" onClick={closePrivacy}>
+                  Close
+                </button>
+              </div>
+            }
+          >
+            <div className="privacy-copy">
+              <h3>Compare privately</h3>
+              <p>
+                {ANDROID_MODE
+                  ? 'Original images are copied without recompression into private device storage. The current comparison is restored after restarting. Clear comparison removes its stored originals. App data is excluded from Android backup.'
+                  : 'Original images, labels, and comparison details are saved in this browser to reopen the last comparison. They are never uploaded automatically. Use Clear comparison to remove the saved files and session. Your browser may clear this storage.'}
+              </p>
+              {ANDROID_MODE ? (
+                <p>Files available only in cloud storage cannot be imported offline.</p>
+              ) : localSharingTest ? (
+                <>
+                  <h3>Share publicly</h3>
+                  <p>
+                    Publishing sends the unmodified files and comparison metadata to the configured
+                    sharing service. Anyone with the link can view or download them. Files may
+                    include embedded EXIF or other metadata.
+                  </p>
+                  <h3>Stay in control</h3>
+                  <p>
+                    A private key is saved in this browser before uploading. Recover publication can
+                    check an interrupted attempt for 24 hours, even after refresh. Download a backup
+                    and keep it private: clearing browser data removes saved keys. Deleted links
+                    stop working, but copies already saved by other people cannot be removed.
+                  </p>
+                  <h3>Service protection</h3>
+                  <p>
+                    The sharing service temporarily stores hashed network identifiers to enforce
+                    rate limits. Production publishing uses Cloudflare Turnstile. Hosting providers
+                    may process connection logs under their own policies.
+                  </p>
+                  <p>
+                    For abuse reports, contact the operator of your sharing service with the
+                    comparison URL. This open-source project does not operate a hosted upload
+                    service.
+                  </p>
+                </>
+              ) : null}
+            </div>
+          </Modal>
+        )}
+      </div>
+    </ModalCustomScrollbarContext.Provider>
   );
 }

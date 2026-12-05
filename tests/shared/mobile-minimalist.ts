@@ -16,9 +16,7 @@ export async function open(page: Page, mode = 'Split Screen', url = './') {
   await page.getByTestId('file-input').setInputFiles(files);
   await applyAlignment(page, 'Original Size');
   await selectImage(page, 'A', 2);
-  await applyAlignment(page, 'Original Size');
   await selectImage(page, 'B', 0);
-  await applyAlignment(page, 'Original Size');
   await renameSelectedImage(page, 'A', 'C.png', 'Native original');
   await page.getByRole('button', { name: 'Comparison details', exact: true }).click();
   await page.getByLabel('Game title').fill('Minimalist regression');
