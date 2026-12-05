@@ -26,10 +26,10 @@ disposable **test-only** key to exercise the signing script; that key and the AP
 
 The next candidate takes its version from [android/release.properties](../android/release.properties).
 
-- versionName: 1.0.0
-- versionCode: 5
-- stable tag: v1.0.0
-- previous public version: v0.1.0-android-preview.3 (versionCode 4)
+- versionName: 1.1.0
+- versionCode: 6
+- stable tag: v1.1.0
+- previous public version: v1.0.0 (versionCode 5)
 - package: io.github.kuba25x.upscalecompare
 - minimum API 24; target/compile API 36
 
