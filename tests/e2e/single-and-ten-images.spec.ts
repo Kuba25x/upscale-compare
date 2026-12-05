@@ -232,6 +232,20 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Variant 10');
 
+  // Desktop Help & About keeps keyboard shortcuts and Edit comparison details uses native modal layout without mobile custom scrollbar.
+  await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
+  const help = page.getByRole('dialog', { name: 'A closer look at every pixel' });
+  await expect(help.locator('.shortcuts')).toBeVisible();
+  await expect(help.getByTestId('modal-scrollbar')).toHaveCount(0);
+  await help.getByRole('button', { name: 'Got it' }).click();
+
+  await page.getByRole('button', { name: 'Comparison details', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Edit comparison details' });
+  await expect(details.getByTestId('modal-scrollbar')).toHaveCount(0);
+  await details.getByLabel('Game title').fill('Desktop Ten');
+  await details.getByRole('button', { name: 'Save details', exact: true }).click();
+  await expect(details).toHaveCount(0);
+
   // Persist and restore the 10-image session including slot index 9.
   await expect.poll(async () => (await storedComparison(page)).session?.images.length).toBe(10);
   await page.reload();

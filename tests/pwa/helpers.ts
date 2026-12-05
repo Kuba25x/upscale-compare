@@ -8,7 +8,21 @@ export async function serve(request: APIRequestContext, release = 'a', fault = '
   ).toBeTruthy();
 }
 export async function control(page: Page) {
-  await page.evaluate(() => navigator.serviceWorker.ready);
+  await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready;
+    const worker = registration.active;
+    if (!worker || worker.state !== 'activating') return;
+    await new Promise<void>((resolve) => {
+      const done = () => {
+        if (worker.state !== 'activating') {
+          worker.removeEventListener('statechange', done);
+          resolve();
+        }
+      };
+      worker.addEventListener('statechange', done);
+      done();
+    });
+  });
   await page.reload();
   await expect
     .poll(() => page.evaluate(() => navigator.serviceWorker.controller?.state))

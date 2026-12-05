@@ -62,8 +62,19 @@ export function AlignmentDialog({
   onClose: () => void;
 }) {
   const [draft, setDraft] = useState(mode);
+  const formId = useId();
   return (
-    <Modal title="Image size mismatch" onClose={onClose}>
+    <Modal
+      title="Image size mismatch"
+      onClose={onClose}
+      footer={
+        <div className="modal-actions">
+          <button className="primary" type="submit" form={formId}>
+            Apply
+          </button>
+        </div>
+      }
+    >
       <p className="image-alignment-dimensions">
         <span>
           Image A{' '}
@@ -79,17 +90,13 @@ export function AlignmentDialog({
         </span>
       </p>
       <form
+        id={formId}
         onSubmit={(event) => {
           event.preventDefault();
           onApply(draft);
         }}
       >
         <AlignmentOptions mode={draft} onSelect={setDraft} descriptions />
-        <div className="modal-actions">
-          <button className="primary" type="submit">
-            Apply
-          </button>
-        </div>
       </form>
     </Modal>
   );

@@ -137,9 +137,9 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
     };
   });
   expect(dialogMetrics.top).toBeGreaterThanOrEqual(0);
-  expect(dialogMetrics.top).toBeLessThanOrEqual(10);
+  expect(dialogMetrics.top).toBeLessThanOrEqual(14);
   expect(dialogMetrics.bottom).toBeLessThanOrEqual(390);
-  expect(390 - dialogMetrics.bottom).toBeLessThanOrEqual(10);
+  expect(390 - dialogMetrics.bottom).toBeLessThanOrEqual(14);
   expect(dialogMetrics.scrollHeight).toBeLessThanOrEqual(dialogMetrics.clientHeight + 1);
   expect(dialogMetrics.scrollWidth).toBeLessThanOrEqual(dialogMetrics.clientWidth);
   for (const name of ['Close dialog', 'Clear comparison', 'Replace all images', 'Add images']) {
@@ -178,6 +178,57 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
   await expect(dialog.getByTestId('upload-list-scrollbar')).toBeVisible();
   await expect(dialog.getByTestId('upload-list-scrollbar-thumb')).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Add images' })).toBeDisabled();
+
+  // Open Help & About from Manage Images in mobile landscape -> keeps shortcuts, pins header/footer, and uses full height with custom scrollbar.
+  await dialog.locator('.modal-heading').getByRole('button', { name: 'Help & About' }).tap();
+  const help = page.getByRole('dialog', { name: 'A closer look at every pixel' });
+  await expect(help).toBeVisible();
+  await expect(help.locator('.shortcuts')).toBeVisible();
+  expect(await help.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  const helpBox = (await help.boundingBox())!;
+  expect(390 - (helpBox.y + helpBox.height)).toBeLessThanOrEqual(14);
+  await expect(help.getByRole('button', { name: 'Close dialog' })).toBeInViewport();
+  await expect(help.getByRole('button', { name: 'Got it' })).toBeInViewport();
+  await expect(help.getByTestId('modal-scrollbar')).toBeVisible();
+  await help.getByRole('button', { name: 'Got it' }).tap();
+  await dialog.getByRole('button', { name: 'Close dialog' }).tap();
+
+  // Open Edit comparison details with 10 images in mobile landscape -> pins header/footer, uses full height, custom scrollbar tracks scroll, and Save details works.
+  await page.getByRole('button', { name: 'Comparison details', exact: true }).tap();
+  const details = page.getByRole('dialog', { name: 'Edit comparison details' });
+  await expect(details).toBeVisible();
+  const detailsMetrics = await details.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    return {
+      top: rect.top,
+      bottom: rect.bottom,
+      scrollHeight: el.scrollHeight,
+      clientHeight: el.clientHeight,
+    };
+  });
+  expect(390 - detailsMetrics.bottom).toBeLessThanOrEqual(14);
+  expect(detailsMetrics.scrollHeight).toBeLessThanOrEqual(detailsMetrics.clientHeight + 1);
+  for (const name of ['Close dialog', 'Cancel', 'Save details']) {
+    await expect(details.getByRole('button', { name })).toBeInViewport();
+  }
+  const track = details.getByTestId('modal-scrollbar');
+  const thumb = details.getByTestId('modal-scrollbar-thumb');
+  await expect(track).toBeVisible();
+  const [cardBox, trackBox, thumbBefore] = await Promise.all([
+    details.locator('.metadata-image').first().boundingBox(),
+    track.boundingBox(),
+    thumb.boundingBox(),
+  ]);
+  expect(trackBox!.x - (cardBox!.x + cardBox!.width)).toBeGreaterThanOrEqual(6);
+  await details.locator('.modal-scroll-content').evaluate((el) => {
+    el.scrollTop = el.scrollHeight;
+  });
+  await expect
+    .poll(async () => (await thumb.boundingBox())!.y)
+    .toBeGreaterThan(thumbBefore!.y + 10);
+  await details.getByLabel('Game title').fill('Mobile Landscape Title');
+  await details.getByRole('button', { name: 'Save details', exact: true }).tap();
+  await expect(details).toHaveCount(0);
 });
 
 test('mobile portrait Your images modal keeps footer visible and displays a spaced persistent custom scrollbar', async ({

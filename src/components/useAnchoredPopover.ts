@@ -64,6 +64,14 @@ export function useAnchoredPopover(
         gap;
       const bottom =
         Math.min(y + (viewport?.height ?? innerHeight), innerHeight - inset('bottom')) - gap;
+      const anchorWidthChanged = anchor.width !== Number(element.dataset.anchorWidth ?? -1);
+      const maxWidthChanged = right - left !== Number(element.dataset.maxWidth ?? -1);
+      if (anchorWidthChanged || maxWidthChanged) {
+        element.dataset.anchorWidth = String(anchor.width);
+        element.dataset.maxWidth = String(right - left);
+        element.style.maxWidth = `${Math.max(0, right - left)}px`;
+        element.style.setProperty('--popover-anchor-width', `${anchor.width}px`);
+      }
       const height = element.scrollHeight + element.offsetHeight - element.clientHeight;
       const bounds = [
         left,
@@ -79,8 +87,6 @@ export function useAnchoredPopover(
       ].join(':');
       if (bounds !== lastBounds) {
         lastBounds = bounds;
-        element.style.maxWidth = `${Math.max(0, right - left)}px`;
-        element.style.setProperty('--popover-anchor-width', `${anchor.width}px`);
         const aboveEnd = Math.min(anchor.top - gap, bottom);
         const belowStart = Math.max(anchor.bottom + gap, top);
         const above = Math.max(0, aboveEnd - top);

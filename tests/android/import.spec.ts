@@ -299,18 +299,27 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
     });
   };
 
-  // Portrait with custom Image source dropdown (no native select, no focus-visible ring on touch tap).
+  // Portrait with custom Image source dropdown (no native select, no focus-visible ring on touch tap,
+  // width matches trigger button and stays within modal bounds).
   const sourceTrigger = dialog.getByRole('button', { name: 'Image source' });
   await expect(sourceTrigger).toBeVisible();
   await expect(dialog.locator('select')).toHaveCount(0);
   await sourceTrigger.tap();
   const sourceMenu = page.getByRole('menu', { name: 'Image source options', exact: true });
   await expect(sourceMenu).toBeVisible();
-  const sourceMenuBox = (await sourceMenu.boundingBox())!;
-  expect(sourceMenuBox.x).toBeGreaterThanOrEqual(0);
-  expect(sourceMenuBox.y).toBeGreaterThanOrEqual(0);
-  expect(sourceMenuBox.x + sourceMenuBox.width).toBeLessThanOrEqual(394);
-  expect(sourceMenuBox.y + sourceMenuBox.height).toBeLessThanOrEqual(853);
+  const [portraitDialogBox, portraitTriggerBox, sourceMenuBox] = await Promise.all([
+    dialog.boundingBox(),
+    sourceTrigger.boundingBox(),
+    sourceMenu.boundingBox(),
+  ]);
+  expect(sourceMenuBox!.width).toBeCloseTo(portraitTriggerBox!.width, 0);
+  expect(sourceMenuBox!.x).toBeCloseTo(portraitTriggerBox!.x, 0);
+  expect(sourceMenuBox!.x).toBeGreaterThanOrEqual(portraitDialogBox!.x);
+  expect(sourceMenuBox!.x + sourceMenuBox!.width).toBeLessThanOrEqual(
+    portraitDialogBox!.x + portraitDialogBox!.width,
+  );
+  expect(sourceMenuBox!.y).toBeGreaterThanOrEqual(0);
+  expect(sourceMenuBox!.y + sourceMenuBox!.height).toBeLessThanOrEqual(853);
   await sourceMenu.getByRole('menuitemradio', { name: 'Files — document picker' }).tap();
   await expect(sourceMenu).toBeHidden();
   await expect(sourceTrigger).toContainText('Files — document picker');
@@ -356,12 +365,19 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
     const landscapeSource = controls.getByRole('button', { name: 'Image source' });
     await expect(landscapeSource).toBeVisible();
 
-    // Custom Image source dropdown opens inside viewport in landscape and dismisses cleanly on Back/Escape.
+    // Custom Image source dropdown matches trigger width, stays inside left column/modal, and dismisses on Back.
     await landscapeSource.tap();
     await expect(sourceMenu).toBeVisible();
-    const menuRect = (await sourceMenu.boundingBox())!;
-    expect(menuRect.y).toBeGreaterThanOrEqual(0);
-    expect(menuRect.y + menuRect.height).toBeLessThanOrEqual(height);
+    const [triggerRect, menuRect, listShellRect] = await Promise.all([
+      landscapeSource.boundingBox(),
+      sourceMenu.boundingBox(),
+      dialog.locator('.upload-list-shell').boundingBox(),
+    ]);
+    expect(menuRect!.width).toBeCloseTo(triggerRect!.width, 0);
+    expect(menuRect!.x).toBeCloseTo(triggerRect!.x, 0);
+    expect(menuRect!.x + menuRect!.width).toBeLessThanOrEqual(listShellRect!.x);
+    expect(menuRect!.y).toBeGreaterThanOrEqual(0);
+    expect(menuRect!.y + menuRect!.height).toBeLessThanOrEqual(height);
     await page.evaluate(() => (window as any)['listener-backButton']({ canGoBack: false }));
     await expect(sourceMenu).toBeHidden();
     await expect(dialog).toBeVisible();
@@ -395,4 +411,119 @@ test('Android Your images modal keeps footer actions visible and shows a spaced 
 
   await assertLandscapeLayout(853, 394, 270, 32);
   await assertLandscapeLayout(800, 360, 240, 23);
+});
+
+test('Android Help & About omits shortcuts and scrollable modals pin header/footer with custom scrollbar', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 394, height: 853 });
+  await open(page);
+
+  // Help & About on landing (portrait then short landscape) omits keyboard shortcuts and uses custom scrollbar when overflowing.
+  await page.getByRole('button', { name: 'Help & About' }).tap();
+  const help = page.getByRole('dialog', { name: 'A closer look at every pixel' });
+  await expect(help).toBeVisible();
+  await expect(help.locator('.shortcuts')).toHaveCount(0);
+  await expect(help).toContainText('Drag with one finger to pan');
+  await expect(help).not.toContainText('Arrow keys');
+  await expect(help.getByRole('button', { name: 'Close dialog' })).toBeInViewport();
+  await expect(help.getByRole('button', { name: 'Got it' })).toBeInViewport();
+
+  await page.setViewportSize({ width: 853, height: 300 });
+  await page.evaluate(() => {
+    (window as any).displayInsets = {
+      cutoutLeft: 32,
+      gestureRight: 16,
+      gestureBottom: 48,
+      mandatoryGestureBottom: 48,
+      panelGuardBottom: 16,
+    };
+    (window as any).emitDisplayState();
+  });
+  const helpBox = (await help.boundingBox())!;
+  expect(300 - (helpBox.y + helpBox.height)).toBeLessThanOrEqual(26);
+  expect(await help.evaluate((el) => el.scrollHeight <= el.clientHeight + 1)).toBe(true);
+  await expect(help.getByRole('button', { name: 'Got it' })).toBeInViewport();
+  await expect(help.getByTestId('modal-scrollbar')).toBeVisible();
+  await help.getByRole('button', { name: 'Got it' }).tap();
+
+  // Import 6 images and verify Edit comparison details in portrait & landscape.
+  await page.setViewportSize({ width: 394, height: 853 });
+  await choose(page, [0, 1, 2, 3, 4, 5]);
+  await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await page.getByRole('button', { name: 'Comparison details', exact: true }).tap();
+  const details = page.getByRole('dialog', { name: 'Edit comparison details' });
+  await expect(details).toBeVisible();
+
+  const assertScrollableDetails = async (maxBottomGap?: number) => {
+    const metrics = await details.evaluate((el) => {
+      const rect = el.getBoundingClientRect();
+      return {
+        top: rect.top,
+        bottom: rect.bottom,
+        scrollHeight: el.scrollHeight,
+        clientHeight: el.clientHeight,
+        scrollWidth: el.scrollWidth,
+        clientWidth: el.clientWidth,
+      };
+    });
+    expect(metrics.scrollHeight).toBeLessThanOrEqual(metrics.clientHeight + 1);
+    expect(metrics.scrollWidth).toBeLessThanOrEqual(metrics.clientWidth);
+    if (maxBottomGap !== undefined) {
+      expect(394 - metrics.bottom).toBeLessThanOrEqual(maxBottomGap);
+    }
+
+    for (const name of ['Close dialog', 'Cancel', 'Save details']) {
+      const button = details.getByRole('button', { name });
+      await expect(button).toBeInViewport();
+      const box = (await button.boundingBox())!;
+      expect(box.y).toBeGreaterThanOrEqual(metrics.top - 1);
+      expect(box.y + box.height).toBeLessThanOrEqual(metrics.bottom + 1);
+    }
+
+    const content = details.locator('.modal-scroll-content');
+    const track = details.getByTestId('modal-scrollbar');
+    const thumb = details.getByTestId('modal-scrollbar-thumb');
+    await expect(track).toBeVisible();
+    await expect(thumb).toBeVisible();
+    const [cardBox, trackBox, thumbBefore] = await Promise.all([
+      details.locator('.metadata-image').first().boundingBox(),
+      track.boundingBox(),
+      thumb.boundingBox(),
+    ]);
+    expect(trackBox!.x - (cardBox!.x + cardBox!.width)).toBeGreaterThanOrEqual(6);
+    expect(thumbBefore!.height).toBeGreaterThanOrEqual(28);
+    expect(thumbBefore!.height).toBeLessThan(trackBox!.height);
+
+    await content.evaluate((el) => {
+      el.scrollTop = el.scrollHeight;
+    });
+    await expect
+      .poll(async () => (await thumb.boundingBox())!.y)
+      .toBeGreaterThan(thumbBefore!.y + 10);
+    await content.evaluate((el) => {
+      el.scrollTop = 0;
+    });
+  };
+
+  await assertScrollableDetails();
+
+  await page.setViewportSize({ width: 853, height: 394 });
+  await page.evaluate(() => {
+    (window as any).displayInsets = {
+      cutoutLeft: 32,
+      gestureRight: 16,
+      gestureBottom: 48,
+      mandatoryGestureBottom: 48,
+      panelGuardBottom: 16,
+    };
+    (window as any).emitDisplayState();
+  });
+  await assertScrollableDetails(26);
+
+  await details.getByLabel('Game title').fill('Android Title');
+  await details.getByRole('button', { name: 'Save details', exact: true }).tap();
+  await expect(details).toHaveCount(0);
+  expect((await config(page)).metadata.game).toBe('Android Title');
 });
