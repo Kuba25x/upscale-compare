@@ -72,7 +72,10 @@ export function useAnchoredPopover(
         element.style.maxWidth = `${Math.max(0, right - left)}px`;
         element.style.setProperty('--popover-anchor-width', `${anchor.width}px`);
       }
-      const height = element.scrollHeight + element.offsetHeight - element.clientHeight;
+      const scroller = element.querySelector<HTMLElement>('.custom-scroll-list');
+      const height = scroller
+        ? scroller.scrollHeight + element.offsetHeight - scroller.clientHeight
+        : element.scrollHeight + element.offsetHeight - element.clientHeight;
       const bounds = [
         left,
         top,

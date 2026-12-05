@@ -212,9 +212,10 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await expect(menuB.getByRole('menuitemradio')).toHaveCount(10);
   const menuMetrics = await menuB.evaluate((el) => {
     const rect = el.getBoundingClientRect();
+    const list = el.querySelector<HTMLElement>('.choice-menu-list')!;
     return {
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
+      scrollHeight: list.scrollHeight,
+      clientHeight: list.clientHeight,
       scrollWidth: el.scrollWidth,
       clientWidth: el.clientWidth,
       top: rect.top,
@@ -227,6 +228,13 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   expect(menuMetrics.scrollWidth).toBe(menuMetrics.clientWidth);
   expect(menuMetrics.top).toBeGreaterThanOrEqual(6);
   expect(menuMetrics.bottom).toBeLessThanOrEqual(894);
+  const menuScrollbar = menuB.getByTestId('choice-menu-scrollbar');
+  await expect(menuScrollbar).toBeVisible();
+  const [activeItemBox, menuScrollbarBox] = await Promise.all([
+    menuB.locator('[aria-checked="true"]').boundingBox(),
+    menuScrollbar.boundingBox(),
+  ]);
+  expect(menuScrollbarBox!.x - (activeItemBox!.x + activeItemBox!.width)).toBeGreaterThanOrEqual(4);
   await page.keyboard.press('End');
   await expect(menuB.getByRole('menuitemradio').nth(9)).toBeFocused();
   await page.keyboard.press('Enter');

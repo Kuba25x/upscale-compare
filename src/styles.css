@@ -858,7 +858,8 @@ input[type='checkbox'] {
   overscroll-behavior: contain;
 }
 .upload-list-shell,
-.modal-scroll-shell {
+.modal-scroll-shell,
+.choice-menu-scroll-shell {
   display: flex;
   align-items: stretch;
   gap: 8px;
@@ -867,7 +868,7 @@ input[type='checkbox'] {
 .upload-list-shell {
   margin: 14px 0;
 }
-:is(.upload-list, .modal-scroll-content).custom-scroll-list {
+:is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -878,7 +879,7 @@ input[type='checkbox'] {
   touch-action: pan-y;
   scrollbar-width: none;
 }
-:is(.upload-list, .modal-scroll-content).custom-scroll-list::-webkit-scrollbar {
+:is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list::-webkit-scrollbar {
   display: none;
 }
 .upload-list-scrollbar,
@@ -1708,6 +1709,25 @@ input[type='checkbox'] {
 }
 .choice-menu button:focus-visible {
   outline-offset: -2px;
+}
+.choice-menu.choice-menu-scrollable:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.choice-menu.choice-menu-scrollable .choice-menu-scroll-shell {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+.choice-menu.choice-menu-scrollable .choice-menu-scroll-shell.is-scrollable {
+  padding-right: 3px;
+}
+.choice-menu.choice-menu-scrollable .choice-menu-list.custom-scroll-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0;
+  overflow-x: hidden;
 }
 .image-selection-bar.desktop-image-controls {
   min-height: 63px;

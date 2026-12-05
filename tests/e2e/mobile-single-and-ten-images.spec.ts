@@ -104,18 +104,26 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
   await expect(imageChoices(page, 'B')).toHaveCount(10);
   const menuBounds = await menuB.evaluate((el) => {
     const rect = el.getBoundingClientRect();
+    const list = el.querySelector<HTMLElement>('.choice-menu-list')!;
     return {
       top: rect.top,
       bottom: rect.bottom,
       left: rect.left,
       right: rect.right,
-      scrollHeight: el.scrollHeight,
-      clientHeight: el.clientHeight,
+      scrollHeight: list.scrollHeight,
+      clientHeight: list.clientHeight,
     };
   });
   expect(menuBounds.top).toBeGreaterThanOrEqual(6);
   expect(menuBounds.bottom).toBeLessThanOrEqual(384);
   expect(menuBounds.scrollHeight).toBeGreaterThan(menuBounds.clientHeight);
+  const menuScrollbar = menuB.getByTestId('choice-menu-scrollbar');
+  await expect(menuScrollbar).toBeVisible();
+  const [activeItemBox, menuScrollbarBox] = await Promise.all([
+    menuB.locator('[aria-checked="true"]').boundingBox(),
+    menuScrollbar.boundingBox(),
+  ]);
+  expect(menuScrollbarBox!.x - (activeItemBox!.x + activeItemBox!.width)).toBeGreaterThanOrEqual(4);
   await imageChoices(page, 'B').nth(9).scrollIntoViewIfNeeded();
   await imageChoices(page, 'B').nth(9).tap();
   await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Shot 10');

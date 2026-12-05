@@ -1084,6 +1084,7 @@ export default function App({
                           menuClass="phone-image-choices"
                           onSelect={(index) => select(slot, index)}
                           onOpenChange={onPhonePopoverChange}
+                          customScrollbar
                         />
                       </div>
                     );

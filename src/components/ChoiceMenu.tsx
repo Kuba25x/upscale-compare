@@ -1,5 +1,6 @@
 import type { ReactNode, Ref } from 'react';
 import { ChevronDown } from 'lucide-react';
+import { CustomScrollArea } from './CustomScrollArea';
 import { useAnchoredPopover, type PopoverChange } from './useAnchoredPopover';
 
 type FocusTarget = 'first' | 'last' | 'selected';
@@ -21,6 +22,7 @@ export function ChoiceMenu<T extends string | number = number>({
   placement = 'above',
   disabled = false,
   focusOnPointer = false,
+  customScrollbar = false,
 }: {
   id?: string;
   label: string;
@@ -38,6 +40,7 @@ export function ChoiceMenu<T extends string | number = number>({
   placement?: 'above' | 'below';
   disabled?: boolean;
   focusOnPointer?: boolean;
+  customScrollbar?: boolean;
 }) {
   const { isOpen, dismiss, focusWhenOpen, triggerProps, popupProps } = useAnchoredPopover(
     placement,
@@ -45,6 +48,21 @@ export function ChoiceMenu<T extends string | number = number>({
     !disabled,
   );
   const valueId = `${popupProps.id}-value`;
+  const items = choices.map(({ value, label }) => (
+    <button
+      key={value}
+      type="button"
+      role="menuitemradio"
+      aria-checked={selected === value}
+      tabIndex={-1}
+      onClick={(event) => {
+        dismiss(focusOnPointer || event.detail === 0);
+        onSelect(value);
+      }}
+    >
+      <span>{label}</span>
+    </button>
+  ));
 
   return (
     <>
@@ -89,7 +107,7 @@ export function ChoiceMenu<T extends string | number = number>({
       </button>
       <div
         {...popupProps}
-        className={`anchored-popover choice-menu ${menuClass}`}
+        className={`anchored-popover choice-menu${customScrollbar ? ' choice-menu-scrollable' : ''} ${menuClass}`}
         role="menu"
         aria-label={menuLabel}
         onPointerDown={(event) => event.stopPropagation()}
@@ -110,21 +128,19 @@ export function ChoiceMenu<T extends string | number = number>({
           next?.scrollIntoView({ block: 'nearest' });
         }}
       >
-        {choices.map(({ value, label }) => (
-          <button
-            key={value}
-            type="button"
-            role="menuitemradio"
-            aria-checked={selected === value}
-            tabIndex={-1}
-            onClick={(event) => {
-              dismiss(focusOnPointer || event.detail === 0);
-              onSelect(value);
-            }}
+        {customScrollbar ? (
+          <CustomScrollArea
+            customScrollbar
+            className="choice-menu-list"
+            shellClassName="choice-menu-scroll-shell"
+            scrollbarTestId="choice-menu-scrollbar"
+            thumbTestId="choice-menu-scrollbar-thumb"
           >
-            <span>{label}</span>
-          </button>
-        ))}
+            {items}
+          </CustomScrollArea>
+        ) : (
+          items
+        )}
       </div>
     </>
   );
