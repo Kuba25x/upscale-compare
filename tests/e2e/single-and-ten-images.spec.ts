@@ -134,8 +134,15 @@ test('removing 2 -> 1 in Side-by-Side hides the empty second pane and removing 1
   await page.getByRole('button', { name: 'Side-by-Side', exact: true }).click();
   await expect(page.locator('.side-panels')).toHaveCount(1);
 
+  await page.getByRole('button', { name: 'Select image B', exact: true }).click();
+  const shortMenu = page.getByRole('menu', { name: 'Image B screenshots', exact: true });
+  await expect(shortMenu).toBeVisible();
+  await expect(shortMenu.getByTestId('choice-menu-scrollbar')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
   await page.getByRole('button', { name: 'Manage Images', exact: true }).click();
   const dialog = page.getByRole('dialog', { name: 'Your images' });
+  await expect(dialog.getByTestId('upload-list-scrollbar')).toHaveCount(0);
   await dialog.getByRole('button', { name: 'Remove image Variant 01.png' }).click();
   await dialog.getByRole('button', { name: 'Close dialog' }).click();
 
@@ -184,13 +191,45 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await expect(dialog.getByRole('button', { name: /^Remove image / })).toHaveCount(10);
   await expect(dialog.getByRole('button', { name: 'Add images' })).toBeDisabled();
 
-  // Manage Images list scrolls within bounded height and keeps modal inside the viewport.
-  await expect(dialog.getByTestId('upload-list-scrollbar')).toHaveCount(0);
+  // Manage Images list scrolls within bounded height using the custom scrollbar with mouse drag support.
+  const uploadTrack = dialog.getByTestId('upload-list-scrollbar');
+  const uploadThumb = dialog.getByTestId('upload-list-scrollbar-thumb');
+  await expect(uploadTrack).toBeVisible();
+  await expect(uploadThumb).toBeVisible();
   const listMetrics = await dialog.locator('.upload-list').evaluate((el) => ({
     scrollHeight: el.scrollHeight,
     clientHeight: el.clientHeight,
+    scrollbarWidth: getComputedStyle(el).scrollbarWidth,
   }));
   expect(listMetrics.scrollHeight).toBeGreaterThan(listMetrics.clientHeight);
+  expect(listMetrics.scrollbarWidth).toBe('none');
+  const [firstCardBox, uploadTrackBox, uploadThumbBox] = await Promise.all([
+    dialog.locator('.upload-list-item').first().boundingBox(),
+    uploadTrack.boundingBox(),
+    uploadThumb.boundingBox(),
+  ]);
+  expect(uploadTrackBox!.x - (firstCardBox!.x + firstCardBox!.width)).toBeGreaterThanOrEqual(6);
+  // Drag the custom scrollbar thumb with the mouse and confirm smooth scrolling without text selection.
+  await page.mouse.move(
+    uploadThumbBox!.x + uploadThumbBox!.width / 2,
+    uploadThumbBox!.y + uploadThumbBox!.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    uploadThumbBox!.x + uploadThumbBox!.width / 2,
+    uploadTrackBox!.y + uploadTrackBox!.height - 6,
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  await expect
+    .poll(() => dialog.locator('.upload-list').evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(80);
+  expect(await page.evaluate(() => window.getSelection()?.toString() ?? '')).toBe('');
+  // Click near the top of the track to jump back up.
+  await page.mouse.click(uploadTrackBox!.x + uploadTrackBox!.width / 2, uploadTrackBox!.y + 8);
+  await expect
+    .poll(() => dialog.locator('.upload-list').evaluate((el) => el.scrollTop))
+    .toBeLessThan(20);
   const dialogBox = (await dialog.boundingBox())!;
   expect(dialogBox.y).toBeGreaterThanOrEqual(0);
   expect(dialogBox.y + dialogBox.height).toBeLessThanOrEqual(900);
@@ -203,7 +242,7 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await expect(page.getByRole('alert')).toContainText('up to 10 images');
   await page.getByRole('button', { name: 'Dismiss error' }).click();
 
-  // Desktop picker dropdown scrolls smoothly with 10 items, stays in viewport, and supports keyboard selection.
+  // Desktop picker dropdown scrolls smoothly with 10 items, stays in viewport, and supports mouse drag + keyboard selection.
   const triggerB = page.getByRole('button', { name: 'Select image B', exact: true });
   await triggerB.focus();
   await page.keyboard.press('Enter');
@@ -229,27 +268,68 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   expect(menuMetrics.top).toBeGreaterThanOrEqual(6);
   expect(menuMetrics.bottom).toBeLessThanOrEqual(894);
   const menuScrollbar = menuB.getByTestId('choice-menu-scrollbar');
+  const menuThumb = menuB.getByTestId('choice-menu-scrollbar-thumb');
   await expect(menuScrollbar).toBeVisible();
-  const [activeItemBox, menuScrollbarBox] = await Promise.all([
+  const [activeItemBox, menuScrollbarBox, menuThumbBox] = await Promise.all([
     menuB.locator('[aria-checked="true"]').boundingBox(),
     menuScrollbar.boundingBox(),
+    menuThumb.boundingBox(),
   ]);
   expect(menuScrollbarBox!.x - (activeItemBox!.x + activeItemBox!.width)).toBeGreaterThanOrEqual(4);
+  // Dragging the dropdown scrollbar thumb scrolls the menu without closing it.
+  await page.mouse.move(
+    menuThumbBox!.x + menuThumbBox!.width / 2,
+    menuThumbBox!.y + menuThumbBox!.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    menuThumbBox!.x + menuThumbBox!.width / 2,
+    menuScrollbarBox!.y + menuScrollbarBox!.height - 6,
+    { steps: 4 },
+  );
+  await page.mouse.up();
+  await expect(menuB).toBeVisible();
+  await expect
+    .poll(() => menuB.locator('.choice-menu-list').evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(40);
   await page.keyboard.press('End');
   await expect(menuB.getByRole('menuitemradio').nth(9)).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Variant 10');
 
-  // Desktop Help & About keeps keyboard shortcuts and Edit comparison details uses native modal layout without mobile custom scrollbar.
+  // Desktop Help & About keeps keyboard shortcuts and hides custom scrollbar when content fits.
   await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
   const help = page.getByRole('dialog', { name: 'A closer look at every pixel' });
   await expect(help.locator('.shortcuts')).toBeVisible();
   await expect(help.getByTestId('modal-scrollbar')).toHaveCount(0);
   await help.getByRole('button', { name: 'Got it' }).click();
 
+  // Desktop Edit comparison details overflows with 10 images, pins its footer, and scrolls via custom scrollbar drag.
   await page.getByRole('button', { name: 'Comparison details', exact: true }).click();
   const details = page.getByRole('dialog', { name: 'Edit comparison details' });
-  await expect(details.getByTestId('modal-scrollbar')).toHaveCount(0);
+  const detailsTrack = details.getByTestId('modal-scrollbar');
+  const detailsThumb = details.getByTestId('modal-scrollbar-thumb');
+  await expect(detailsTrack).toBeVisible();
+  await expect(detailsThumb).toBeVisible();
+  await expect(details.getByRole('button', { name: 'Save details', exact: true })).toBeInViewport();
+  const [detailsTrackBox, detailsThumbBox] = await Promise.all([
+    detailsTrack.boundingBox(),
+    detailsThumb.boundingBox(),
+  ]);
+  await page.mouse.move(
+    detailsThumbBox!.x + detailsThumbBox!.width / 2,
+    detailsThumbBox!.y + detailsThumbBox!.height / 2,
+  );
+  await page.mouse.down();
+  await page.mouse.move(
+    detailsThumbBox!.x + detailsThumbBox!.width / 2,
+    detailsTrackBox!.y + detailsTrackBox!.height - 10,
+    { steps: 5 },
+  );
+  await page.mouse.up();
+  await expect
+    .poll(() => details.locator('.modal-scroll-content').evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(100);
   await details.getByLabel('Game title').fill('Desktop Ten');
   await details.getByRole('button', { name: 'Save details', exact: true }).click();
   await expect(details).toHaveCount(0);

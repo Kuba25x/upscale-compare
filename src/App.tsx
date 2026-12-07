@@ -838,7 +838,7 @@ export default function App({
     </div>
   );
   return (
-    <ModalCustomScrollbarContext.Provider value={Boolean(phone) || ANDROID_MODE}>
+    <ModalCustomScrollbarContext.Provider value={true}>
       <div
         className={`app ${hasImages ? 'has-images' : ''}${ANDROID_MODE ? ' android-app' : ' web-app'} ${presentationClasses(presentation)}${className ? ` ${className}` : ''}${portraitPanelEdges ? ' portrait-panel-edges' : ''}`}
         onKeyDown={(event) => {
@@ -1382,10 +1382,7 @@ export default function App({
                     {landscapeManage && manageFooter}
                   </div>
                   {!readOnly && (
-                    <ScrollableUploadList
-                      listRef={uploadList}
-                      customScrollbar={Boolean(phone) || ANDROID_MODE}
-                    >
+                    <ScrollableUploadList listRef={uploadList} customScrollbar>
                       {images.length === 0 && (
                         <p className="muted">No images in this comparison.</p>
                       )}

@@ -884,9 +884,12 @@ input[type='checkbox'] {
   overscroll-behavior: contain;
   touch-action: pan-y;
   scrollbar-width: none;
+  -ms-overflow-style: none;
 }
 :is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list::-webkit-scrollbar {
   display: none;
+  width: 0;
+  height: 0;
 }
 .upload-list-scrollbar,
 .custom-scrollbar-track {
@@ -896,7 +899,15 @@ input[type='checkbox'] {
   border-radius: 999px;
   background: #111318;
   box-shadow: inset 0 0 0 1px #262932;
-  pointer-events: none;
+  cursor: pointer;
+  user-select: none;
+  touch-action: none;
+}
+.upload-list-scrollbar::before,
+.custom-scrollbar-track::before {
+  content: '';
+  position: absolute;
+  inset: 0 -3px;
 }
 .upload-list-scrollbar-thumb,
 .custom-scrollbar-thumb {
@@ -907,6 +918,15 @@ input[type='checkbox'] {
   border-radius: 999px;
   background: #58606f;
   will-change: transform;
+  transition: background-color 0.12s ease;
+}
+.upload-list-scrollbar:hover .upload-list-scrollbar-thumb,
+.custom-scrollbar-track:hover .custom-scrollbar-thumb {
+  background: #6f788a;
+}
+.upload-list-scrollbar.is-dragging .upload-list-scrollbar-thumb,
+.custom-scrollbar-track.is-dragging .custom-scrollbar-thumb {
+  background: #8590a5;
 }
 .upload-list-item {
   display: flex;
@@ -2622,18 +2642,33 @@ input[type='checkbox'] {
   padding: 6px 10px;
   font-size: 11.5px;
 }
-.android-app:not(.comparison-phone-landscape) .modal.modal-scrollable[open],
-.comparison-phone-portrait .modal.modal-scrollable[open] {
+.modal.modal-scrollable[open] {
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+.modal.modal-scrollable[open]::-webkit-scrollbar {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.modal.modal-scrollable .modal-heading {
+  flex: 0 0 auto;
+}
+.modal.modal-scrollable .modal-footer {
+  flex: 0 0 auto;
+  padding-top: 16px;
+}
+.modal.modal-scrollable .modal-footer .error {
+  margin: 0 0 10px;
 }
 .comparison-phone-portrait .modal.modal-scrollable[open] {
   padding: 16px 18px;
 }
 .android-app:not(.comparison-phone-landscape) .modal.modal-scrollable .modal-heading,
 .comparison-phone-portrait .modal.modal-scrollable .modal-heading {
-  flex: 0 0 auto;
   margin-bottom: 10px;
 }
 .modal.modal-scrollable .modal-scroll-shell {
@@ -2648,7 +2683,6 @@ input[type='checkbox'] {
 }
 .android-app:not(.comparison-phone-landscape) .modal.modal-scrollable .modal-footer,
 .comparison-phone-portrait .modal.modal-scrollable .modal-footer {
-  flex: 0 0 auto;
   padding-top: 12px;
 }
 .modal.modal-scrollable .modal-footer .modal-actions {
