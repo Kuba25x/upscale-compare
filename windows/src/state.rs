@@ -25,11 +25,17 @@ pub fn choice_for<'a>(
     pair: Option<&[String; 2]>,
 ) -> Option<&'a AlignmentChoice> {
     let pair = pair?;
-    choices.iter().find(|entry| &entry.pair == pair)
+    choices
+        .iter()
+        .find(|entry| &entry.pair == pair)
+        .or_else(|| choices.last())
 }
 
 pub fn retain_choices(choices: &[AlignmentChoice], images: &[ImageEntry]) -> Vec<AlignmentChoice> {
-    choices
+    if images.is_empty() || choices.is_empty() {
+        return Vec::new();
+    }
+    let retained: Vec<AlignmentChoice> = choices
         .iter()
         .filter(|entry| {
             entry
@@ -38,7 +44,12 @@ pub fn retain_choices(choices: &[AlignmentChoice], images: &[ImageEntry]) -> Vec
                 .all(|id| images.iter().any(|img| &img.id == id))
         })
         .cloned()
-        .collect()
+        .collect();
+    if retained.is_empty() {
+        choices.last().cloned().into_iter().collect()
+    } else {
+        retained
+    }
 }
 
 pub fn select_images(
@@ -49,9 +60,27 @@ pub fn select_images(
     center_fit: bool,
     swap: bool,
 ) -> ComparisonConfig {
-    let (Some(a), Some(b)) = (images.get(selected[0]), images.get(selected[1])) else {
+    let Some(a) = images.get(selected[0]) else {
         return ComparisonConfig {
             selected,
+            ..config.clone()
+        };
+    };
+    let Some(b) = images
+        .get(selected[1])
+        .filter(|_| selected[0] != selected[1])
+    else {
+        let next_view = if center_fit && config.view.zoom.is_none() {
+            View {
+                zoom: None,
+                center: center_of(a.size()),
+            }
+        } else {
+            config.view
+        };
+        return ComparisonConfig {
+            selected,
+            view: next_view,
             ..config.clone()
         };
     };
@@ -126,8 +155,25 @@ pub struct ComparisonState {
 }
 
 impl ComparisonState {
-    pub fn is_ready(&self) -> bool {
+    /// Returns `true` when at least one image is loaded and the stage can be displayed.
+    pub fn has_images(&self) -> bool {
+        !self.images.is_empty()
+    }
+
+    /// Returns `true` when at least two images are loaded and A/B comparison controls are active.
+    pub fn can_compare(&self) -> bool {
         self.images.len() >= 2
+    }
+
+    /// Returns `true` when the viewer stage is active (1 to `MAX_IMAGES` images loaded).
+    pub fn is_ready(&self) -> bool {
+        self.has_images()
+    }
+
+    pub fn active_image_a(&self) -> Option<&ImageEntry> {
+        self.images
+            .get(self.config.selected[0])
+            .or_else(|| self.images.first())
     }
 
     pub fn active_pair(&self) -> Option<(&ImageEntry, &ImageEntry)> {
@@ -136,6 +182,9 @@ impl ComparisonState {
         }
         let a = self.images.get(self.config.selected[0])?;
         let b = self.images.get(self.config.selected[1])?;
+        if a.id == b.id {
+            return None;
+        }
         Some((a, b))
     }
 
@@ -146,17 +195,26 @@ impl ComparisonState {
     pub fn active_alignment(&self) -> AlignmentMode {
         let pair = self.active_pair_ids();
         choice_for(&self.alignment_choices, pair.as_ref())
+            .or_else(|| self.alignment_choices.last())
             .map(|c| c.mode)
             .unwrap_or(AlignmentMode::Original)
     }
 
     pub fn active_geometry(&self) -> Option<ComparisonGeometry> {
-        let (a, b) = self.active_pair()?;
-        Some(comparison_geometry(
-            a.size(),
-            b.size(),
-            self.active_alignment(),
-        ))
+        if let Some((a, b)) = self.active_pair() {
+            return Some(comparison_geometry(
+                a.size(),
+                b.size(),
+                self.active_alignment(),
+            ));
+        }
+        let a = self.active_image_a()?;
+        let size = a.size();
+        Some(ComparisonGeometry {
+            relative_scale: 1.0,
+            aligned_b: size,
+            bounds: size,
+        })
     }
 
     pub fn should_prompt_alignment(&self) -> bool {
@@ -173,19 +231,18 @@ impl ComparisonState {
     }
 
     pub fn replace_all(&mut self, next_images: Vec<ImageEntry>) -> Result<(), String> {
-        if next_images.len() < 2 || next_images.len() > MAX_IMAGES {
-            return Err("Select two to four images for a comparison.".to_string());
+        if next_images.is_empty() || next_images.len() > MAX_IMAGES {
+            return Err(format!("Select up to {MAX_IMAGES} images."));
         }
         let initial = ComparisonConfig::default();
         let next_choices = Vec::new();
-        let next_config = select_images(
-            &initial,
-            &next_images,
-            initial.selected,
-            &next_choices,
-            true,
-            true,
-        );
+        let selected = if next_images.len() >= 2 {
+            initial.selected
+        } else {
+            [0, 0]
+        };
+        let next_config =
+            select_images(&initial, &next_images, selected, &next_choices, true, true);
         self.images = next_images;
         self.config = next_config;
         self.metadata = ComparisonMetadata::default();
@@ -199,16 +256,29 @@ impl ComparisonState {
             return Ok(());
         }
         if self.images.len() + added.len() > MAX_IMAGES {
-            return Err("A comparison can contain up to four images.".to_string());
+            let remaining = MAX_IMAGES.saturating_sub(self.images.len());
+            return Err(if remaining == 0 {
+                format!(
+                    "A session can contain up to {MAX_IMAGES} images. Remove an image to add another."
+                )
+            } else {
+                let noun = if remaining == 1 { "image" } else { "images" };
+                format!("You can add up to {remaining} more {noun} (up to {MAX_IMAGES} total).")
+            });
         }
-        let was_ready = self.is_ready();
+        let was_comparable = self.can_compare();
         self.images.extend(added);
         self.alignment_choices = retain_choices(&self.alignment_choices, &self.images);
-        if !was_ready && self.is_ready() {
+        if !was_comparable {
+            let next_selected = if self.images.len() >= 2 {
+                [0, 1]
+            } else {
+                [0, 0]
+            };
             self.config = select_images(
                 &self.config,
                 &self.images,
-                [0, 1],
+                next_selected,
                 &self.alignment_choices,
                 true,
                 true,
@@ -224,11 +294,16 @@ impl ComparisonState {
         }
         self.images[index] = replacement;
         self.alignment_choices = retain_choices(&self.alignment_choices, &self.images);
-        if self.is_ready() && self.config.selected.contains(&index) {
+        if self.has_images() && (self.images.len() == 1 || self.config.selected.contains(&index)) {
+            let selected = if self.images.len() >= 2 {
+                self.config.selected
+            } else {
+                [0, 0]
+            };
             self.config = select_images(
                 &self.config,
                 &self.images,
-                self.config.selected,
+                selected,
                 &self.alignment_choices,
                 true,
                 true,
@@ -256,8 +331,16 @@ impl ComparisonState {
         if self.images.is_empty() {
             self.config = ComparisonConfig::default();
             self.metadata = ComparisonMetadata::default();
+            self.alignment_choices.clear();
         } else if self.images.len() == 1 {
-            self.config.selected = [0, 1];
+            self.config = select_images(
+                &self.config,
+                &self.images,
+                [0, 0],
+                &self.alignment_choices,
+                true,
+                false,
+            );
         } else {
             let find_id = |opt: &Option<String>| -> Option<usize> {
                 let target = opt.as_ref()?;
@@ -289,7 +372,7 @@ impl ComparisonState {
     }
 
     pub fn select_slot(&mut self, slot: usize, target_index: usize) {
-        if slot > 1 || target_index >= self.images.len() {
+        if !self.can_compare() || slot > 1 || target_index >= self.images.len() {
             return;
         }
         if self.config.selected[slot] == target_index {
@@ -340,7 +423,7 @@ impl ComparisonState {
     }
 
     pub fn swap(&mut self) {
-        if !self.is_ready() {
+        if !self.can_compare() {
             return;
         }
         let swapped = [self.config.selected[1], self.config.selected[0]];
@@ -464,8 +547,7 @@ impl ComparisonState {
         let a_clone = a.clone();
         let b_clone = b.clone();
         self.config = change_alignment(&self.config, &a_clone, &b_clone, current, mode);
-        self.alignment_choices.retain(|entry| entry.pair != pair);
-        self.alignment_choices.push(AlignmentChoice { pair, mode });
+        self.alignment_choices = vec![AlignmentChoice { pair, mode }];
         self.dirty_session = true;
     }
 }

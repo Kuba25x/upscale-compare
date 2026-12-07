@@ -49,10 +49,7 @@ fn f32_to_f16_bits(val: f32) -> u16 {
 }
 
 fn unique_temp_dir(label: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "upscale-compare-{label}-{}",
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("upscale-compare-{label}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
@@ -66,7 +63,10 @@ fn detects_avif_jxl_jxr_and_existing_formats_from_magic_bytes() {
     let avif_seq = b"\x00\x00\x00\x14ftypavis\x00\x00\x00\x00avif";
     let mp4_isom = b"\x00\x00\x00\x18ftypisom\x00\x00\x02\x00isommp41";
     assert_eq!(detect_image_format(avif_major), Some(ImageFormatKind::Avif));
-    assert_eq!(detect_image_format(avif_compat), Some(ImageFormatKind::Avif));
+    assert_eq!(
+        detect_image_format(avif_compat),
+        Some(ImageFormatKind::Avif)
+    );
     assert_eq!(detect_image_format(avif_seq), Some(ImageFormatKind::Avif));
     assert_eq!(detect_image_format(mp4_isom), None);
 
@@ -172,7 +172,9 @@ fn hdr_math_and_tonemap_are_monotonic_stateless_and_safe() {
     }
 
     // Strict monotonicity and highlight separation across 0..4000 nits in scRGB.
-    let nit_levels = [0.0f32, 10.0, 40.0, 80.0, 150.0, 203.0, 500.0, 1000.0, 4000.0];
+    let nit_levels = [
+        0.0f32, 10.0, 40.0, 80.0, 150.0, 203.0, 500.0, 1000.0, 4000.0,
+    ];
     let mut prev = 0u8;
     let mut mapped_levels = Vec::new();
     for (idx, nits) in nit_levels.iter().enumerate() {
@@ -191,11 +193,23 @@ fn hdr_math_and_tonemap_are_monotonic_stateless_and_safe() {
         mapped_levels.push(out[0]);
     }
     // 203 nits, 500 nits, and 1000 nits must NOT clip flat to 255.
-    assert!(mapped_levels[5] < 250, "203 nits too bright: {}", mapped_levels[5]);
-    assert!(mapped_levels[7] < 255, "1000 nits clipped flat: {}", mapped_levels[7]);
+    assert!(
+        mapped_levels[5] < 250,
+        "203 nits too bright: {}",
+        mapped_levels[5]
+    );
+    assert!(
+        mapped_levels[7] < 255,
+        "1000 nits clipped flat: {}",
+        mapped_levels[7]
+    );
 
     // Stateless consistency: equivalent luminance produces identical sRGB via scRGB or direct linear.
-    let via_scrgb = scrgb_to_srgb_u8(1000.0 / SCRGB_WHITE_NITS, 200.0 / SCRGB_WHITE_NITS, 50.0 / SCRGB_WHITE_NITS);
+    let via_scrgb = scrgb_to_srgb_u8(
+        1000.0 / SCRGB_WHITE_NITS,
+        200.0 / SCRGB_WHITE_NITS,
+        50.0 / SCRGB_WHITE_NITS,
+    );
     let via_linear = tonemap_hdr_linear_to_srgb_u8(
         1000.0 / SDR_REFERENCE_WHITE_NITS,
         200.0 / SDR_REFERENCE_WHITE_NITS,
@@ -484,13 +498,22 @@ fn decodes_sdr_and_hdr_scrgb_jxr_without_altering_source_bytes() {
         b40[0] < b203[0] && b203[0] < b1000[0] && b1000[0] < b4000[0],
         "HDR scRGB F16 JXR bands must be strictly ordered: 40n={b40:?}, 203n={b203:?}, 1000n={b1000:?}, 4000n={b4000:?}"
     );
-    assert!(b203[0] < 250, "203-nit JXR diffuse white blew out: {b203:?}");
-    assert!(b1000[0] < 255, "1000-nit JXR highlight clipped flat: {b1000:?}");
+    assert!(
+        b203[0] < 250,
+        "203-nit JXR diffuse white blew out: {b203:?}"
+    );
+    assert!(
+        b1000[0] < 255,
+        "1000-nit JXR highlight clipped flat: {b1000:?}"
+    );
 
     // Wide-gamut negative-channel pixel decodes to valid saturated green without crashing or inverting.
     let wg_idx = ((hh - 1) * hw) as usize * 4;
     let wg = &hdr_decoded.rgba[wg_idx..wg_idx + 4];
-    assert!(wg[1] > 180 && wg[1] > wg[0] && wg[1] > wg[2], "unexpected wide-gamut green: {wg:?}");
+    assert!(
+        wg[1] > 180 && wg[1] > wg[0] && wg[1] > wg[2],
+        "unexpected wide-gamut green: {wg:?}"
+    );
     assert_eq!(std::fs::read(&hdr_f16_path).unwrap(), hdr_f16_jxr);
 
     // 3. Lossless 32-bit float scRGB RGB JXR (96bppRGBFloat)
@@ -518,7 +541,10 @@ fn decodes_sdr_and_hdr_scrgb_jxr_without_altering_source_bytes() {
     assert_eq!(f32_decoded.entry.height, 16);
     let left = f32_decoded.rgba[(4 * 16 + 4) * 4];
     let right = f32_decoded.rgba[(4 * 16 + 12) * 4];
-    assert!(left < right && right < 255, "F32 scRGB JXR highlight check failed: left={left}, right={right}");
+    assert!(
+        left < right && right < 255,
+        "F32 scRGB JXR highlight check failed: left={left}, right={right}"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
@@ -528,15 +554,24 @@ fn corrupted_avif_jxl_jxr_fail_gracefully_without_panicking() {
     let tmp_dir = unique_temp_dir("corrupt");
 
     let cases: [(&str, &[u8]); 3] = [
-        ("broken.avif", b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1avifGARBAGE"),
+        (
+            "broken.avif",
+            b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1avifGARBAGE",
+        ),
         ("broken.jxl", &[0xFF, 0x0A, 0xFF, 0xFF, 0xFF, 0x00, 0x01]),
-        ("broken.jxr", &[0x49, 0x49, 0xBC, 0x01, 0x08, 0x00, 0x00, 0x00, 0xFF]),
+        (
+            "broken.jxr",
+            &[0x49, 0x49, 0xBC, 0x01, 0x08, 0x00, 0x00, 0x00, 0xFF],
+        ),
     ];
     for (name, bytes) in cases {
         let path = tmp_dir.join(name);
         std::fs::write(&path, bytes).unwrap();
         let res = decode_image_from_path(&path, None);
-        assert!(res.is_err(), "{name} should return Err on truncated/corrupt input");
+        assert!(
+            res.is_err(),
+            "{name} should return Err on truncated/corrupt input"
+        );
     }
 
     let _ = std::fs::remove_dir_all(&tmp_dir);

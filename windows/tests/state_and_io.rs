@@ -27,12 +27,29 @@ fn make_entry(id: &str, name: &str, width: u32, height: u32) -> ImageEntry {
 }
 
 #[test]
-fn state_enforces_2_to_4_images_and_preserves_surviving_selection() {
+fn state_enforces_1_to_10_images_and_preserves_surviving_selection() {
     let mut state = ComparisonState::default();
-    assert!(state
-        .replace_all(vec![make_entry("1", "a.png", 1920, 1080)])
-        .is_err());
+    assert!(state.replace_all(vec![]).is_err());
 
+    // Starting with 11 images is rejected cleanly.
+    let eleven: Vec<ImageEntry> = (1..=11)
+        .map(|i| make_entry(&i.to_string(), &format!("shot_{i}.png"), 1920, 1080))
+        .collect();
+    assert!(state.replace_all(eleven).is_err());
+    assert!(state.images.is_empty());
+
+    // Starting with a single image succeeds in 1-image mode.
+    state
+        .replace_all(vec![make_entry("1", "a.png", 1920, 1080)])
+        .unwrap();
+    assert!(state.has_images());
+    assert!(state.is_ready());
+    assert!(!state.can_compare());
+    assert_eq!(state.config.selected, [0, 0]);
+    assert!(state.active_image_a().is_some());
+    assert!(state.active_pair().is_none());
+
+    // Replacing with 3 images transitions into full A/B comparison.
     let initial = vec![
         make_entry("1", "dlss.png", 3840, 2160),
         make_entry("2", "fsr.png", 3840, 2160),
@@ -40,27 +57,214 @@ fn state_enforces_2_to_4_images_and_preserves_surviving_selection() {
     ];
     state.replace_all(initial).unwrap();
     assert!(state.is_ready());
+    assert!(state.can_compare());
     assert_eq!(state.config.selected, [0, 1]);
     assert_eq!(state.config.view.zoom, None);
     assert_eq!(state.config.view.center, Point::new(1920.0, 1080.0));
 
-    // Add 4th image succeeds; 5th image is rejected.
-    state
-        .add_images(vec![make_entry("4", "native.png", 3840, 2160)])
-        .unwrap();
-    assert_eq!(state.images.len(), 4);
-    assert!(state
-        .add_images(vec![make_entry("5", "extra.png", 3840, 2160)])
-        .is_err());
+    // Adding images up to 10 succeeds.
+    let more: Vec<ImageEntry> = (4..=10)
+        .map(|i| make_entry(&i.to_string(), &format!("shot_{i}.png"), 3840, 2160))
+        .collect();
+    state.add_images(more).unwrap();
+    assert_eq!(state.images.len(), 10);
 
-    // Select slot B = index 3 ("native"), then remove index 0 ("dlss"):
-    // Slot B should stay on "native" (now index 2), and slot A fills with first free (0).
-    state.select_slot(1, 3);
-    assert_eq!(state.config.selected, [0, 3]);
+    // Attempting to exceed 10 images returns clear feedback without mutating the current session.
+    let err = state
+        .add_images(vec![make_entry("11", "extra.png", 3840, 2160)])
+        .unwrap_err();
+    assert!(err.contains("10"), "unexpected limit error: {err}");
+    assert_eq!(state.images.len(), 10);
+    assert_eq!(state.config.selected, [0, 1]);
+
+    // Select slot B = index 9 ("shot_10"), then remove index 0 ("dlss"):
+    // Slot B should stay on "shot_10" (now index 8), and slot A fills with first free (0).
+    state.select_slot(1, 9);
+    assert_eq!(state.config.selected, [0, 9]);
     state.remove_image(0);
-    assert_eq!(state.images.len(), 3);
-    assert_eq!(state.images[state.config.selected[1]].id, "4");
+    assert_eq!(state.images.len(), 9);
+    assert_eq!(state.images[state.config.selected[1]].id, "10");
     assert_ne!(state.config.selected[0], state.config.selected[1]);
+}
+
+#[test]
+fn single_image_transitions_1_to_2_2_to_1_and_1_to_0() {
+    let mut state = ComparisonState::default();
+    state
+        .replace_all(vec![make_entry("a", "first.png", 2560, 1440)])
+        .unwrap();
+    assert!(state.has_images());
+    assert!(!state.can_compare());
+    assert_eq!(state.config.selected, [0, 0]);
+    assert_eq!(state.config.view.center, Point::new(1280.0, 720.0));
+
+    // Single-image geometry supports Fit, zoom, and pan while two-image actions stay safe no-ops.
+    let geom = state.active_geometry().expect("single image has geometry");
+    assert_eq!(geom.relative_scale, 1.0);
+    assert_eq!(geom.bounds.width, 2560.0);
+    assert_eq!(geom.bounds.height, 1440.0);
+    state.swap();
+    state.select_slot(1, 0);
+    assert_eq!(state.config.selected, [0, 0]);
+    assert!(!state.should_prompt_alignment());
+
+    // 1 -> 2: adding a second image assigns Slot B automatically and enables comparison.
+    state
+        .add_images(vec![make_entry("b", "second.png", 2560, 1440)])
+        .unwrap();
+    assert!(state.can_compare());
+    assert_eq!(state.config.selected, [0, 1]);
+    let (a, b) = state.active_pair().expect("pair ready after 1->2");
+    assert_eq!(a.id, "a");
+    assert_eq!(b.id, "b");
+
+    // 2 -> 1: removing image A transitions cleanly to single-image view centered on image B.
+    let removed_a = state.remove_image(0).expect("removes first image");
+    assert_eq!(removed_a.id, "a");
+    assert_eq!(state.images.len(), 1);
+    assert!(state.has_images());
+    assert!(!state.can_compare());
+    assert_eq!(state.config.selected, [0, 0]);
+    assert_eq!(state.active_image_a().unwrap().id, "b");
+    assert!(state.active_pair().is_none());
+
+    // 1 -> 0: removing the last image returns cleanly to empty landing state.
+    let removed_b = state.remove_image(0).expect("removes last image");
+    assert_eq!(removed_b.id, "b");
+    assert!(state.images.is_empty());
+    assert!(!state.has_images());
+    assert!(!state.is_ready());
+    assert!(!state.can_compare());
+    assert!(state.active_image_a().is_none());
+    assert!(state.active_geometry().is_none());
+    assert!(state.alignment_choices.is_empty());
+}
+
+#[test]
+fn alignment_mismatch_prompts_once_per_session_and_resets_only_on_new_session() {
+    let mut state = ComparisonState::default();
+    state
+        .replace_all(vec![
+            make_entry("a", "uhd.png", 3840, 2160),
+            make_entry("b", "fhd.png", 1920, 1080),
+        ])
+        .unwrap();
+
+    // First mismatched pair prompts once.
+    assert!(state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Original);
+
+    // Clicking Apply with Match Width satisfies the session prompt.
+    state.set_alignment(AlignmentMode::Width);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Swapping A <-> B does NOT re-prompt and keeps Match Width.
+    state.swap();
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Adding a 3rd mismatched image (1440p) and switching pairs does NOT re-prompt;
+    // Match Width applies automatically to subsequent pairs.
+    state
+        .add_images(vec![make_entry("c", "qhd.png", 2560, 1440)])
+        .unwrap();
+    state.select_slot(1, 2);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Removing down to 1 image (3 -> 2 -> 1) and adding another mismatched image stays in the
+    // same session and still does NOT re-prompt.
+    state.remove_image(2);
+    state.remove_image(1);
+    assert_eq!(state.images.len(), 1);
+    state
+        .add_images(vec![make_entry("d", "hd.png", 1280, 720)])
+        .unwrap();
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Removing the last image (1 -> 0) starts a new session and resets the prompt state.
+    state.remove_image(1);
+    state.remove_image(0);
+    assert!(state.alignment_choices.is_empty());
+
+    // New session via replace_all resets the prompt state; dismissing (keeping Original) also
+    // suppresses re-prompting for the rest of that session.
+    state
+        .replace_all(vec![
+            make_entry("x", "uhd.png", 3840, 2160),
+            make_entry("y", "fhd.png", 1920, 1080),
+            make_entry("z", "qhd.png", 2560, 1440),
+        ])
+        .unwrap();
+    assert!(state.should_prompt_alignment());
+    state.set_alignment(AlignmentMode::Original);
+    assert!(!state.should_prompt_alignment());
+    state.select_slot(1, 2);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Original);
+
+    // Replace all images resets the prompt state for the new session.
+    state
+        .replace_all(vec![
+            make_entry("p", "uhd.png", 3840, 2160),
+            make_entry("q", "fhd.png", 1920, 1080),
+        ])
+        .unwrap();
+    assert!(state.should_prompt_alignment());
+
+    // Clear comparison resets the prompt state.
+    state.set_alignment(AlignmentMode::Height);
+    assert!(!state.should_prompt_alignment());
+    state.clear();
+    assert!(state.alignment_choices.is_empty());
+}
+
+#[test]
+fn session_round_trip_supports_1_image_and_10_images() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("upscale-compare-1to10-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let session_file = tmp_dir.join("session.json");
+
+    // 1-image session persists and restores cleanly.
+    let mut single = ComparisonState::default();
+    single
+        .replace_all(vec![make_entry("only", "solo.png", 3840, 2160)])
+        .unwrap();
+    single.set_zoom(Some(2.0));
+    let saved_single = SavedSession::new(
+        single.images.clone(),
+        single.config.clone(),
+        single.metadata.clone(),
+        single.alignment_choices.clone(),
+    );
+    save_session_to(&session_file, &saved_single).unwrap();
+    let restored_single = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored_single.images.len(), 1);
+    assert_eq!(restored_single.config.selected, [0, 0]);
+    assert_eq!(restored_single.config.view.zoom, Some(2.0));
+
+    // 10-image session persists and restores cleanly.
+    let mut ten = ComparisonState::default();
+    let entries: Vec<ImageEntry> = (1..=10)
+        .map(|i| make_entry(&format!("img_{i}"), &format!("frame_{i}.png"), 2560, 1440))
+        .collect();
+    ten.replace_all(entries).unwrap();
+    ten.select_slot(1, 9);
+    let saved_ten = SavedSession::new(
+        ten.images.clone(),
+        ten.config.clone(),
+        ten.metadata.clone(),
+        ten.alignment_choices.clone(),
+    );
+    save_session_to(&session_file, &saved_ten).unwrap();
+    let restored_ten = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored_ten.images.len(), 10);
+    assert_eq!(restored_ten.config.selected, [0, 9]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]

@@ -29,8 +29,8 @@ Built with zero browser engines, zero WebView/WebView2, and zero embedded HTML/C
   upscale-compare.exe shot_a.png shot_b.jxr [shot_c.avif shot_d.jxl]
   ```
 - **Comparison Modes**: Split Screen (precision draggable divider with off-center handle grab interpolation) and synchronized Side-by-Side.
-- **2–4 Images**: Quick A/B slot selectors, inline label renaming, A/B swap (`X`), cycle slot A (`[` / `]`), and full **Manage Images** modal.
-- **Alignment Modes**: `Original Size`, `Match Width`, and `Match Height`, with automatic mismatch dialog when comparing different resolutions.
+- **1–10 Images**: Dedicated single-image view with Slot B `+ Add image` quick-add, quick A/B slot selectors with overflow custom scrollbars, inline label renaming, A/B swap (`X`), cycle slot A (`[` / `]`), and full **Manage Images** modal.
+- **Alignment Modes**: `Original Size`, `Match Width`, and `Match Height`, with an ask-once-per-session mismatch dialog when comparing different resolutions.
 - **Zoom & Navigation**: `Fit` (`0`), `100%` (`1`), `200%` (`2`), `400%` (`4`), `+` / `-` stepping, cursor-anchored mouse wheel & trackpad pinch zoom, drag-to-pan, double-click Fit/100% toggle, keyboard arrow panning, `Shift+Left/Right` & `Home/End` split divider nudging, and native fullscreen (`F`).
 - **Metadata, Version & Session Restore**: Comparison details editor, build version and commit identifier in the Help dialog, and automatic session restoration on restart.
 

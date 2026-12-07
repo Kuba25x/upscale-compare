@@ -44,13 +44,15 @@ pub fn load_session_from(path: &Path) -> Result<Option<SavedSession>, String> {
     let mut session: SavedSession = serde_json::from_str(&text)
         .map_err(|err| format!("Saved session could not be parsed: {err}"))?;
 
-    if session.version != SESSION_VERSION || session.images.len() < 2 {
+    if session.version != SESSION_VERSION || session.images.is_empty() {
         return Ok(None);
     }
     if session.images.len() > MAX_IMAGES {
         session.images.truncate(MAX_IMAGES);
     }
-    if session.config.selected[0] >= session.images.len()
+    if session.images.len() == 1 {
+        session.config.selected = [0, 0];
+    } else if session.config.selected[0] >= session.images.len()
         || session.config.selected[1] >= session.images.len()
         || session.config.selected[0] == session.config.selected[1]
     {
@@ -61,7 +63,7 @@ pub fn load_session_from(path: &Path) -> Result<Option<SavedSession>, String> {
 }
 
 pub fn save_session_to(path: &Path, session: &SavedSession) -> Result<(), String> {
-    if session.images.len() < 2 {
+    if session.images.is_empty() {
         return clear_session_at(path);
     }
     if let Some(parent) = path.parent() {
