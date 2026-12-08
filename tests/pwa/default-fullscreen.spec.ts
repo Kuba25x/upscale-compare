@@ -317,6 +317,33 @@ test('installed portrait panel uses the usable bottom without adding overlapping
   await expectPortraitImagePanel(page, { bottom: 24, gap: 12 });
 });
 
+test('mobile PWA portrait fills the top safe area on first load and after rotation', async ({
+  page,
+}) => {
+  await windowMode(page, 'fullscreen');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto('./?pwa=fullscreen');
+  const app = page.locator('.app');
+  await expect(app).toHaveClass(/comparison-phone-portrait/);
+  await insets(page, 56, 0, 24, 0);
+  await expect(app).toHaveCSS('padding-top', '56px');
+
+  const edgeColors = async () => {
+    const frame = PNG.sync.read(await page.screenshot({ scale: 'css' }));
+    return [2, 54, 60].map((y) => {
+      const offset = (y * frame.width + 1) * 4;
+      return [...frame.data.subarray(offset, offset + 4)];
+    });
+  };
+  const panelColor = [20, 21, 25, 255];
+  expect(await edgeColors()).toEqual(Array(3).fill(panelColor));
+
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(app).toHaveClass(/comparison-phone-portrait/);
+  expect(await edgeColors()).toEqual(Array(3).fill(panelColor));
+});
+
 test('installed portrait controls use a stable guard both with and without a reported maximum inset', async ({
   page,
   browserName,

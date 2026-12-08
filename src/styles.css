@@ -2181,6 +2181,22 @@ input[type='checkbox'] {
   background-repeat: no-repeat;
   background-size: 100% var(--phone-panel-reserved-bottom, var(--comparison-layout-bottom, 0px));
 }
+.app.web-app.comparison-phone-portrait:not(.comparison-minimalist) {
+  background-image: linear-gradient(var(--panel-background), var(--panel-background));
+  background-position: top;
+  background-repeat: no-repeat;
+  background-size: 100% var(--comparison-safe-top, 0px);
+}
+.app.web-app.comparison-phone-portrait.has-images:not(.comparison-minimalist) {
+  background-image:
+    linear-gradient(var(--panel-background), var(--panel-background)),
+    linear-gradient(var(--panel-background), var(--panel-background));
+  background-position: bottom, top;
+  background-repeat: no-repeat;
+  background-size:
+    100% var(--phone-panel-reserved-bottom, var(--comparison-layout-bottom, 0px)),
+    100% var(--comparison-safe-top, 0px);
+}
 :root:has(.portrait-panel-edges.has-images),
 .app.portrait-panel-edges.has-images {
   background-color: var(--panel-background);
