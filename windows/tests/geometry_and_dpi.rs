@@ -1423,22 +1423,97 @@ fn modal_card_with_sections_pins_header_and_footer_and_shows_overflow_only_scrol
 }
 
 #[test]
-fn dropdown_menu_rect_caps_height_at_300px_and_reserves_scrollbar_width_only_on_overflow() {
+fn dropdown_menu_rect_fits_all_10_items_on_tall_viewport_and_scrolls_only_when_viewport_is_short() {
     use eframe::egui::{Pos2, Rect, Vec2};
     use upscale_compare::ui::compute_dropdown_menu_rect;
 
-    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
-    let trigger = Rect::from_min_size(Pos2::new(62.0, 660.0), Vec2::new(220.0, 29.0));
+    // On a normal/tall desktop viewport (1280x720), all 10 items (10 * 34 + 8 = 348px) fit
+    // above the trigger without any arbitrary 300px cap and without reserving scrollbar width.
+    let tall_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tall_trigger = Rect::from_min_size(Pos2::new(62.0, 660.0), Vec2::new(220.0, 29.0));
+    let menu_8_tall = compute_dropdown_menu_rect(tall_trigger, 280.0, 8, tall_vp);
+    let menu_10_tall = compute_dropdown_menu_rect(tall_trigger, 280.0, 10, tall_vp);
+    assert!((menu_8_tall.height() - 280.0).abs() < 1e-3);
+    assert!((menu_10_tall.height() - 348.0).abs() < 1e-3);
+    assert!((menu_10_tall.width() - menu_8_tall.width()).abs() < 1e-3);
+    assert!(menu_10_tall.top() >= tall_vp.top() + 6.0);
 
-    // 8 items fit inside 300px cap (8 * 34 + 8 = 280px) -> no scrollbar width reserved.
-    let menu_8 = compute_dropdown_menu_rect(trigger, 280.0, 8, viewport);
-    assert!((menu_8.height() - 280.0).abs() < 1e-3);
+    // On a short viewport (1280x360, trigger top at 300px -> available above = 288px):
+    // 8 items (280px) still fit with no scrollbar, while 10 items (348px) clamp to 288px
+    // (leaving 6px top margin) and reserve 15px for the overflow-only custom scrollbar.
+    let short_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 360.0));
+    let short_trigger = Rect::from_min_size(Pos2::new(62.0, 300.0), Vec2::new(220.0, 29.0));
+    let menu_8_short = compute_dropdown_menu_rect(short_trigger, 280.0, 8, short_vp);
+    let menu_10_short = compute_dropdown_menu_rect(short_trigger, 280.0, 10, short_vp);
+    assert!((menu_8_short.height() - 280.0).abs() < 1e-3);
+    assert!((menu_10_short.height() - 288.0).abs() < 1e-3);
+    assert!((menu_10_short.top() - 6.0).abs() < 1e-3);
+    assert!((menu_10_short.width() - menu_8_short.width() - 15.0).abs() < 1e-3);
+}
 
-    // 10 items overflow (10 * 34 + 8 = 348px > 300px) -> capped at 300px and reserves 15px
-    // (6px gap + 6px track + 3px right pad) so labels never collide with the custom scrollbar.
-    let menu_10 = compute_dropdown_menu_rect(trigger, 280.0, 10, viewport);
-    assert!((menu_10.height() - 300.0).abs() < 1e-3);
-    assert!((menu_10.width() - menu_8.width() - 15.0).abs() < 1e-3);
+#[test]
+fn stage_wheel_zoom_is_blocked_over_open_slot_dropdown_and_allowed_outside_it() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use upscale_compare::ui::should_stage_handle_wheel_zoom;
+
+    let stage = Rect::from_min_size(Pos2::new(10.0, 52.0), Vec2::new(1260.0, 600.0));
+    let toolbar = Rect::from_min_size(Pos2::new(500.0, 600.0), Vec2::new(280.0, 39.0));
+    let open_dropdown = Rect::from_min_size(Pos2::new(62.0, 306.0), Vec2::new(308.0, 348.0));
+
+    let over_dropdown_point = Some(Pos2::new(160.0, 460.0));
+    let outside_dropdown_stage_point = Some(Pos2::new(800.0, 300.0));
+    let over_toolbar_point = Some(Pos2::new(600.0, 620.0));
+    let outside_stage_point = Some(Pos2::new(160.0, 680.0));
+
+    // When no dropdown is open, scrolling on the stage zooms normally.
+    assert!(should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        None,
+        over_dropdown_point
+    ));
+
+    // When an A/B dropdown is open, scrolling over it must NEVER zoom the stage underneath.
+    assert!(!should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        Some(open_dropdown),
+        over_dropdown_point
+    ));
+
+    // Scrolling on the stage outside the open dropdown (and outside toolbar) remains allowed.
+    assert!(should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        Some(open_dropdown),
+        outside_dropdown_stage_point
+    ));
+
+    // Scrolling over the floating toolbar, outside the stage, or while a modal is open is blocked.
+    assert!(!should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        None,
+        over_toolbar_point
+    ));
+    assert!(!should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        None,
+        outside_stage_point
+    ));
+    assert!(!should_stage_handle_wheel_zoom(
+        true,
+        stage,
+        toolbar,
+        None,
+        outside_dropdown_stage_point
+    ));
 }
 
 #[test]

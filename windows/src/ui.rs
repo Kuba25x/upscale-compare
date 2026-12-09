@@ -106,7 +106,6 @@ const SCROLLBAR_TRACK_BORDER: Color32 = Color32::from_rgb(0x26, 0x29, 0x32);
 const SCROLLBAR_THUMB_BG: Color32 = Color32::from_rgb(0x58, 0x60, 0x6f);
 const SCROLLBAR_THUMB_HOVER: Color32 = Color32::from_rgb(0x6f, 0x78, 0x8a);
 const SCROLLBAR_THUMB_DRAG: Color32 = Color32::from_rgb(0x85, 0x90, 0xa5);
-const DROPDOWN_MAX_HEIGHT: f32 = 300.0;
 
 const SLOT_A_BG: Color32 = Color32::from_rgb(0x28, 0x31, 0x21);
 const SLOT_A_BORDER: Color32 = Color32::from_rgb(0x52, 0x65, 0x44);
@@ -163,10 +162,10 @@ pub fn compute_modal_outer_width(wide: bool, viewport_width: f32) -> f32 {
     base.min((viewport_width - 28.0).max(260.0))
 }
 
-/// Computes the anchored image-selector dropdown rectangle matching `useAnchoredPopover.ts`
-/// and `.desktop-image-choices` (`width: max-content`, `max-height: min(available, 300px)`,
-/// clamped within `6px` of all viewport edges). When the item list overflows vertically,
-/// reserves room for the subtle custom dark scrollbar (`6px` gap + `6px` track + `3px` right pad).
+/// Computes the anchored image-selector dropdown rectangle (`width: max-content`, clamped within
+/// `6px` of all viewport edges). Shows all loaded images without scrolling whenever they fit in
+/// the available height above the trigger; only constrains height and reserves room for the subtle
+/// custom dark scrollbar (`6px` gap + `6px` track + `3px` right pad) when the window is too short.
 pub fn compute_dropdown_menu_rect(
     trigger: Rect,
     max_label_width: f32,
@@ -182,7 +181,6 @@ pub fn compute_dropdown_menu_rect(
         (trigger.top() - gap - (viewport.top() + gap)).max(row_h + frame_pad * 2.0);
     let max_allowed_h = available_above
         .min(viewport.height() - gap * 2.0)
-        .min(DROPDOWN_MAX_HEIGHT)
         .max(row_h + frame_pad * 2.0);
     let raw_menu_h = item_count.max(1) as f32 * row_h + frame_pad * 2.0;
     let overflows = raw_menu_h > max_allowed_h + 0.5;
@@ -205,6 +203,32 @@ pub fn compute_dropdown_menu_rect(
     let top = (trigger.top() - gap - menu_h).max(viewport.top() + gap);
 
     Rect::from_min_size(Pos2::new(left, top), Vec2::new(menu_w, menu_h))
+}
+
+/// Returns `true` when mouse-wheel / trackpad-pinch zoom at `pointer_pos` should zoom the
+/// comparison stage. Blocks stage zoom while a modal is open, when the pointer is outside
+/// `stage_rect`, over the floating inspection toolbar, or over an open A/B slot dropdown
+/// (even when the dropdown does not overflow or has reached its scroll boundary).
+pub fn should_stage_handle_wheel_zoom(
+    modal_open: bool,
+    stage_rect: Rect,
+    toolbar_rect: Rect,
+    open_slot_menu_rect: Option<Rect>,
+    pointer_pos: Option<Pos2>,
+) -> bool {
+    if modal_open {
+        return false;
+    }
+    let Some(pos) = pointer_pos else {
+        return false;
+    };
+    if !stage_rect.contains(pos) || toolbar_rect.contains(pos) {
+        return false;
+    }
+    if open_slot_menu_rect.is_some_and(|menu| menu.contains(pos)) {
+        return false;
+    }
+    true
 }
 
 /// Computes the stable width for the inline image-label editor when clicking the pencil button,
@@ -337,6 +361,7 @@ pub struct UpscaleCompareApp {
     inline_rename: Option<InlineRename>,
     open_slot_menu: Option<usize>,
     slot_menu_just_opened: bool,
+    last_slot_menu_rect: Option<Rect>,
     divider_drag: Option<DividerDrag>,
     desired_pan_cursor: PanCursor,
     fullscreen: bool,
@@ -389,6 +414,7 @@ impl UpscaleCompareApp {
             inline_rename: None,
             open_slot_menu: None,
             slot_menu_just_opened: false,
+            last_slot_menu_rect: None,
             divider_drag: None,
             desired_pan_cursor: PanCursor::Default,
             fullscreen: false,
@@ -1508,9 +1534,18 @@ impl UpscaleCompareApp {
         );
 
         let pointer_pos = ui.ctx().input(|i| i.pointer.hover_pos());
+        let open_slot_menu_rect = self.open_slot_menu.and_then(|slot| {
+            self.last_slot_menu_rect.or_else(|| {
+                ui.ctx()
+                    .memory(|m| m.area_rect(Id::new(("slot_choice_menu", slot))))
+            })
+        });
+        let over_slot_menu =
+            pointer_pos.is_some_and(|p| open_slot_menu_rect.is_some_and(|r| r.contains(p)));
         let over_toolbar = pointer_pos.is_some_and(|p| toolbar_rect.contains(p));
         let over_divider = effective_split
             && !over_toolbar
+            && !over_slot_menu
             && pointer_pos.is_some_and(|p| {
                 divider_hit_rect.contains(p)
                     || p.distance(initial_handle_center) <= handle_radius + 2.0
@@ -1557,7 +1592,7 @@ impl UpscaleCompareApp {
                 self.divider_drag = None;
             }
 
-            // Stage pan & double-click (when not dragging divider or clicking toolbar)
+            // Stage pan & double-click (when not dragging divider, clicking toolbar, or interacting with slot dropdown)
             if self.divider_drag.is_none() {
                 let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
                 let press_on_toolbar = ui.ctx().input(|i| {
@@ -1565,7 +1600,13 @@ impl UpscaleCompareApp {
                         .press_origin()
                         .is_some_and(|p| toolbar_rect.contains(p))
                 });
+                let press_on_slot_menu = ui.ctx().input(|i| {
+                    i.pointer
+                        .press_origin()
+                        .is_some_and(|p| open_slot_menu_rect.is_some_and(|r| r.contains(p)))
+                });
                 let stage_pan_active = !press_on_toolbar
+                    && !press_on_slot_menu
                     && (stage_resp.dragged_by(egui::PointerButton::Primary)
                         || (stage_resp.is_pointer_button_down_on() && primary_down));
 
@@ -1586,7 +1627,7 @@ impl UpscaleCompareApp {
                     {
                         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                     }
-                } else if !over_toolbar {
+                } else if !over_toolbar && !over_slot_menu {
                     if over_divider {
                         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                     } else if stage_resp.hovered() {
@@ -1616,9 +1657,15 @@ impl UpscaleCompareApp {
                         self.last_session_dirty = Some(Instant::now());
                     }
 
-                    // Smooth cursor-anchored mouse wheel & trackpad pinch zoom
-                    if let Some(pos) = pointer_pos {
-                        if stage_rect.contains(pos) {
+                    // Smooth cursor-anchored mouse wheel & trackpad pinch zoom (blocked over open A/B dropdown)
+                    if should_stage_handle_wheel_zoom(
+                        modal_open,
+                        stage_rect,
+                        toolbar_rect,
+                        open_slot_menu_rect,
+                        pointer_pos,
+                    ) {
+                        if let Some(pos) = pointer_pos {
                             let (scroll_y, pinch_zoom) = ui
                                 .ctx()
                                 .input(|i| (i.raw_scroll_delta.y as f64, i.zoom_delta() as f64));
@@ -2042,6 +2089,9 @@ impl UpscaleCompareApp {
     }
 
     fn render_image_selection_bar(&mut self, ctx: &egui::Context, ui: &mut Ui) {
+        if self.open_slot_menu.is_none() {
+            self.last_slot_menu_rect = None;
+        }
         let can_compare = self.state.can_compare();
         let bar_rect = ui.available_rect_before_wrap();
         ui.painter().rect(
@@ -2494,6 +2544,7 @@ impl UpscaleCompareApp {
                     images_snapshot.len(),
                     ui.ctx().content_rect(),
                 );
+                self.last_slot_menu_rect = Some(menu_rect);
                 let shell_w = (menu_rect.width() - 8.0).max(80.0); // 3px padding + 1px border per side
                 let max_list_h = (menu_rect.height() - 8.0).max(34.0);
                 let just_opened = std::mem::take(&mut self.slot_menu_just_opened);
