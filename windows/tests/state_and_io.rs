@@ -586,3 +586,263 @@ fn app_version_label_formats_semver_and_short_sha_with_clean_fallback() {
         );
     }
 }
+
+#[test]
+fn switching_image_a_between_1440p_and_5k_preserves_visual_size_and_normalized_framing_in_split_and_side_modes(
+) {
+    use upscale_compare::geometry::{
+        panel_size_for, physical_image_transform, scale_for, source_pixel_at_physical_coord,
+    };
+    use upscale_compare::model::Size;
+
+    let stage = Size::new(1920.0, 1080.0);
+    let dpr = 1.25;
+
+    for compare_mode in [CompareMode::Split, CompareMode::Side] {
+        for alignment in [
+            AlignmentMode::Width,
+            AlignmentMode::Height,
+            AlignmentMode::Original,
+        ] {
+            let mut state = ComparisonState::default();
+            state
+                .replace_all(vec![
+                    make_entry("a1440", "dlss_1440p.png", 2560, 1440),
+                    make_entry("b1440", "fsr_1440p.png", 2560, 1440),
+                    make_entry("c5k", "native_5k.png", 5120, 2880),
+                ])
+                .unwrap();
+            state.set_mode(compare_mode);
+            state.set_alignment(alignment);
+
+            // Zoom to 240% (>200%) and pan to a specific off-center detail at normalized (0.72, 0.31).
+            state.set_zoom(Some(2.4));
+            let target_u = 0.72;
+            let target_v = 0.31;
+            state.config.view.center = Point::new(2560.0 * target_u, 1440.0 * target_v);
+
+            let panel = panel_size_for(stage, compare_mode);
+            let geom_before = state.active_geometry().unwrap();
+            let scale_before = scale_for(state.config.view, panel, geom_before.bounds, dpr);
+            let tx_a_before = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_before,
+                dpr,
+                Point::ZERO,
+                1.0,
+            );
+            let tx_b_before = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_before,
+                dpr,
+                Point::ZERO,
+                geom_before.relative_scale,
+            );
+            let visual_width_a_before = 2560.0 * tx_a_before.phys_scale;
+            let visual_width_b_before = 2560.0 * tx_b_before.phys_scale;
+
+            // Switch Slot A from 1440p (index 0) -> 5K (index 2).
+            state.select_slot(0, 2);
+            assert_eq!(state.config.selected, [2, 1]);
+
+            // Zoom % recalculates from 240% -> 120% so visual size stays identical.
+            let zoom_after = state.config.view.zoom.expect("stays zoomed");
+            assert!(
+                (zoom_after - 1.2).abs() < 1e-9,
+                "expected 120% zoom for 5K after 240% on 1440p ({compare_mode:?}/{alignment:?}), got {zoom_after}"
+            );
+
+            // Normalized center stays locked on (0.72, 0.31) on the 5K image.
+            assert!(
+                ((state.config.view.center.x / 5120.0) - target_u).abs() < 1e-9,
+                "horizontal normalized center drifted"
+            );
+            assert!(
+                ((state.config.view.center.y / 2880.0) - target_v).abs() < 1e-9,
+                "vertical normalized center drifted"
+            );
+
+            // Verify actual rendered transforms in this mode (Split Screen or Side-by-Side).
+            let geom_after = state.active_geometry().unwrap();
+            let scale_after = scale_for(state.config.view, panel, geom_after.bounds, dpr);
+            let tx_a_after = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_after,
+                dpr,
+                Point::ZERO,
+                1.0,
+            );
+            let tx_b_after = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_after,
+                dpr,
+                Point::ZERO,
+                geom_after.relative_scale,
+            );
+            let visual_width_a_after = 5120.0 * tx_a_after.phys_scale;
+            assert!(
+                (visual_width_a_after - visual_width_a_before).abs() < 1e-6,
+                "Image A visual width jumped: before={visual_width_a_before}, after={visual_width_a_after}"
+            );
+
+            // Center of panel still samples the exact same normalized point on Image A.
+            let panel_center_phys = Point::new(panel.width * dpr / 2.0, panel.height * dpr / 2.0);
+            let sampled_a = source_pixel_at_physical_coord(panel_center_phys, tx_a_after);
+            assert!(((sampled_a.x / 5120.0) - target_u).abs() < 1e-6);
+            assert!(((sampled_a.y / 2880.0) - target_v).abs() < 1e-6);
+
+            // Under Match Width / Match Height, Image B stays completely stationary & same visual size.
+            if alignment != AlignmentMode::Original {
+                let visual_width_b_after = 2560.0 * tx_b_after.phys_scale;
+                assert!(
+                    (visual_width_b_after - visual_width_b_before).abs() < 1e-6,
+                    "Image B visual width jumped under {alignment:?}"
+                );
+                let sampled_b = source_pixel_at_physical_coord(panel_center_phys, tx_b_after);
+                assert!(((sampled_b.x / 2560.0) - target_u).abs() < 1e-6);
+                assert!(((sampled_b.y / 1440.0) - target_v).abs() < 1e-6);
+            }
+
+            // Switching Image A back from 5K -> 1440p restores 240% and original pixel center.
+            state.select_slot(0, 0);
+            assert!((state.config.view.zoom.unwrap() - 2.4).abs() < 1e-9);
+            assert!((state.config.view.center.x - 2560.0 * target_u).abs() < 1e-9);
+            assert!((state.config.view.center.y - 1440.0 * target_v).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn swapping_1080p_and_4k_preserves_visual_size_and_recalculates_zoom_across_alignment_modes() {
+    use upscale_compare::geometry::{panel_size_for, physical_image_transform, scale_for};
+    use upscale_compare::model::{Size, MAX_ZOOM, MIN_ZOOM};
+
+    let stage = Size::new(1920.0, 1080.0);
+    let dpr = 1.0;
+
+    // 1) Match Width & Match Height: A = 1080p at 100%, B = 4K -> Swap keeps exact visual size
+    //    and framing of both images and updates zoom readout from 100% -> 50%.
+    for alignment in [AlignmentMode::Width, AlignmentMode::Height] {
+        for compare_mode in [CompareMode::Split, CompareMode::Side] {
+            let mut state = ComparisonState::default();
+            state
+                .replace_all(vec![
+                    make_entry("fhd", "fhd.png", 1920, 1080),
+                    make_entry("uhd", "uhd.png", 3840, 2160),
+                ])
+                .unwrap();
+            state.set_mode(compare_mode);
+            state.set_alignment(alignment);
+            state.set_zoom(Some(1.0));
+            state.config.view.center = Point::new(600.0, 350.0);
+
+            let panel = panel_size_for(stage, compare_mode);
+            let g0 = state.active_geometry().unwrap();
+            let s0 = scale_for(state.config.view, panel, g0.bounds, dpr);
+            let tx_fhd_before =
+                physical_image_transform(state.config.view, panel, s0, dpr, Point::ZERO, 1.0);
+            let tx_uhd_before = physical_image_transform(
+                state.config.view,
+                panel,
+                s0,
+                dpr,
+                Point::ZERO,
+                g0.relative_scale,
+            );
+
+            state.swap();
+            assert_eq!(state.config.selected, [1, 0]);
+            assert!(
+                (state.config.view.zoom.unwrap() - 0.5).abs() < 1e-9,
+                "expected 50% zoom after swapping 1080p (100%) <-> 4K under {alignment:?}"
+            );
+            assert!((state.config.view.center.x - 1200.0).abs() < 1e-9);
+            assert!((state.config.view.center.y - 700.0).abs() < 1e-9);
+
+            let g1 = state.active_geometry().unwrap();
+            let s1 = scale_for(state.config.view, panel, g1.bounds, dpr);
+            let tx_uhd_after =
+                physical_image_transform(state.config.view, panel, s1, dpr, Point::ZERO, 1.0);
+            let tx_fhd_after = physical_image_transform(
+                state.config.view,
+                panel,
+                s1,
+                dpr,
+                Point::ZERO,
+                g1.relative_scale,
+            );
+
+            assert!((tx_uhd_after.phys_scale - tx_uhd_before.phys_scale).abs() < 1e-9);
+            assert!((tx_fhd_after.phys_scale - tx_fhd_before.phys_scale).abs() < 1e-9);
+            // Integer zoom (100%) intentionally snaps origin_phys to the nearest physical pixel
+            // grid (<= 0.5px) for crisp 1:1 rendering; fractional zoom (50%) does not snap.
+            assert!((tx_uhd_after.origin_phys.x - tx_uhd_before.origin_phys.x).abs() <= 0.5 + 1e-6);
+            assert!((tx_uhd_after.origin_phys.y - tx_uhd_before.origin_phys.y).abs() <= 0.5 + 1e-6);
+            assert!((tx_fhd_after.origin_phys.x - tx_fhd_before.origin_phys.x).abs() <= 0.5 + 1e-6);
+            assert!((tx_fhd_after.origin_phys.y - tx_fhd_before.origin_phys.y).abs() <= 0.5 + 1e-6);
+
+            // Swapping back returns cleanly to 100% and (600, 350).
+            state.swap();
+            assert!((state.config.view.zoom.unwrap() - 1.0).abs() < 1e-9);
+            assert!((state.config.view.center.x - 600.0).abs() < 1e-9);
+            assert!((state.config.view.center.y - 350.0).abs() < 1e-9);
+        }
+    }
+
+    // 2) Original Size: both images already share the same source-pixel scale, so Swap keeps
+    //    zoom (100%) and center unchanged with zero visual size or position jump.
+    let mut orig = ComparisonState::default();
+    orig.replace_all(vec![
+        make_entry("fhd", "fhd.png", 1920, 1080),
+        make_entry("uhd", "uhd.png", 3840, 2160),
+    ])
+    .unwrap();
+    orig.set_alignment(AlignmentMode::Original);
+    orig.set_zoom(Some(1.0));
+    orig.config.view.center = Point::new(600.0, 350.0);
+    orig.swap();
+    assert_eq!(orig.config.selected, [1, 0]);
+    assert_eq!(orig.config.view.zoom, Some(1.0));
+    assert_eq!(orig.config.view.center, Point::new(600.0, 350.0));
+
+    // 3) Zoom clamping at MIN_ZOOM / MAX_ZOOM preserves normalized center cleanly.
+    let mut clamp_state = ComparisonState::default();
+    clamp_state
+        .replace_all(vec![
+            make_entry("uhd", "uhd.png", 3840, 2160),
+            make_entry("fhd", "fhd.png", 1920, 1080),
+        ])
+        .unwrap();
+    clamp_state.set_alignment(AlignmentMode::Width);
+    clamp_state.set_zoom(Some(12.0)); // 1200% on 4K -> 2400% on 1080p -> clamps to MAX_ZOOM (1600%)
+    clamp_state.config.view.center = Point::new(3840.0 * 0.25, 2160.0 * 0.75);
+    clamp_state.swap();
+    assert_eq!(clamp_state.config.view.zoom, Some(MAX_ZOOM));
+    assert!(((clamp_state.config.view.center.x / 1920.0) - 0.25).abs() < 1e-9);
+    assert!(((clamp_state.config.view.center.y / 1080.0) - 0.75).abs() < 1e-9);
+
+    clamp_state.set_zoom(Some(MIN_ZOOM)); // MIN_ZOOM on 1080p -> half on 4K -> clamps to MIN_ZOOM
+    clamp_state.swap();
+    assert_eq!(clamp_state.config.view.zoom, Some(MIN_ZOOM));
+    assert!(((clamp_state.config.view.center.x / 3840.0) - 0.25).abs() < 1e-9);
+    assert!(((clamp_state.config.view.center.y / 2160.0) - 0.75).abs() < 1e-9);
+
+    // 4) Fit mode stays Fit without unintended jumps on Swap.
+    let mut fit_state = ComparisonState::default();
+    fit_state
+        .replace_all(vec![
+            make_entry("fhd", "fhd.png", 1920, 1080),
+            make_entry("uhd", "uhd.png", 3840, 2160),
+        ])
+        .unwrap();
+    fit_state.set_alignment(AlignmentMode::Width);
+    assert_eq!(fit_state.config.view.zoom, None);
+    assert_eq!(fit_state.config.view.center, Point::new(960.0, 540.0));
+    fit_state.swap();
+    assert_eq!(fit_state.config.view.zoom, None);
+    assert_eq!(fit_state.config.view.center, Point::new(1920.0, 1080.0));
+}

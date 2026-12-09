@@ -52,13 +52,64 @@ pub fn retain_choices(choices: &[AlignmentChoice], images: &[ImageEntry]) -> Vec
     }
 }
 
-pub fn select_images(
+fn preserve_view_for_anchor_change(
+    view: View,
+    old_a: Size,
+    new_a: Size,
+    mode: AlignmentMode,
+    reversed: bool,
+) -> View {
+    if old_a.width <= 0.0
+        || old_a.height <= 0.0
+        || new_a.width <= 0.0
+        || new_a.height <= 0.0
+        || ((old_a.width - new_a.width).abs() <= f64::EPSILON
+            && (old_a.height - new_a.height).abs() <= f64::EPSILON)
+    {
+        return view;
+    }
+
+    // In Original Size, both images share the same source-pixel scale (relative_scale = 1.0),
+    // so swapping A <-> B keeps both images at their exact same on-screen visual size and origin.
+    if reversed && mode == AlignmentMode::Original {
+        return view;
+    }
+
+    let (zoom_ratio, center_scale_x, center_scale_y) = match mode {
+        AlignmentMode::Width => {
+            let ratio = old_a.width / new_a.width;
+            let inv = new_a.width / old_a.width;
+            (ratio, inv, inv)
+        }
+        AlignmentMode::Height => {
+            let ratio = old_a.height / new_a.height;
+            let inv = new_a.height / old_a.height;
+            (ratio, inv, inv)
+        }
+        AlignmentMode::Original => (
+            old_a.width / new_a.width,
+            new_a.width / old_a.width,
+            new_a.height / old_a.height,
+        ),
+    };
+
+    View {
+        zoom: view.zoom.map(|z| clamp(z * zoom_ratio, MIN_ZOOM, MAX_ZOOM)),
+        center: Point::new(
+            view.center.x * center_scale_x,
+            view.center.y * center_scale_y,
+        ),
+    }
+}
+
+fn select_images_from_anchor(
     config: &ComparisonConfig,
     images: &[ImageEntry],
     selected: [usize; 2],
     choices: &[AlignmentChoice],
     center_fit: bool,
     swap: bool,
+    old_a_size: Option<Size>,
 ) -> ComparisonConfig {
     let Some(a) = images.get(selected[0]) else {
         return ComparisonConfig {
@@ -70,11 +121,23 @@ pub fn select_images(
         .get(selected[1])
         .filter(|_| selected[0] != selected[1])
     else {
-        let next_view = if center_fit && config.view.zoom.is_none() {
-            View {
-                zoom: None,
-                center: center_of(a.size()),
+        let next_view = if config.view.zoom.is_none() {
+            if center_fit {
+                View {
+                    zoom: None,
+                    center: center_of(a.size()),
+                }
+            } else {
+                config.view
             }
+        } else if let Some(old_a) = old_a_size {
+            preserve_view_for_anchor_change(
+                config.view,
+                old_a,
+                a.size(),
+                AlignmentMode::Original,
+                false,
+            )
         } else {
             config.view
         };
@@ -86,38 +149,54 @@ pub fn select_images(
     };
     let pair = image_pair(images, selected);
     let mode = choice_for(choices, pair.as_ref())
+        .or_else(|| choices.last())
         .map(|c| c.mode)
         .unwrap_or(AlignmentMode::Original);
     let geom = comparison_geometry(a.size(), b.size(), mode);
     let reversed = swap && config.selected[0] == selected[1] && config.selected[1] == selected[0];
-    if reversed && (geom.relative_scale - 1.0).abs() > f64::EPSILON {
-        let center = config.view.center;
-        return ComparisonConfig {
-            selected,
-            view: View {
-                zoom: config.view.zoom,
-                center: Point::new(
-                    center.x * geom.relative_scale,
-                    center.y * geom.relative_scale,
-                ),
-            },
-            ..config.clone()
-        };
-    }
-    let next_view = if (center_fit || mode != AlignmentMode::Original) && config.view.zoom.is_none()
-    {
+
+    let next_view = if config.view.zoom.is_some() {
+        if let Some(old_a) = old_a_size {
+            preserve_view_for_anchor_change(config.view, old_a, a.size(), mode, reversed)
+        } else {
+            config.view
+        }
+    } else if reversed {
+        if let Some(old_a) = old_a_size {
+            preserve_view_for_anchor_change(config.view, old_a, a.size(), mode, true)
+        } else {
+            config.view
+        }
+    } else if center_fit || mode != AlignmentMode::Original {
         View {
             zoom: None,
             center: center_of(geom.bounds),
         }
+    } else if let Some(old_a) = old_a_size {
+        preserve_view_for_anchor_change(config.view, old_a, a.size(), mode, false)
     } else {
         config.view
     };
+
     ComparisonConfig {
         selected,
         view: next_view,
         ..config.clone()
     }
+}
+
+pub fn select_images(
+    config: &ComparisonConfig,
+    images: &[ImageEntry],
+    selected: [usize; 2],
+    choices: &[AlignmentChoice],
+    center_fit: bool,
+    swap: bool,
+) -> ComparisonConfig {
+    let old_a_size = images.get(config.selected[0]).map(ImageEntry::size);
+    select_images_from_anchor(
+        config, images, selected, choices, center_fit, swap, old_a_size,
+    )
 }
 
 pub fn change_alignment(
@@ -241,8 +320,15 @@ impl ComparisonState {
         } else {
             [0, 0]
         };
-        let next_config =
-            select_images(&initial, &next_images, selected, &next_choices, true, true);
+        let next_config = select_images_from_anchor(
+            &initial,
+            &next_images,
+            selected,
+            &next_choices,
+            true,
+            true,
+            None,
+        );
         self.images = next_images;
         self.config = next_config;
         self.metadata = ComparisonMetadata::default();
@@ -267,6 +353,7 @@ impl ComparisonState {
             });
         }
         let was_comparable = self.can_compare();
+        let old_a_size = self.active_image_a().map(ImageEntry::size);
         self.images.extend(added);
         self.alignment_choices = retain_choices(&self.alignment_choices, &self.images);
         if !was_comparable {
@@ -275,13 +362,14 @@ impl ComparisonState {
             } else {
                 [0, 0]
             };
-            self.config = select_images(
+            self.config = select_images_from_anchor(
                 &self.config,
                 &self.images,
                 next_selected,
                 &self.alignment_choices,
                 true,
                 true,
+                old_a_size,
             );
         }
         self.dirty_session = true;
@@ -292,6 +380,7 @@ impl ComparisonState {
         if index >= self.images.len() {
             return Err("Invalid image slot.".to_string());
         }
+        let old_a_size = self.active_image_a().map(ImageEntry::size);
         self.images[index] = replacement;
         self.alignment_choices = retain_choices(&self.alignment_choices, &self.images);
         if self.has_images() && (self.images.len() == 1 || self.config.selected.contains(&index)) {
@@ -300,13 +389,14 @@ impl ComparisonState {
             } else {
                 [0, 0]
             };
-            self.config = select_images(
+            self.config = select_images_from_anchor(
                 &self.config,
                 &self.images,
                 selected,
                 &self.alignment_choices,
                 true,
                 true,
+                old_a_size,
             );
         }
         self.dirty_session = true;
@@ -317,6 +407,7 @@ impl ComparisonState {
         if index >= self.images.len() {
             return None;
         }
+        let old_a_size = self.active_image_a().map(ImageEntry::size);
         let old_ids = [
             self.images
                 .get(self.config.selected[0])
@@ -333,13 +424,14 @@ impl ComparisonState {
             self.metadata = ComparisonMetadata::default();
             self.alignment_choices.clear();
         } else if self.images.len() == 1 {
-            self.config = select_images(
+            self.config = select_images_from_anchor(
                 &self.config,
                 &self.images,
                 [0, 0],
                 &self.alignment_choices,
                 true,
                 false,
+                old_a_size,
             );
         } else {
             let find_id = |opt: &Option<String>| -> Option<usize> {
@@ -350,13 +442,14 @@ impl ComparisonState {
             let b_surv = find_id(&old_ids[1]);
             let a = a_surv.unwrap_or(if b_surv == Some(0) { 1 } else { 0 });
             let b = b_surv.unwrap_or(if a == 0 { 1 } else { 0 });
-            self.config = select_images(
+            self.config = select_images_from_anchor(
                 &self.config,
                 &self.images,
                 [a, b],
                 &self.alignment_choices,
                 true,
                 false,
+                old_a_size,
             );
         }
         self.dirty_session = true;
