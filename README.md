@@ -101,9 +101,9 @@ is available in **Manage Images** and on the phone landing screen.
 Requires **64-bit Windows 10 or Windows 11**. Pure native Rust executable with no
 browser engine, no WebView/WebView2, and no installation step.
 
-1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare for Windows v1.1.0** (`windows-v1.1.0`).
+1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare for Windows v1.2.0** (`windows-v1.2.0`).
    Download `upscale-compare.exe` under **Assets**.
-2. Run `upscale-compare.exe` and open two to four PNG, JPEG, static WebP, BMP,
+2. Run `upscale-compare.exe` and open up to ten PNG, JPEG, static WebP, BMP,
    AVIF, JXL or JXR screenshots via the file picker, drag-and-drop, or
    command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
    10/12-bit PQ/HLG AVIF and JXL) are automatically tone-mapped to SDR for
