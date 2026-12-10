@@ -42,16 +42,25 @@ pub enum LoadAction {
     Add,
     ReplaceOne(usize),
     RestoreSession(Vec<ImageEntry>),
+    ReloadTexture(ImageEntry),
 }
 
 pub struct LoadRequest {
+    pub batch_id: u64,
     pub action: LoadAction,
     pub paths: Vec<PathBuf>,
 }
 
-pub struct LoadResponse {
-    pub action: LoadAction,
-    pub result: Result<Vec<DecodedImage>, String>,
+pub enum LoadEvent {
+    ImageDecoded {
+        batch_id: u64,
+        image: DecodedImage,
+    },
+    BatchFinished {
+        batch_id: u64,
+        action: LoadAction,
+        result: Result<(), String>,
+    },
 }
 
 pub fn supported_format(format: ImageFormat) -> Option<ImageFormatKind> {
@@ -313,7 +322,8 @@ fn decode_avif_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>)
             if src.len() < expected_row_bytes {
                 return Err(format!("{file_name}: truncated AVIF pixel row."));
             }
-            let dst_row = &mut rgba[(y as usize * width as usize * 4)..((y as usize + 1) * width as usize * 4)];
+            let dst_row = &mut rgba
+                [(y as usize * width as usize * 4)..((y as usize + 1) * width as usize * 4)];
             match channels {
                 4 => {
                     let is_bgra = format!("{layout:?}") == "Bgra";
@@ -511,9 +521,16 @@ fn decode_jxl_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>),
     #[derive(Clone, Copy)]
     enum JxlColorPipeline {
         SdrSrgb,
-        HdrPq { primaries: Primaries },
-        HdrHlg { primaries: Primaries },
-        HdrLinear { primaries: Primaries, intensity_target: f32 },
+        HdrPq {
+            primaries: Primaries,
+        },
+        HdrHlg {
+            primaries: Primaries,
+        },
+        HdrLinear {
+            primaries: Primaries,
+            intensity_target: f32,
+        },
         IccHdrToneMappedSrgb,
     }
 
@@ -705,9 +722,7 @@ fn decode_jxl_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>),
                 ];
                 tonemap_hdr_linear_to_srgb_u8(lin[0], lin[1], lin[2])
             }
-            JxlColorPipeline::SdrSrgb => {
-                [srgb_f32_to_u8(r), srgb_f32_to_u8(g), srgb_f32_to_u8(b)]
-            }
+            JxlColorPipeline::SdrSrgb => [srgb_f32_to_u8(r), srgb_f32_to_u8(g), srgb_f32_to_u8(b)],
         };
 
         let d = i * 4;
@@ -746,7 +761,12 @@ fn decode_jxr_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>),
             jxr_pixel_format_for_sample(info.primary.sample_format, layout, file_name)?
         }
         ColorFormat::Rgb | ColorFormat::Yuv(_) => {
-            if !has_alpha && matches!(info.primary.sample_format, SampleFormat::Unsigned { bits: 10 }) {
+            if !has_alpha
+                && matches!(
+                    info.primary.sample_format,
+                    SampleFormat::Unsigned { bits: 10 }
+                )
+            {
                 PixelFormat::Rgb101010
             } else {
                 let layout = if has_alpha {
@@ -811,8 +831,15 @@ fn decode_jxr_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>),
                 let (r, g, b, a) = read_u8_layout(samples, base, layout);
                 let (r, g, b) = if premultiplied && a > 0 && a < 255 {
                     let af = a as f32 / 255.0;
-                    let u = unpremultiply_rgb([r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0], af);
-                    (srgb_f32_to_u8(u[0]), srgb_f32_to_u8(u[1]), srgb_f32_to_u8(u[2]))
+                    let u = unpremultiply_rgb(
+                        [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0],
+                        af,
+                    );
+                    (
+                        srgb_f32_to_u8(u[0]),
+                        srgb_f32_to_u8(u[1]),
+                        srgb_f32_to_u8(u[2]),
+                    )
                 } else {
                     (r, g, b)
                 };
@@ -973,7 +1000,9 @@ fn decode_jxr_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>),
         }
         DecodedSamples::Rgb101010(samples) => {
             if samples.len() < pixel_count {
-                return Err(format!("{file_name}: truncated JXR RGB101010 pixel buffer."));
+                return Err(format!(
+                    "{file_name}: truncated JXR RGB101010 pixel buffer."
+                ));
             }
             for i in 0..pixel_count {
                 let word = samples[i];
@@ -1163,40 +1192,80 @@ pub fn build_thumbnail(
 }
 
 /// Spawns a single persistent background worker thread for non-blocking image decoding.
+/// Decoded images stream back through a bounded channel (`cap = 2`) so loading up to 10 large
+/// screenshots never accumulates 10 uncompressed full-resolution RGBA buffers in CPU RAM at once.
 pub struct BackgroundLoader {
     tx: Sender<LoadRequest>,
-    rx: Receiver<LoadResponse>,
+    rx: Receiver<LoadEvent>,
 }
 
 impl BackgroundLoader {
     pub fn spawn(repaint: impl Fn() + Send + 'static) -> Self {
         let (req_tx, req_rx) = mpsc::channel::<LoadRequest>();
-        let (res_tx, res_rx) = mpsc::channel::<LoadResponse>();
+        let (res_tx, res_rx) = mpsc::sync_channel::<LoadEvent>(2);
 
         std::thread::Builder::new()
             .name("image-decoder".to_string())
             .spawn(move || {
                 while let Ok(req) = req_rx.recv() {
+                    let batch_id = req.batch_id;
+                    let mut receiver_closed = false;
+
                     let result = match &req.action {
                         LoadAction::RestoreSession(entries) => {
-                            let mut decoded = Vec::with_capacity(entries.len());
                             for entry in entries {
-                                match decode_image_from_path(&entry.path, Some(entry)) {
-                                    Ok(img) => decoded.push(img),
-                                    Err(err) => {
-                                        // Skip missing/unreadable files gracefully on session restore.
-                                        let _ = err;
+                                if let Ok(img) = decode_image_from_path(&entry.path, Some(entry)) {
+                                    if res_tx
+                                        .send(LoadEvent::ImageDecoded {
+                                            batch_id,
+                                            image: img,
+                                        })
+                                        .is_err()
+                                    {
+                                        receiver_closed = true;
+                                        break;
                                     }
+                                    repaint();
                                 }
                             }
-                            Ok(decoded)
+                            Ok(())
+                        }
+                        LoadAction::ReloadTexture(entry) => {
+                            match decode_image_from_path(&entry.path, Some(entry)) {
+                                Ok(img) => {
+                                    if res_tx
+                                        .send(LoadEvent::ImageDecoded {
+                                            batch_id,
+                                            image: img,
+                                        })
+                                        .is_err()
+                                    {
+                                        receiver_closed = true;
+                                    } else {
+                                        repaint();
+                                    }
+                                    Ok(())
+                                }
+                                Err(err) => Err(err),
+                            }
                         }
                         _ => {
-                            let mut decoded = Vec::with_capacity(req.paths.len());
                             let mut first_err: Option<String> = None;
                             for path in &req.paths {
                                 match decode_image_from_path(path, None) {
-                                    Ok(img) => decoded.push(img),
+                                    Ok(img) => {
+                                        if res_tx
+                                            .send(LoadEvent::ImageDecoded {
+                                                batch_id,
+                                                image: img,
+                                            })
+                                            .is_err()
+                                        {
+                                            receiver_closed = true;
+                                            break;
+                                        }
+                                        repaint();
+                                    }
                                     Err(err) => {
                                         first_err = Some(err);
                                         break;
@@ -1205,12 +1274,17 @@ impl BackgroundLoader {
                             }
                             match first_err {
                                 Some(err) => Err(err),
-                                None => Ok(decoded),
+                                None => Ok(()),
                             }
                         }
                     };
+
+                    if receiver_closed {
+                        break;
+                    }
                     if res_tx
-                        .send(LoadResponse {
+                        .send(LoadEvent::BatchFinished {
+                            batch_id,
                             action: req.action,
                             result,
                         })
@@ -1233,7 +1307,7 @@ impl BackgroundLoader {
         let _ = self.tx.send(request);
     }
 
-    pub fn poll(&self) -> Option<LoadResponse> {
+    pub fn poll(&self) -> Option<LoadEvent> {
         self.rx.try_recv().ok()
     }
 }

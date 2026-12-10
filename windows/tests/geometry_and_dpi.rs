@@ -324,7 +324,10 @@ fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
         wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd
     );
     assert!(!win_hwnd_override[0].transparent_backbuffer);
-    assert_eq!(win_hwnd_override[0].present_mode, wgpu::PresentMode::Mailbox);
+    assert_eq!(
+        win_hwnd_override[0].present_mode,
+        wgpu::PresentMode::Mailbox
+    );
 
     // Manual WGPU_BACKEND override tries the requested backend first, then falls back safely.
     let win_vulkan_chain = build_wgpu_presentation_fallbacks(true, Some(wgpu::Backends::VULKAN));
@@ -361,7 +364,10 @@ fn app_clear_color_and_gdi_brush_match_opaque_bg_root() {
     assert!((clear[0] - (0x10 as f32 / 255.0)).abs() < 1e-6);
     assert!((clear[1] - (0x11 as f32 / 255.0)).abs() < 1e-6);
     assert!((clear[2] - (0x14 as f32 / 255.0)).abs() < 1e-6);
-    assert_eq!(clear[3], 1.0, "swapchain clear color must be strictly opaque");
+    assert_eq!(
+        clear[3], 1.0,
+        "swapchain clear color must be strictly opaque"
+    );
 
     // Win32 COLORREF layout is 0x00BBGGRR.
     assert_eq!(BG_ROOT_RGB, (0x10, 0x11, 0x14));
@@ -600,7 +606,13 @@ fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bl
 
     // Compact Supported formats modal must hug its own compact content without leaking height
     // into tall modals (Metadata or Help).
-    let formats = run_modal(vp_1080, "supported_formats", "Supported formats", false, 290.0);
+    let formats = run_modal(
+        vp_1080,
+        "supported_formats",
+        "Supported formats",
+        false,
+        290.0,
+    );
     assert!(
         formats.rect.height() >= 360.0 && formats.rect.height() <= 420.0,
         "Supported formats modal height unexpected: height={}",
@@ -1142,17 +1154,17 @@ fn format_chips_optically_center_glyph_ink_horizontally_and_vertically() {
     let _ = ctx.run(input, |ctx| {
         egui::CentralPanel::default().show(ctx, |ui| {
             let font = FontId::monospace(11.0);
-            let cap_galley = ui
-                .painter()
-                .layout_no_wrap("H".to_string(), font.clone(), Color32::WHITE);
+            let cap_galley =
+                ui.painter()
+                    .layout_no_wrap("H".to_string(), font.clone(), Color32::WHITE);
             assert!(cap_galley.mesh_bounds.is_positive());
             let cap_center_y = cap_galley.mesh_bounds.center().y;
 
             let mut baseline_y: Option<f32> = None;
             for fmt in ["PNG", "JPEG", "WebP", "BMP", "AVIF", "JXL", "JXR"] {
-                let galley = ui
-                    .painter()
-                    .layout_no_wrap(fmt.to_string(), font.clone(), Color32::WHITE);
+                let galley =
+                    ui.painter()
+                        .layout_no_wrap(fmt.to_string(), font.clone(), Color32::WHITE);
                 let chip_w = (galley.size().x + 16.0).ceil();
                 let rect = Rect::from_min_size(Pos2::new(10.0, 10.0), Vec2::new(chip_w, 24.0));
                 let pos = compute_optical_chip_text_pos(rect, &galley, cap_center_y);
@@ -1186,4 +1198,347 @@ fn format_chips_optically_center_glyph_ink_horizontally_and_vertically() {
             }
         });
     });
+}
+
+#[test]
+fn custom_scrollbar_metrics_and_drag_math_match_overflow_rules() {
+    use upscale_compare::ui::{
+        compute_scrollbar_metrics, scroll_offset_from_thumb_drag, scroll_offset_from_track_click,
+    };
+
+    // Overflow-only visibility: fitting content returns None.
+    assert!(compute_scrollbar_metrics(0.0, 200.0, 200.0, 192.0).is_none());
+    assert!(compute_scrollbar_metrics(0.0, 180.0, 240.0, 232.0).is_none());
+
+    // Overflowing content returns valid thumb dimensions & proportional position.
+    let m0 = compute_scrollbar_metrics(0.0, 600.0, 300.0, 292.0).expect("must overflow");
+    assert!((m0.max_scroll - 300.0).abs() < 1e-4);
+    assert!((m0.thumb_height - 146.0).abs() < 1e-4);
+    assert_eq!(m0.thumb_top, 0.0);
+
+    let m_end = compute_scrollbar_metrics(300.0, 600.0, 300.0, 292.0).expect("must overflow");
+    assert!((m_end.thumb_top - m_end.max_thumb_top).abs() < 1e-4);
+
+    // Extreme overflow enforces the 28px minimum thumb height.
+    let m_tiny = compute_scrollbar_metrics(0.0, 20_000.0, 200.0, 192.0).expect("must overflow");
+    assert!((m_tiny.thumb_height - 28.0).abs() < 1e-4);
+
+    // Dragging the thumb from top to bottom maps smoothly across 0..=max_scroll.
+    assert_eq!(scroll_offset_from_thumb_drag(0.0, 0.0, m0), 0.0);
+    assert!((scroll_offset_from_thumb_drag(0.0, m0.max_thumb_top * 0.5, m0) - 150.0).abs() < 1e-3);
+    assert!((scroll_offset_from_thumb_drag(0.0, m0.max_thumb_top, m0) - 300.0).abs() < 1e-3);
+    // Clamping outside track range never produces negative or over-scrolled offsets.
+    assert_eq!(scroll_offset_from_thumb_drag(50.0, -500.0, m0), 0.0);
+    assert_eq!(
+        scroll_offset_from_thumb_drag(50.0, 5000.0, m0),
+        m0.max_scroll
+    );
+
+    // Track click jumps thumb center to clicked position.
+    let track_top = 100.0;
+    assert_eq!(
+        scroll_offset_from_track_click(track_top, track_top, m0),
+        0.0
+    );
+    assert!(
+        (scroll_offset_from_track_click(track_top + 292.0, track_top, m0) - m0.max_scroll).abs()
+            < 1e-3
+    );
+}
+
+#[test]
+fn modal_card_with_sections_pins_header_and_footer_and_shows_overflow_only_scrollbar() {
+    use eframe::egui::{self, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{
+        configure_fonts, configure_visuals, show_modal_card_with_sections, ModalCardResponse,
+        ModalSection,
+    };
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+    configure_visuals(&ctx);
+
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 800.0));
+
+    let run_sectioned =
+        |body_h: f32, cap: Option<f32>, raw_events: Vec<egui::Event>| -> ModalCardResponse {
+            let mut last = None;
+            for step in 0..2 {
+                let input = egui::RawInput {
+                    screen_rect: Some(vp),
+                    events: if step == 0 {
+                        raw_events.clone()
+                    } else {
+                        Vec::new()
+                    },
+                    ..Default::default()
+                };
+                let _ = ctx.run(input, |ctx| {
+                    last = Some(show_modal_card_with_sections(
+                        ctx,
+                        "manage_images_test",
+                        "Your images",
+                        false,
+                        true,
+                        false,
+                        cap,
+                        |section, ui, w| match section {
+                            ModalSection::Top => {
+                                ui.allocate_exact_size(Vec2::new(w, 60.0), egui::Sense::hover());
+                            }
+                            ModalSection::Body => {
+                                ui.allocate_exact_size(Vec2::new(w, body_h), egui::Sense::hover());
+                            }
+                            ModalSection::Footer => {
+                                ui.allocate_exact_size(Vec2::new(w, 72.0), egui::Sense::hover());
+                            }
+                        },
+                    ));
+                });
+            }
+            last.expect("modal must render")
+        };
+
+    // 1) Fitting list (e.g. 2 cards = 130px < 360px cap): scrollbar is completely hidden.
+    let fit = run_sectioned(130.0, Some(360.0), Vec::new());
+    assert!(!fit.scroll_overflow);
+    assert!(fit.scrollbar_rect.is_none());
+    assert!(fit.thumb_rect.is_none());
+    let fit_footer = fit.footer_rect.expect("pinned footer must be measured");
+    assert!(fit.header_rect.top() >= fit.rect.top());
+    assert!(fit_footer.bottom() <= fit.rect.bottom() + 0.5);
+
+    // 2) Overflowing list (10 cards = 660px > 360px cap): header & footer remain pinned while
+    //    only the middle body scrolls with the custom overflow-only scrollbar.
+    let overflow = run_sectioned(660.0, Some(360.0), Vec::new());
+    assert!(overflow.scroll_overflow);
+    let sb = overflow
+        .scrollbar_rect
+        .expect("custom scrollbar must be visible on overflow");
+    let thumb = overflow
+        .thumb_rect
+        .expect("custom scrollbar thumb must be visible on overflow");
+    let footer = overflow
+        .footer_rect
+        .expect("pinned footer must stay visible");
+
+    assert!(overflow.header_rect.top() >= overflow.rect.top());
+    assert!(footer.bottom() <= overflow.rect.bottom() + 0.5);
+    assert!(
+        sb.top() > overflow.header_rect.bottom(),
+        "scrollbar must stay below pinned header"
+    );
+    assert!(
+        sb.bottom() <= footer.top() + 0.5,
+        "scrollbar must stay above pinned footer"
+    );
+    assert!(thumb.height() >= 28.0);
+
+    // 3) Dragging the custom scrollbar thumb downward moves the thumb while header & footer stay pinned.
+    let initial_thumb_top = thumb.top();
+    let drag_start = thumb.center();
+    let drag_end = Pos2::new(drag_start.x, drag_start.y + 80.0);
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            events: vec![
+                egui::Event::PointerMoved(drag_start),
+                egui::Event::PointerButton {
+                    pos: drag_start,
+                    button: egui::PointerButton::Primary,
+                    pressed: true,
+                    modifiers: egui::Modifiers::NONE,
+                },
+            ],
+            ..Default::default()
+        },
+        |ctx| {
+            let _ = show_modal_card_with_sections(
+                ctx,
+                "manage_images_test",
+                "Your images",
+                false,
+                true,
+                false,
+                Some(360.0),
+                |section, ui, w| match section {
+                    ModalSection::Top => {
+                        ui.allocate_exact_size(Vec2::new(w, 60.0), egui::Sense::hover());
+                    }
+                    ModalSection::Body => {
+                        ui.allocate_exact_size(Vec2::new(w, 660.0), egui::Sense::hover());
+                    }
+                    ModalSection::Footer => {
+                        ui.allocate_exact_size(Vec2::new(w, 72.0), egui::Sense::hover());
+                    }
+                },
+            );
+        },
+    );
+    let mut after_drag = None;
+    let _ = ctx.run(
+        egui::RawInput {
+            screen_rect: Some(vp),
+            events: vec![egui::Event::PointerMoved(drag_end)],
+            ..Default::default()
+        },
+        |ctx| {
+            after_drag = Some(show_modal_card_with_sections(
+                ctx,
+                "manage_images_test",
+                "Your images",
+                false,
+                true,
+                false,
+                Some(360.0),
+                |section, ui, w| match section {
+                    ModalSection::Top => {
+                        ui.allocate_exact_size(Vec2::new(w, 60.0), egui::Sense::hover());
+                    }
+                    ModalSection::Body => {
+                        ui.allocate_exact_size(Vec2::new(w, 660.0), egui::Sense::hover());
+                    }
+                    ModalSection::Footer => {
+                        ui.allocate_exact_size(Vec2::new(w, 72.0), egui::Sense::hover());
+                    }
+                },
+            ));
+        },
+    );
+    let dragged = after_drag.expect("dragged modal must render");
+    let dragged_thumb = dragged.thumb_rect.expect("thumb stays visible during drag");
+    assert!(
+        dragged_thumb.top() > initial_thumb_top + 40.0,
+        "dragging custom scrollbar thumb must move scroll position: before={initial_thumb_top}, after={}",
+        dragged_thumb.top()
+    );
+    assert!(
+        (dragged.header_rect.top() - overflow.header_rect.top()).abs() <= 1.0,
+        "pinned header must not scroll"
+    );
+    assert!(
+        (dragged.footer_rect.unwrap().top() - footer.top()).abs() <= 1.0,
+        "pinned footer must not scroll"
+    );
+}
+
+#[test]
+fn dropdown_menu_rect_fits_all_10_items_on_tall_viewport_and_scrolls_only_when_viewport_is_short() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use upscale_compare::ui::compute_dropdown_menu_rect;
+
+    // On a normal/tall desktop viewport (1280x720), all 10 items (10 * 34 + 8 = 348px) fit
+    // above the trigger without any arbitrary 300px cap and without reserving scrollbar width.
+    let tall_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let tall_trigger = Rect::from_min_size(Pos2::new(62.0, 660.0), Vec2::new(220.0, 29.0));
+    let menu_8_tall = compute_dropdown_menu_rect(tall_trigger, 280.0, 8, tall_vp);
+    let menu_10_tall = compute_dropdown_menu_rect(tall_trigger, 280.0, 10, tall_vp);
+    assert!((menu_8_tall.height() - 280.0).abs() < 1e-3);
+    assert!((menu_10_tall.height() - 348.0).abs() < 1e-3);
+    assert!((menu_10_tall.width() - menu_8_tall.width()).abs() < 1e-3);
+    assert!(menu_10_tall.top() >= tall_vp.top() + 6.0);
+
+    // On a short viewport (1280x360, trigger top at 300px -> available above = 288px):
+    // 8 items (280px) still fit with no scrollbar, while 10 items (348px) clamp to 288px
+    // (leaving 6px top margin) and reserve 15px for the overflow-only custom scrollbar.
+    let short_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 360.0));
+    let short_trigger = Rect::from_min_size(Pos2::new(62.0, 300.0), Vec2::new(220.0, 29.0));
+    let menu_8_short = compute_dropdown_menu_rect(short_trigger, 280.0, 8, short_vp);
+    let menu_10_short = compute_dropdown_menu_rect(short_trigger, 280.0, 10, short_vp);
+    assert!((menu_8_short.height() - 280.0).abs() < 1e-3);
+    assert!((menu_10_short.height() - 288.0).abs() < 1e-3);
+    assert!((menu_10_short.top() - 6.0).abs() < 1e-3);
+    assert!((menu_10_short.width() - menu_8_short.width() - 15.0).abs() < 1e-3);
+}
+
+#[test]
+fn stage_wheel_zoom_is_blocked_over_open_slot_dropdown_and_allowed_outside_it() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use upscale_compare::ui::should_stage_handle_wheel_zoom;
+
+    let stage = Rect::from_min_size(Pos2::new(10.0, 52.0), Vec2::new(1260.0, 600.0));
+    let toolbar = Rect::from_min_size(Pos2::new(500.0, 600.0), Vec2::new(280.0, 39.0));
+    let open_dropdown = Rect::from_min_size(Pos2::new(62.0, 306.0), Vec2::new(308.0, 348.0));
+
+    let over_dropdown_point = Some(Pos2::new(160.0, 460.0));
+    let outside_dropdown_stage_point = Some(Pos2::new(800.0, 300.0));
+    let over_toolbar_point = Some(Pos2::new(600.0, 620.0));
+    let outside_stage_point = Some(Pos2::new(160.0, 680.0));
+
+    // When no dropdown is open, scrolling on the stage zooms normally.
+    assert!(should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        None,
+        over_dropdown_point
+    ));
+
+    // When an A/B dropdown is open, scrolling over it must NEVER zoom the stage underneath.
+    assert!(!should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        Some(open_dropdown),
+        over_dropdown_point
+    ));
+
+    // Scrolling on the stage outside the open dropdown (and outside toolbar) remains allowed.
+    assert!(should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        Some(open_dropdown),
+        outside_dropdown_stage_point
+    ));
+
+    // Scrolling over the floating toolbar, outside the stage, or while a modal is open is blocked.
+    assert!(!should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        None,
+        over_toolbar_point
+    ));
+    assert!(!should_stage_handle_wheel_zoom(
+        false,
+        stage,
+        toolbar,
+        None,
+        outside_stage_point
+    ));
+    assert!(!should_stage_handle_wheel_zoom(
+        true,
+        stage,
+        toolbar,
+        None,
+        outside_dropdown_stage_point
+    ));
+}
+
+#[test]
+fn gpu_texture_eviction_keeps_10_4k_images_resident_and_evicts_lru_unpinned_over_budget() {
+    use upscale_compare::renderer::{select_gpu_eviction_ids, GPU_TEXTURE_BUDGET_BYTES};
+
+    // 10 x 4K RGBA8 screenshots (~331.8 MiB) sit comfortably inside the 1 GiB budget -> 0 evictions.
+    let four_k_bytes = 3840u64 * 2160 * 4;
+    let ten_4k: Vec<(String, u64, u64)> = (1..=10)
+        .map(|i| (format!("img_{i}"), four_k_bytes, i))
+        .collect();
+    let pinned = ["img_1", "img_2"];
+    assert!(
+        select_gpu_eviction_ids(&ten_4k, &pinned, GPU_TEXTURE_BUDGET_BYTES).is_empty(),
+        "10 x 4K textures must all stay resident in VRAM for instant 180 Hz switching"
+    );
+
+    // Extreme 10 x 64 MP workload (~2.56 GiB > 1 GiB): evicts oldest unpinned textures first,
+    // NEVER evicts active pinned slots A/B even if they have the oldest access timestamps.
+    let sixty_four_mp_bytes = 8192u64 * 8192 * 4; // 256 MiB each
+    let extreme: Vec<(String, u64, u64)> = (1..=6)
+        .map(|i| (format!("huge_{i}"), sixty_four_mp_bytes, i))
+        .collect();
+    let evicted =
+        select_gpu_eviction_ids(&extreme, &["huge_1", "huge_2"], GPU_TEXTURE_BUDGET_BYTES);
+    assert_eq!(evicted, vec!["huge_3".to_string(), "huge_4".to_string()]);
+    assert!(!evicted.iter().any(|id| id == "huge_1" || id == "huge_2"));
 }

@@ -27,12 +27,29 @@ fn make_entry(id: &str, name: &str, width: u32, height: u32) -> ImageEntry {
 }
 
 #[test]
-fn state_enforces_2_to_4_images_and_preserves_surviving_selection() {
+fn state_enforces_1_to_10_images_and_preserves_surviving_selection() {
     let mut state = ComparisonState::default();
-    assert!(state
-        .replace_all(vec![make_entry("1", "a.png", 1920, 1080)])
-        .is_err());
+    assert!(state.replace_all(vec![]).is_err());
 
+    // Starting with 11 images is rejected cleanly.
+    let eleven: Vec<ImageEntry> = (1..=11)
+        .map(|i| make_entry(&i.to_string(), &format!("shot_{i}.png"), 1920, 1080))
+        .collect();
+    assert!(state.replace_all(eleven).is_err());
+    assert!(state.images.is_empty());
+
+    // Starting with a single image succeeds in 1-image mode.
+    state
+        .replace_all(vec![make_entry("1", "a.png", 1920, 1080)])
+        .unwrap();
+    assert!(state.has_images());
+    assert!(state.is_ready());
+    assert!(!state.can_compare());
+    assert_eq!(state.config.selected, [0, 0]);
+    assert!(state.active_image_a().is_some());
+    assert!(state.active_pair().is_none());
+
+    // Replacing with 3 images transitions into full A/B comparison.
     let initial = vec![
         make_entry("1", "dlss.png", 3840, 2160),
         make_entry("2", "fsr.png", 3840, 2160),
@@ -40,27 +57,214 @@ fn state_enforces_2_to_4_images_and_preserves_surviving_selection() {
     ];
     state.replace_all(initial).unwrap();
     assert!(state.is_ready());
+    assert!(state.can_compare());
     assert_eq!(state.config.selected, [0, 1]);
     assert_eq!(state.config.view.zoom, None);
     assert_eq!(state.config.view.center, Point::new(1920.0, 1080.0));
 
-    // Add 4th image succeeds; 5th image is rejected.
-    state
-        .add_images(vec![make_entry("4", "native.png", 3840, 2160)])
-        .unwrap();
-    assert_eq!(state.images.len(), 4);
-    assert!(state
-        .add_images(vec![make_entry("5", "extra.png", 3840, 2160)])
-        .is_err());
+    // Adding images up to 10 succeeds.
+    let more: Vec<ImageEntry> = (4..=10)
+        .map(|i| make_entry(&i.to_string(), &format!("shot_{i}.png"), 3840, 2160))
+        .collect();
+    state.add_images(more).unwrap();
+    assert_eq!(state.images.len(), 10);
 
-    // Select slot B = index 3 ("native"), then remove index 0 ("dlss"):
-    // Slot B should stay on "native" (now index 2), and slot A fills with first free (0).
-    state.select_slot(1, 3);
-    assert_eq!(state.config.selected, [0, 3]);
+    // Attempting to exceed 10 images returns clear feedback without mutating the current session.
+    let err = state
+        .add_images(vec![make_entry("11", "extra.png", 3840, 2160)])
+        .unwrap_err();
+    assert!(err.contains("10"), "unexpected limit error: {err}");
+    assert_eq!(state.images.len(), 10);
+    assert_eq!(state.config.selected, [0, 1]);
+
+    // Select slot B = index 9 ("shot_10"), then remove index 0 ("dlss"):
+    // Slot B should stay on "shot_10" (now index 8), and slot A fills with first free (0).
+    state.select_slot(1, 9);
+    assert_eq!(state.config.selected, [0, 9]);
     state.remove_image(0);
-    assert_eq!(state.images.len(), 3);
-    assert_eq!(state.images[state.config.selected[1]].id, "4");
+    assert_eq!(state.images.len(), 9);
+    assert_eq!(state.images[state.config.selected[1]].id, "10");
     assert_ne!(state.config.selected[0], state.config.selected[1]);
+}
+
+#[test]
+fn single_image_transitions_1_to_2_2_to_1_and_1_to_0() {
+    let mut state = ComparisonState::default();
+    state
+        .replace_all(vec![make_entry("a", "first.png", 2560, 1440)])
+        .unwrap();
+    assert!(state.has_images());
+    assert!(!state.can_compare());
+    assert_eq!(state.config.selected, [0, 0]);
+    assert_eq!(state.config.view.center, Point::new(1280.0, 720.0));
+
+    // Single-image geometry supports Fit, zoom, and pan while two-image actions stay safe no-ops.
+    let geom = state.active_geometry().expect("single image has geometry");
+    assert_eq!(geom.relative_scale, 1.0);
+    assert_eq!(geom.bounds.width, 2560.0);
+    assert_eq!(geom.bounds.height, 1440.0);
+    state.swap();
+    state.select_slot(1, 0);
+    assert_eq!(state.config.selected, [0, 0]);
+    assert!(!state.should_prompt_alignment());
+
+    // 1 -> 2: adding a second image assigns Slot B automatically and enables comparison.
+    state
+        .add_images(vec![make_entry("b", "second.png", 2560, 1440)])
+        .unwrap();
+    assert!(state.can_compare());
+    assert_eq!(state.config.selected, [0, 1]);
+    let (a, b) = state.active_pair().expect("pair ready after 1->2");
+    assert_eq!(a.id, "a");
+    assert_eq!(b.id, "b");
+
+    // 2 -> 1: removing image A transitions cleanly to single-image view centered on image B.
+    let removed_a = state.remove_image(0).expect("removes first image");
+    assert_eq!(removed_a.id, "a");
+    assert_eq!(state.images.len(), 1);
+    assert!(state.has_images());
+    assert!(!state.can_compare());
+    assert_eq!(state.config.selected, [0, 0]);
+    assert_eq!(state.active_image_a().unwrap().id, "b");
+    assert!(state.active_pair().is_none());
+
+    // 1 -> 0: removing the last image returns cleanly to empty landing state.
+    let removed_b = state.remove_image(0).expect("removes last image");
+    assert_eq!(removed_b.id, "b");
+    assert!(state.images.is_empty());
+    assert!(!state.has_images());
+    assert!(!state.is_ready());
+    assert!(!state.can_compare());
+    assert!(state.active_image_a().is_none());
+    assert!(state.active_geometry().is_none());
+    assert!(state.alignment_choices.is_empty());
+}
+
+#[test]
+fn alignment_mismatch_prompts_once_per_session_and_resets_only_on_new_session() {
+    let mut state = ComparisonState::default();
+    state
+        .replace_all(vec![
+            make_entry("a", "uhd.png", 3840, 2160),
+            make_entry("b", "fhd.png", 1920, 1080),
+        ])
+        .unwrap();
+
+    // First mismatched pair prompts once.
+    assert!(state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Original);
+
+    // Clicking Apply with Match Width satisfies the session prompt.
+    state.set_alignment(AlignmentMode::Width);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Swapping A <-> B does NOT re-prompt and keeps Match Width.
+    state.swap();
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Adding a 3rd mismatched image (1440p) and switching pairs does NOT re-prompt;
+    // Match Width applies automatically to subsequent pairs.
+    state
+        .add_images(vec![make_entry("c", "qhd.png", 2560, 1440)])
+        .unwrap();
+    state.select_slot(1, 2);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Removing down to 1 image (3 -> 2 -> 1) and adding another mismatched image stays in the
+    // same session and still does NOT re-prompt.
+    state.remove_image(2);
+    state.remove_image(1);
+    assert_eq!(state.images.len(), 1);
+    state
+        .add_images(vec![make_entry("d", "hd.png", 1280, 720)])
+        .unwrap();
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+
+    // Removing the last image (1 -> 0) starts a new session and resets the prompt state.
+    state.remove_image(1);
+    state.remove_image(0);
+    assert!(state.alignment_choices.is_empty());
+
+    // New session via replace_all resets the prompt state; dismissing (keeping Original) also
+    // suppresses re-prompting for the rest of that session.
+    state
+        .replace_all(vec![
+            make_entry("x", "uhd.png", 3840, 2160),
+            make_entry("y", "fhd.png", 1920, 1080),
+            make_entry("z", "qhd.png", 2560, 1440),
+        ])
+        .unwrap();
+    assert!(state.should_prompt_alignment());
+    state.set_alignment(AlignmentMode::Original);
+    assert!(!state.should_prompt_alignment());
+    state.select_slot(1, 2);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Original);
+
+    // Replace all images resets the prompt state for the new session.
+    state
+        .replace_all(vec![
+            make_entry("p", "uhd.png", 3840, 2160),
+            make_entry("q", "fhd.png", 1920, 1080),
+        ])
+        .unwrap();
+    assert!(state.should_prompt_alignment());
+
+    // Clear comparison resets the prompt state.
+    state.set_alignment(AlignmentMode::Height);
+    assert!(!state.should_prompt_alignment());
+    state.clear();
+    assert!(state.alignment_choices.is_empty());
+}
+
+#[test]
+fn session_round_trip_supports_1_image_and_10_images() {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("upscale-compare-1to10-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let session_file = tmp_dir.join("session.json");
+
+    // 1-image session persists and restores cleanly.
+    let mut single = ComparisonState::default();
+    single
+        .replace_all(vec![make_entry("only", "solo.png", 3840, 2160)])
+        .unwrap();
+    single.set_zoom(Some(2.0));
+    let saved_single = SavedSession::new(
+        single.images.clone(),
+        single.config.clone(),
+        single.metadata.clone(),
+        single.alignment_choices.clone(),
+    );
+    save_session_to(&session_file, &saved_single).unwrap();
+    let restored_single = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored_single.images.len(), 1);
+    assert_eq!(restored_single.config.selected, [0, 0]);
+    assert_eq!(restored_single.config.view.zoom, Some(2.0));
+
+    // 10-image session persists and restores cleanly.
+    let mut ten = ComparisonState::default();
+    let entries: Vec<ImageEntry> = (1..=10)
+        .map(|i| make_entry(&format!("img_{i}"), &format!("frame_{i}.png"), 2560, 1440))
+        .collect();
+    ten.replace_all(entries).unwrap();
+    ten.select_slot(1, 9);
+    let saved_ten = SavedSession::new(
+        ten.images.clone(),
+        ten.config.clone(),
+        ten.metadata.clone(),
+        ten.alignment_choices.clone(),
+    );
+    save_session_to(&session_file, &saved_ten).unwrap();
+    let restored_ten = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored_ten.images.len(), 10);
+    assert_eq!(restored_ten.config.selected, [0, 9]);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }
 
 #[test]
@@ -381,4 +585,264 @@ fn app_version_label_formats_semver_and_short_sha_with_clean_fallback() {
             "expected lowercase hex short SHA, got '{suffix}'"
         );
     }
+}
+
+#[test]
+fn switching_image_a_between_1440p_and_5k_preserves_visual_size_and_normalized_framing_in_split_and_side_modes(
+) {
+    use upscale_compare::geometry::{
+        panel_size_for, physical_image_transform, scale_for, source_pixel_at_physical_coord,
+    };
+    use upscale_compare::model::Size;
+
+    let stage = Size::new(1920.0, 1080.0);
+    let dpr = 1.25;
+
+    for compare_mode in [CompareMode::Split, CompareMode::Side] {
+        for alignment in [
+            AlignmentMode::Width,
+            AlignmentMode::Height,
+            AlignmentMode::Original,
+        ] {
+            let mut state = ComparisonState::default();
+            state
+                .replace_all(vec![
+                    make_entry("a1440", "dlss_1440p.png", 2560, 1440),
+                    make_entry("b1440", "fsr_1440p.png", 2560, 1440),
+                    make_entry("c5k", "native_5k.png", 5120, 2880),
+                ])
+                .unwrap();
+            state.set_mode(compare_mode);
+            state.set_alignment(alignment);
+
+            // Zoom to 240% (>200%) and pan to a specific off-center detail at normalized (0.72, 0.31).
+            state.set_zoom(Some(2.4));
+            let target_u = 0.72;
+            let target_v = 0.31;
+            state.config.view.center = Point::new(2560.0 * target_u, 1440.0 * target_v);
+
+            let panel = panel_size_for(stage, compare_mode);
+            let geom_before = state.active_geometry().unwrap();
+            let scale_before = scale_for(state.config.view, panel, geom_before.bounds, dpr);
+            let tx_a_before = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_before,
+                dpr,
+                Point::ZERO,
+                1.0,
+            );
+            let tx_b_before = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_before,
+                dpr,
+                Point::ZERO,
+                geom_before.relative_scale,
+            );
+            let visual_width_a_before = 2560.0 * tx_a_before.phys_scale;
+            let visual_width_b_before = 2560.0 * tx_b_before.phys_scale;
+
+            // Switch Slot A from 1440p (index 0) -> 5K (index 2).
+            state.select_slot(0, 2);
+            assert_eq!(state.config.selected, [2, 1]);
+
+            // Zoom % recalculates from 240% -> 120% so visual size stays identical.
+            let zoom_after = state.config.view.zoom.expect("stays zoomed");
+            assert!(
+                (zoom_after - 1.2).abs() < 1e-9,
+                "expected 120% zoom for 5K after 240% on 1440p ({compare_mode:?}/{alignment:?}), got {zoom_after}"
+            );
+
+            // Normalized center stays locked on (0.72, 0.31) on the 5K image.
+            assert!(
+                ((state.config.view.center.x / 5120.0) - target_u).abs() < 1e-9,
+                "horizontal normalized center drifted"
+            );
+            assert!(
+                ((state.config.view.center.y / 2880.0) - target_v).abs() < 1e-9,
+                "vertical normalized center drifted"
+            );
+
+            // Verify actual rendered transforms in this mode (Split Screen or Side-by-Side).
+            let geom_after = state.active_geometry().unwrap();
+            let scale_after = scale_for(state.config.view, panel, geom_after.bounds, dpr);
+            let tx_a_after = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_after,
+                dpr,
+                Point::ZERO,
+                1.0,
+            );
+            let tx_b_after = physical_image_transform(
+                state.config.view,
+                panel,
+                scale_after,
+                dpr,
+                Point::ZERO,
+                geom_after.relative_scale,
+            );
+            let visual_width_a_after = 5120.0 * tx_a_after.phys_scale;
+            assert!(
+                (visual_width_a_after - visual_width_a_before).abs() < 1e-6,
+                "Image A visual width jumped: before={visual_width_a_before}, after={visual_width_a_after}"
+            );
+
+            // Center of panel still samples the exact same normalized point on Image A.
+            let panel_center_phys = Point::new(panel.width * dpr / 2.0, panel.height * dpr / 2.0);
+            let sampled_a = source_pixel_at_physical_coord(panel_center_phys, tx_a_after);
+            assert!(((sampled_a.x / 5120.0) - target_u).abs() < 1e-6);
+            assert!(((sampled_a.y / 2880.0) - target_v).abs() < 1e-6);
+
+            // Under Match Width / Match Height, Image B stays completely stationary & same visual size.
+            if alignment != AlignmentMode::Original {
+                let visual_width_b_after = 2560.0 * tx_b_after.phys_scale;
+                assert!(
+                    (visual_width_b_after - visual_width_b_before).abs() < 1e-6,
+                    "Image B visual width jumped under {alignment:?}"
+                );
+                let sampled_b = source_pixel_at_physical_coord(panel_center_phys, tx_b_after);
+                assert!(((sampled_b.x / 2560.0) - target_u).abs() < 1e-6);
+                assert!(((sampled_b.y / 1440.0) - target_v).abs() < 1e-6);
+            }
+
+            // Switching Image A back from 5K -> 1440p restores 240% and original pixel center.
+            state.select_slot(0, 0);
+            assert!((state.config.view.zoom.unwrap() - 2.4).abs() < 1e-9);
+            assert!((state.config.view.center.x - 2560.0 * target_u).abs() < 1e-9);
+            assert!((state.config.view.center.y - 1440.0 * target_v).abs() < 1e-9);
+        }
+    }
+}
+
+#[test]
+fn swapping_1080p_and_4k_preserves_visual_size_and_recalculates_zoom_across_alignment_modes() {
+    use upscale_compare::geometry::{panel_size_for, physical_image_transform, scale_for};
+    use upscale_compare::model::{Size, MAX_ZOOM, MIN_ZOOM};
+
+    let stage = Size::new(1920.0, 1080.0);
+    let dpr = 1.0;
+
+    // 1) Match Width & Match Height: A = 1080p at 100%, B = 4K -> Swap keeps exact visual size
+    //    and framing of both images and updates zoom readout from 100% -> 50%.
+    for alignment in [AlignmentMode::Width, AlignmentMode::Height] {
+        for compare_mode in [CompareMode::Split, CompareMode::Side] {
+            let mut state = ComparisonState::default();
+            state
+                .replace_all(vec![
+                    make_entry("fhd", "fhd.png", 1920, 1080),
+                    make_entry("uhd", "uhd.png", 3840, 2160),
+                ])
+                .unwrap();
+            state.set_mode(compare_mode);
+            state.set_alignment(alignment);
+            state.set_zoom(Some(1.0));
+            state.config.view.center = Point::new(600.0, 350.0);
+
+            let panel = panel_size_for(stage, compare_mode);
+            let g0 = state.active_geometry().unwrap();
+            let s0 = scale_for(state.config.view, panel, g0.bounds, dpr);
+            let tx_fhd_before =
+                physical_image_transform(state.config.view, panel, s0, dpr, Point::ZERO, 1.0);
+            let tx_uhd_before = physical_image_transform(
+                state.config.view,
+                panel,
+                s0,
+                dpr,
+                Point::ZERO,
+                g0.relative_scale,
+            );
+
+            state.swap();
+            assert_eq!(state.config.selected, [1, 0]);
+            assert!(
+                (state.config.view.zoom.unwrap() - 0.5).abs() < 1e-9,
+                "expected 50% zoom after swapping 1080p (100%) <-> 4K under {alignment:?}"
+            );
+            assert!((state.config.view.center.x - 1200.0).abs() < 1e-9);
+            assert!((state.config.view.center.y - 700.0).abs() < 1e-9);
+
+            let g1 = state.active_geometry().unwrap();
+            let s1 = scale_for(state.config.view, panel, g1.bounds, dpr);
+            let tx_uhd_after =
+                physical_image_transform(state.config.view, panel, s1, dpr, Point::ZERO, 1.0);
+            let tx_fhd_after = physical_image_transform(
+                state.config.view,
+                panel,
+                s1,
+                dpr,
+                Point::ZERO,
+                g1.relative_scale,
+            );
+
+            assert!((tx_uhd_after.phys_scale - tx_uhd_before.phys_scale).abs() < 1e-9);
+            assert!((tx_fhd_after.phys_scale - tx_fhd_before.phys_scale).abs() < 1e-9);
+            // Integer zoom (100%) intentionally snaps origin_phys to the nearest physical pixel
+            // grid (<= 0.5px) for crisp 1:1 rendering; fractional zoom (50%) does not snap.
+            assert!((tx_uhd_after.origin_phys.x - tx_uhd_before.origin_phys.x).abs() <= 0.5 + 1e-6);
+            assert!((tx_uhd_after.origin_phys.y - tx_uhd_before.origin_phys.y).abs() <= 0.5 + 1e-6);
+            assert!((tx_fhd_after.origin_phys.x - tx_fhd_before.origin_phys.x).abs() <= 0.5 + 1e-6);
+            assert!((tx_fhd_after.origin_phys.y - tx_fhd_before.origin_phys.y).abs() <= 0.5 + 1e-6);
+
+            // Swapping back returns cleanly to 100% and (600, 350).
+            state.swap();
+            assert!((state.config.view.zoom.unwrap() - 1.0).abs() < 1e-9);
+            assert!((state.config.view.center.x - 600.0).abs() < 1e-9);
+            assert!((state.config.view.center.y - 350.0).abs() < 1e-9);
+        }
+    }
+
+    // 2) Original Size: both images already share the same source-pixel scale, so Swap keeps
+    //    zoom (100%) and center unchanged with zero visual size or position jump.
+    let mut orig = ComparisonState::default();
+    orig.replace_all(vec![
+        make_entry("fhd", "fhd.png", 1920, 1080),
+        make_entry("uhd", "uhd.png", 3840, 2160),
+    ])
+    .unwrap();
+    orig.set_alignment(AlignmentMode::Original);
+    orig.set_zoom(Some(1.0));
+    orig.config.view.center = Point::new(600.0, 350.0);
+    orig.swap();
+    assert_eq!(orig.config.selected, [1, 0]);
+    assert_eq!(orig.config.view.zoom, Some(1.0));
+    assert_eq!(orig.config.view.center, Point::new(600.0, 350.0));
+
+    // 3) Zoom clamping at MIN_ZOOM / MAX_ZOOM preserves normalized center cleanly.
+    let mut clamp_state = ComparisonState::default();
+    clamp_state
+        .replace_all(vec![
+            make_entry("uhd", "uhd.png", 3840, 2160),
+            make_entry("fhd", "fhd.png", 1920, 1080),
+        ])
+        .unwrap();
+    clamp_state.set_alignment(AlignmentMode::Width);
+    clamp_state.set_zoom(Some(12.0)); // 1200% on 4K -> 2400% on 1080p -> clamps to MAX_ZOOM (1600%)
+    clamp_state.config.view.center = Point::new(3840.0 * 0.25, 2160.0 * 0.75);
+    clamp_state.swap();
+    assert_eq!(clamp_state.config.view.zoom, Some(MAX_ZOOM));
+    assert!(((clamp_state.config.view.center.x / 1920.0) - 0.25).abs() < 1e-9);
+    assert!(((clamp_state.config.view.center.y / 1080.0) - 0.75).abs() < 1e-9);
+
+    clamp_state.set_zoom(Some(MIN_ZOOM)); // MIN_ZOOM on 1080p -> half on 4K -> clamps to MIN_ZOOM
+    clamp_state.swap();
+    assert_eq!(clamp_state.config.view.zoom, Some(MIN_ZOOM));
+    assert!(((clamp_state.config.view.center.x / 3840.0) - 0.25).abs() < 1e-9);
+    assert!(((clamp_state.config.view.center.y / 2160.0) - 0.75).abs() < 1e-9);
+
+    // 4) Fit mode stays Fit without unintended jumps on Swap.
+    let mut fit_state = ComparisonState::default();
+    fit_state
+        .replace_all(vec![
+            make_entry("fhd", "fhd.png", 1920, 1080),
+            make_entry("uhd", "uhd.png", 3840, 2160),
+        ])
+        .unwrap();
+    fit_state.set_alignment(AlignmentMode::Width);
+    assert_eq!(fit_state.config.view.zoom, None);
+    assert_eq!(fit_state.config.view.center, Point::new(960.0, 540.0));
+    fit_state.swap();
+    assert_eq!(fit_state.config.view.zoom, None);
+    assert_eq!(fit_state.config.view.center, Point::new(1920.0, 1080.0));
 }

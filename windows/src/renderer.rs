@@ -156,8 +156,44 @@ struct GpuTile {
     bind_group: wgpu::BindGroup,
 }
 
+/// Resident GPU texture budget (1 GiB): comfortably keeps all 10 × 4K screenshots (~316 MiB)
+/// or 10 × 1440p screenshots (~141 MiB) permanently resident in VRAM for zero-hitch 180 Hz
+/// switching, while evicting inactive LRU textures if a session loads extreme 8K/64 MP images.
+pub const GPU_TEXTURE_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Computes which unpinned image IDs to evict (oldest `last_used` first) so resident GPU
+/// texture memory stays within `budget_bytes`. Active/pinned images are never evicted.
+pub fn select_gpu_eviction_ids(
+    entries: &[(String, u64, u64)],
+    pinned_ids: &[&str],
+    budget_bytes: u64,
+) -> Vec<String> {
+    let mut total_bytes: u64 = entries.iter().map(|(_, bytes, _)| *bytes).sum();
+    if total_bytes <= budget_bytes {
+        return Vec::new();
+    }
+    let mut candidates: Vec<(&str, u64, u64)> = entries
+        .iter()
+        .filter(|(id, _, _)| !pinned_ids.contains(&id.as_str()))
+        .map(|(id, bytes, last_used)| (id.as_str(), *bytes, *last_used))
+        .collect();
+    candidates.sort_by_key(|&(_, _, last_used)| last_used);
+
+    let mut evicted = Vec::new();
+    for (id, bytes, _) in candidates {
+        if total_bytes <= budget_bytes {
+            break;
+        }
+        total_bytes = total_bytes.saturating_sub(bytes);
+        evicted.push(id.to_string());
+    }
+    evicted
+}
+
 struct GpuImage {
     tiles: Vec<GpuTile>,
+    byte_size: u64,
+    last_used: u64,
 }
 
 struct UniformSlot {
@@ -336,6 +372,7 @@ pub struct GpuImageStore {
     texture_format: wgpu::TextureFormat,
     max_texture_dim: u32,
     images: HashMap<String, GpuImage>,
+    access_clock: u64,
     uniform_pool: Vec<UniformSlot>,
     prepared_draws: Vec<PreparedDraw>,
     blur_resources: Option<BlurResources>,
@@ -499,6 +536,7 @@ impl GpuImageStore {
             texture_format,
             max_texture_dim,
             images: HashMap::new(),
+            access_clock: 0,
             uniform_pool: Vec::new(),
             prepared_draws: Vec::new(),
             blur_resources: None,
@@ -607,7 +645,48 @@ impl GpuImageStore {
             offset_y += tile_h;
         }
 
-        store.images.insert(id.to_string(), GpuImage { tiles });
+        store.access_clock = store.access_clock.wrapping_add(1);
+        let byte_size = (width as u64) * (height as u64) * 4;
+        store.images.insert(
+            id.to_string(),
+            GpuImage {
+                tiles,
+                byte_size,
+                last_used: store.access_clock,
+            },
+        );
+    }
+
+    pub fn has_image(render_state: &egui_wgpu::RenderState, id: &str) -> bool {
+        let renderer = render_state.renderer.read();
+        renderer
+            .callback_resources
+            .get::<GpuImageStore>()
+            .is_some_and(|store| store.images.contains_key(id))
+    }
+
+    /// Marks `pinned_ids` (typically the currently displayed A/B images) as most recently used
+    /// and evicts inactive GPU textures only if total resident texture VRAM exceeds the budget.
+    pub fn touch_and_enforce_budget(render_state: &egui_wgpu::RenderState, pinned_ids: &[String]) {
+        let mut renderer = render_state.renderer.write();
+        let Some(store) = renderer.callback_resources.get_mut::<GpuImageStore>() else {
+            return;
+        };
+        for id in pinned_ids {
+            if let Some(img) = store.images.get_mut(id) {
+                store.access_clock = store.access_clock.wrapping_add(1);
+                img.last_used = store.access_clock;
+            }
+        }
+        let entries: Vec<(String, u64, u64)> = store
+            .images
+            .iter()
+            .map(|(id, img)| (id.clone(), img.byte_size, img.last_used))
+            .collect();
+        let pinned_refs: Vec<&str> = pinned_ids.iter().map(String::as_str).collect();
+        for evict_id in select_gpu_eviction_ids(&entries, &pinned_refs, GPU_TEXTURE_BUDGET_BYTES) {
+            store.images.remove(&evict_id);
+        }
     }
 
     pub fn remove_image(render_state: &egui_wgpu::RenderState, id: &str) {
