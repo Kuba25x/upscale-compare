@@ -1,4 +1,4 @@
-import type { AlignmentMode, View } from '../../shared/model';
+import { MAX_ZOOM, MIN_ZOOM, type AlignmentMode, type View } from '../../shared/model';
 
 export interface Size {
   width: number;
@@ -61,7 +61,7 @@ export function zoomAt(
   panel?: Size,
   panelPosition?: Point,
 ): View {
-  const zoom = clamp(nextZoom, 0.025, 16);
+  const zoom = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
   const nextScale = zoom / dpr;
   const origin = panel ? originFor(view, panel, oldScale, dpr, panelPosition) : null;
   const center =
@@ -93,7 +93,7 @@ export function pinchAt(
   panel: Size,
   panelPosition: Point,
 ): View {
-  const zoom = clamp(nextZoom, 0.025, 16);
+  const zoom = clamp(nextZoom, MIN_ZOOM, MAX_ZOOM);
   const nextScale = zoom / dpr;
   const origin = originFor(view, panel, oldScale, dpr, panelPosition);
   // Use the rendered source point once; snapping an intermediate pan introduces drift.

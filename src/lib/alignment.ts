@@ -1,5 +1,13 @@
-import type { AlignmentChoices, AlignmentMode, Config, LocalImage } from '../../shared/model';
-import { centerOf, comparisonGeometry } from './geometry';
+import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  type AlignmentChoices,
+  type AlignmentMode,
+  type Config,
+  type LocalImage,
+  type View,
+} from '../../shared/model';
+import { centerOf, clamp, comparisonGeometry, type Size } from './geometry';
 
 export const alignmentOptions = [
   {
@@ -39,6 +47,46 @@ export function retainChoices(choices: AlignmentChoices, images: LocalImage[]): 
   return retained.length > 0 ? retained : [choices.at(-1)!];
 }
 
+export function preserveViewForAnchorChange(
+  view: View,
+  oldA: Size,
+  newA: Size,
+  mode: AlignmentMode,
+  reversed: boolean,
+): View {
+  if (
+    oldA.width <= 0 ||
+    oldA.height <= 0 ||
+    newA.width <= 0 ||
+    newA.height <= 0 ||
+    (Math.abs(oldA.width - newA.width) <= Number.EPSILON &&
+      Math.abs(oldA.height - newA.height) <= Number.EPSILON)
+  ) {
+    return view;
+  }
+
+  // In Original Size, both images share the same source-pixel scale (relativeScale = 1),
+  // so swapping A <-> B keeps both images at their exact same on-screen visual size and origin.
+  if (reversed && mode === 'original') {
+    return view;
+  }
+
+  const [zoomRatio, centerScaleX, centerScaleY] =
+    mode === 'width'
+      ? [oldA.width / newA.width, newA.width / oldA.width, newA.width / oldA.width]
+      : mode === 'height'
+        ? [oldA.height / newA.height, newA.height / oldA.height, newA.height / oldA.height]
+        : [oldA.width / newA.width, newA.width / oldA.width, newA.height / oldA.height];
+
+  return {
+    zoom: view.zoom === null ? null : clamp(view.zoom * zoomRatio, MIN_ZOOM, MAX_ZOOM),
+    center: {
+      x: view.center.x * centerScaleX,
+      y: view.center.y * centerScaleY,
+    },
+  };
+}
+
 export function selectImages(
   config: Config,
   images: LocalImage[],
@@ -46,35 +94,47 @@ export function selectImages(
   choices: AlignmentChoices,
   centerFit: boolean,
   swap = true,
+  oldA?: Size | null,
 ): Config {
+  const anchor = oldA === undefined ? images[config.selected[0]] : (oldA ?? undefined);
   const [a, b] = selected.map((index) => images[index]);
   if (!a) return { ...config, selected };
   if (!b || selected[0] === selected[1]) {
+    const view =
+      config.view.zoom === null
+        ? centerFit
+          ? { zoom: null, center: centerOf(a) }
+          : config.view
+        : anchor
+          ? preserveViewForAnchorChange(config.view, anchor, a, 'original', false)
+          : config.view;
     return {
       ...config,
       selected,
-      view:
-        centerFit && config.view.zoom === null ? { zoom: null, center: centerOf(a) } : config.view,
+      view,
     };
   }
   const mode = choiceFor(choices, imagePair(images, selected))?.mode ?? 'original';
-  const { relativeScale, bounds } = comparisonGeometry(a, b, mode);
+  const { bounds } = comparisonGeometry(a, b, mode);
   const reversed = swap && config.selected[0] === selected[1] && config.selected[1] === selected[0];
-  if (reversed && relativeScale !== 1) {
-    const { x, y } = config.view.center;
-    return {
-      ...config,
-      selected,
-      view: { ...config.view, center: { x: x * relativeScale, y: y * relativeScale } },
-    };
+  let view: View;
+  if (config.view.zoom !== null) {
+    view = anchor
+      ? preserveViewForAnchorChange(config.view, anchor, a, mode, reversed)
+      : config.view;
+  } else if (reversed) {
+    view = anchor ? preserveViewForAnchorChange(config.view, anchor, a, mode, true) : config.view;
+  } else if (centerFit || mode !== 'original') {
+    view = { zoom: null, center: centerOf(bounds) };
+  } else if (anchor) {
+    view = preserveViewForAnchorChange(config.view, anchor, a, mode, false);
+  } else {
+    view = config.view;
   }
   return {
     ...config,
     selected,
-    view:
-      (centerFit || mode !== 'original') && config.view.zoom === null
-        ? { zoom: null, center: centerOf(bounds) }
-        : config.view,
+    view,
   };
 }
 

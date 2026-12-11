@@ -4,6 +4,8 @@ export const MAX_IMAGES = 10;
 export const MAX_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_DIMENSION = 16384;
 export const MAX_PIXELS = 36_000_000;
+export const MIN_ZOOM = 0.025;
+export const MAX_ZOOM = 16;
 export const textField = (max: number) =>
   z
     .string()
@@ -30,7 +32,7 @@ export const metadataSchema = z
   .strict();
 export const viewSchema = z
   .object({
-    zoom: z.number().min(0.025).max(16).nullable(),
+    zoom: z.number().min(MIN_ZOOM).max(MAX_ZOOM).nullable(),
     center: z
       .object({ x: z.number().min(-100000).max(100000), y: z.number().min(-100000).max(100000) })
       .strict(),

@@ -244,3 +244,141 @@ test('handles denied persistent storage and quota errors, and clears originals a
   await expect(page.getByTestId('stage')).toHaveCount(0);
   expect(network).toEqual([]);
 });
+
+test('preserves visual size, recalculated zoom, and normalized framing when switching Image A (1440p -> 5K) in Split and Side-by-Side', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page
+    .getByTestId('file-input')
+    .setInputFiles([
+      solidImage('A_1440p.png', 2560, 1440, [40, 160, 110]),
+      solidImage('C_5K.png', 5120, 2880, [50, 90, 220]),
+      solidImage('B_1440p.png', 2560, 1440, [200, 120, 40]),
+    ]);
+  await applyAlignment(page, 'Match Width');
+  await selectImage(page, 'B', 2);
+
+  for (const mode of ['Split Screen', 'Side-by-Side'] as const) {
+    const side = mode === 'Side-by-Side';
+    await page.getByRole('button', { name: mode, exact: true }).click();
+    await page.getByRole('button', { name: '200%', exact: true }).click();
+    await expect(page.getByTestId('stage')).toHaveAttribute('data-zoom', '2');
+    await expect(page.getByLabel('Current zoom')).toHaveText('200%');
+
+    const stage = page.getByTestId('stage');
+    await stage.focus();
+    for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+    for (let i = 0; i < 2; i++) await page.keyboard.press('ArrowDown');
+
+    const before = await geometry(page);
+    const panelWidth = side ? (before.stage.width - 1) / 2 : before.stage.width;
+    const panelCenterX = before.stage.x + panelWidth / 2;
+    const panelCenterY = before.stage.y + before.stage.height / 2;
+    const normU = (panelCenterX - before.a.x) / before.a.width;
+    const normV = (panelCenterY - before.a.y) / before.a.height;
+
+    // Switch Image A from 1440p (0) to 5K (1).
+    await selectImage(page, 'A', 1);
+    await expect(page.getByTestId('stage')).toHaveAttribute('data-zoom', '1');
+    await expect(page.getByLabel('Current zoom')).toHaveText('100% · A');
+
+    const after = await geometry(page);
+    expect(Math.abs(after.a.width - before.a.width)).toBeLessThan(1.5);
+    expect(Math.abs(after.a.height - before.a.height)).toBeLessThan(1.5);
+    expect(Math.abs(after.b.width - before.b.width)).toBeLessThan(1.5);
+    expect(Math.abs(after.b.x - before.b.x)).toBeLessThan(1.5);
+    expect(Math.abs((panelCenterX - after.a.x) / after.a.width - normU)).toBeLessThan(1e-3);
+    expect(Math.abs((panelCenterY - after.a.y) / after.a.height - normV)).toBeLessThan(1e-3);
+
+    // Switch Image A back from 5K (1) to 1440p (0).
+    await selectImage(page, 'A', 0);
+    await expect(page.getByTestId('stage')).toHaveAttribute('data-zoom', '2');
+    await expect(page.getByLabel('Current zoom')).toHaveText('200%');
+    const restored = await geometry(page);
+    expect(Math.abs(restored.a.width - before.a.width)).toBeLessThan(1.5);
+    expect(Math.abs((panelCenterX - restored.a.x) / restored.a.width - normU)).toBeLessThan(1e-3);
+    expect(Math.abs((panelCenterY - restored.a.y) / restored.a.height - normV)).toBeLessThan(1e-3);
+  }
+});
+
+test('preserves visual size, recalculated zoom, and framing on Swap A↔B (1080p <-> 4K) across Match Width, Match Height, and Original Size', async ({
+  page,
+}) => {
+  await page.goto('/');
+  await page
+    .getByTestId('file-input')
+    .setInputFiles([
+      solidImage('FHD_1080p.png', 1920, 1080, [40, 180, 90]),
+      solidImage('UHD_4K.png', 3840, 2160, [60, 100, 230]),
+    ]);
+  await applyAlignment(page, 'Match Width');
+
+  const swapButton = page.getByRole('button', { name: 'Swap images' });
+  const stage = page.getByTestId('stage');
+
+  for (const mode of ['Split Screen', 'Side-by-Side'] as const) {
+    const side = mode === 'Side-by-Side';
+    await page.getByRole('button', { name: mode, exact: true }).click();
+
+    for (const alignment of ['Match Width', 'Match Height'] as const) {
+      await changeAlignment(page, alignment);
+      await page.getByRole('button', { name: '100%', exact: true }).click();
+      await expect(stage).toHaveAttribute('data-zoom', '1');
+      await expect(page.getByLabel('Current zoom')).toHaveText('100% · A');
+
+      await stage.focus();
+      await page.keyboard.press('ArrowRight');
+      await page.keyboard.press('ArrowDown');
+
+      const before = await geometry(page);
+      const panelWidth = side ? (before.stage.width - 1) / 2 : before.stage.width;
+      const panelCenterX = before.stage.x + panelWidth / 2;
+      const panelCenterY = before.stage.y + before.stage.height / 2;
+      const normU = (panelCenterX - before.a.x) / before.a.width;
+      const normV = (panelCenterY - before.a.y) / before.a.height;
+
+      await swapButton.click();
+      await expect(stage).toHaveAttribute('data-zoom', '0.5');
+      await expect(page.getByLabel('Current zoom')).toHaveText('50% · A');
+
+      const after = await geometry(page);
+      // Both images keep the exact same visual size on screen.
+      expect(Math.abs(after.a.width - before.b.width)).toBeLessThan(1.5);
+      expect(Math.abs(after.a.height - before.b.height)).toBeLessThan(1.5);
+      expect(Math.abs(after.b.width - before.a.width)).toBeLessThan(1.5);
+      expect(Math.abs(after.b.height - before.a.height)).toBeLessThan(1.5);
+      expect(Math.abs((panelCenterX - after.a.x) / after.a.width - normU)).toBeLessThan(1e-3);
+      expect(Math.abs((panelCenterY - after.a.y) / after.a.height - normV)).toBeLessThan(1e-3);
+
+      // Swap back restores 100% · A and initial [1080p, 4K] slots.
+      await swapButton.click();
+      await expect(stage).toHaveAttribute('data-zoom', '1');
+      await expect(page.getByLabel('Current zoom')).toHaveText('100% · A');
+    }
+
+    // Original Size: Swap keeps zoom (100% · 1:1) and visual sizes/origins unchanged.
+    await changeAlignment(page, 'Original Size');
+    await page.getByRole('button', { name: '100%', exact: true }).click();
+    await expect(stage).toHaveAttribute('data-zoom', '1');
+    await expect(page.getByLabel('Current zoom')).toHaveText('100% · 1:1');
+    await stage.focus();
+    await page.keyboard.press('ArrowRight');
+
+    const origBefore = await geometry(page);
+    await swapButton.click();
+    await expect(stage).toHaveAttribute('data-zoom', '1');
+    await expect(page.getByLabel('Current zoom')).toHaveText('100% · 1:1');
+
+    const origAfter = await geometry(page);
+    expect(Math.abs(origAfter.a.width - origBefore.b.width)).toBeLessThan(1.5);
+    expect(Math.abs(origAfter.a.height - origBefore.b.height)).toBeLessThan(1.5);
+    expect(Math.abs(origAfter.b.width - origBefore.a.width)).toBeLessThan(1.5);
+    expect(Math.abs(origAfter.b.height - origBefore.a.height)).toBeLessThan(1.5);
+    expect(Math.abs(origAfter.a.x - origBefore.a.x)).toBeLessThan(1.5);
+    expect(Math.abs(origAfter.a.y - origBefore.a.y)).toBeLessThan(1.5);
+
+    // Swap back to [1080p, 4K] for the next mode iteration.
+    await swapButton.click();
+  }
+});
