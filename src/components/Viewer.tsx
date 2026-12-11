@@ -46,6 +46,11 @@ import {
   scaleFor,
   zoomAt,
 } from '../lib/geometry';
+import {
+  pendingImageUrls,
+  waitForDecodedImage,
+  type CommittedImageUrls,
+} from '../lib/image-transition';
 import { PhoneZoomMenu } from './PhoneZoomMenu';
 import { ViewportImage } from './ViewportImage';
 import type { PopoverChange } from './useAnchoredPopover';
@@ -174,9 +179,90 @@ export function Viewer({
     height: size.height,
   };
   const scale = scaleFor(config.view, panel, bounds, dpr);
+
+  const targetSnapshot = { a, b, config, alignment, singleImage };
+  const [committedUrls, setCommittedUrls] = useState<CommittedImageUrls>(() => ({
+    a: a.url,
+    b: b?.url,
+  }));
+  const committedSnapshot = useRef(targetSnapshot);
+  const stagingA = useRef<HTMLImageElement | null>(null);
+  const stagingB = useRef<HTMLImageElement | null>(null);
+  const decodedImages = useRef(new Map<string, HTMLImageElement>());
+  const onImageErrorRef = useRef(onImageError);
+  onImageErrorRef.current = onImageError;
+
+  const availableUrls = new Set(images.map((image) => image.url));
+  const pendingUrls = pendingImageUrls(committedUrls, { a: a.url, b: b?.url }, availableUrls);
+  const pendingA = pendingUrls.a ? a : undefined;
+  const pendingB = pendingUrls.b ? b : undefined;
+  const isTransitioning = Boolean(pendingA || pendingB);
+
+  const displayed = isTransitioning ? committedSnapshot.current : targetSnapshot;
+  const displayA = displayed.a;
+  const displayB = displayed.b;
+  const displayConfig = displayed.config;
+  const displayAlignment = displayed.alignment;
+  const displaySingleImage = displayed.singleImage;
+  const displayEffectiveSide = !displaySingleImage && displayConfig.mode === 'side';
+  const {
+    bounds: displayBounds,
+    alignedB: displayAlignedB,
+    relativeScale: displayRelativeScale,
+  } = displayB
+    ? comparisonGeometry(displayA, displayB, displayAlignment)
+    : {
+        bounds: { width: displayA.width, height: displayA.height },
+        alignedB: { width: displayA.width, height: displayA.height },
+        relativeScale: 1,
+      };
+  const displayPanel = {
+    width: displayEffectiveSide ? (size.width - 1) / 2 : size.width,
+    height: size.height,
+  };
+  const displayScale = scaleFor(displayConfig.view, displayPanel, displayBounds, dpr);
   const scaledZoom = (zoom: number) =>
-    `Image A: ${formatPhysicalZoom(zoom)}. Image B: ${formatPhysicalZoom(zoom * relativeScale)}.`;
-  const zoomDescription = relativeScale === 1 ? undefined : scaledZoom(scale * dpr);
+    `Image A: ${formatPhysicalZoom(zoom)}. Image B: ${formatPhysicalZoom(zoom * displayRelativeScale)}.`;
+  const zoomDescription = displayRelativeScale === 1 ? undefined : scaledZoom(displayScale * dpr);
+
+  useLayoutEffect(() => {
+    if (isTransitioning) return;
+    committedSnapshot.current = targetSnapshot;
+    if (committedUrls.a !== a.url || committedUrls.b !== b?.url) {
+      setCommittedUrls({ a: a.url, b: b?.url });
+    }
+  });
+
+  useEffect(() => {
+    if (!isTransitioning) return;
+    let cancelled = false;
+    const entries: Array<{ url: string; element: HTMLImageElement }> = [];
+    if (pendingA && stagingA.current)
+      entries.push({ url: pendingA.url, element: stagingA.current });
+    if (pendingB && stagingB.current)
+      entries.push({ url: pendingB.url, element: stagingB.current });
+    if (entries.length === 0) {
+      setCommittedUrls({ a: a.url, b: b?.url });
+      return;
+    }
+    void Promise.all(entries.map(({ element }) => waitForDecodedImage(element))).then((results) => {
+      if (cancelled) return;
+      for (let i = 0; i < entries.length; i++) {
+        if (results[i]) decodedImages.current.set(entries[i].url, entries[i].element);
+      }
+      const activeUrls = new Set([a.url, b?.url].filter(Boolean));
+      for (const url of decodedImages.current.keys()) {
+        if (!activeUrls.has(url)) decodedImages.current.delete(url);
+      }
+      const failed = results.some((ok) => !ok);
+      setCommittedUrls({ a: a.url, b: b?.url });
+      if (failed) onImageErrorRef.current?.();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isTransitioning, pendingA?.url, pendingB?.url, a.url, b?.url, displayEffectiveSide]);
+
   const latest = useRef({ config, panel, bounds, dpr, singleImage, effectiveSide });
   latest.current = { config, panel, bounds, dpr, singleImage, effectiveSide };
   const diagnosticFrame = useRef<DiagnosticData>({});
@@ -232,15 +318,15 @@ export function Viewer({
     if (!gestureDiagnostics) return;
     const frame = {
       commitIndex: ++diagnosticCommit.current,
-      mode: config.mode,
-      divider: config.divider,
-      view: { zoom: config.view.zoom, center: { ...config.view.center } },
-      scale,
+      mode: displayConfig.mode,
+      divider: displayConfig.divider,
+      view: { zoom: displayConfig.view.zoom, center: { ...displayConfig.view.center } },
+      scale: displayScale,
       dpr,
       stage: { ...size },
-      panel: { ...panel },
-      bounds: { ...bounds },
-      imageDimensions: (b ? [a, b] : [a]).map((image) => ({
+      panel: { ...displayPanel },
+      bounds: { ...displayBounds },
+      imageDimensions: (displayB ? [displayA, displayB] : [displayA]).map((image) => ({
         width: image.width,
         height: image.height,
       })),
@@ -256,7 +342,7 @@ export function Viewer({
     };
     diagnosticFrame.current = frame;
     if (gestureDiagnostics.recording) gestureDiagnostics.record('commit', frame);
-  }, [config, size, dpr, images]);
+  }, [displayConfig, size, dpr, images, committedUrls]);
 
   const measurement = useRef<{
     width: number;
@@ -660,50 +746,100 @@ export function Viewer({
         [...pointers.current.values()].some((point) => point.pointerType !== 'touch'),
     );
   };
-  const layer = (image: LocalImage, side: 'A' | 'B') => {
-    const panelOffset = effectiveSide && side === 'B' ? panel.width + 1 : 0;
-    const origin = originFor(config.view, panel, scale, dpr, {
-      x: size.x + panelOffset,
-      y: size.y,
-    });
-    const rendered = side === 'A' ? a : alignedB;
-    const width = rendered.width * scale;
-    const height = rendered.height * scale;
-    const pixelated = config.view.zoom !== null && config.view.zoom >= 1;
-    if (side === 'B' && relativeScale !== 1 && Math.max(width, height) > 1_000_000) {
-      return (
-        <ViewportImage
-          image={image}
-          origin={origin}
-          scale={scale * relativeScale}
-          panel={panel}
-          panelOffset={panelOffset}
-          dpr={dpr}
-          pixelated={pixelated}
-          onError={onImageError}
-        />
+  const layer = (side: 'A' | 'B') => {
+    const displayImage = side === 'A' ? displayA : displayB;
+    const pendingImage = side === 'A' ? pendingA : pendingB;
+    const nodes: ReactNode[] = [];
+
+    if (displayImage) {
+      const panelOffset = displayEffectiveSide && side === 'B' ? displayPanel.width + 1 : 0;
+      const origin = originFor(displayConfig.view, displayPanel, displayScale, dpr, {
+        x: size.x + panelOffset,
+        y: size.y,
+      });
+      const rendered = side === 'A' ? displayA : displayAlignedB;
+      const width = rendered.width * displayScale;
+      const height = rendered.height * displayScale;
+      const pixelated = displayConfig.view.zoom !== null && displayConfig.view.zoom >= 1;
+      if (side === 'B' && displayRelativeScale !== 1 && Math.max(width, height) > 1_000_000) {
+        nodes.push(
+          <ViewportImage
+            key={`viewport:${displayImage.url}`}
+            image={displayImage}
+            origin={origin}
+            scale={displayScale * displayRelativeScale}
+            panel={displayPanel}
+            panelOffset={panelOffset}
+            dpr={dpr}
+            pixelated={pixelated}
+            decodedImage={decodedImages.current.get(displayImage.url)}
+            onError={onImageError}
+          />,
+        );
+      } else {
+        nodes.push(
+          <img
+            key={displayImage.url}
+            className="comparison-image"
+            data-testid={`image-${side}`}
+            src={displayImage.url}
+            decoding="sync"
+            onError={onImageError}
+            alt={displayImage.label}
+            draggable={false}
+            width={displayImage.width}
+            height={displayImage.height}
+            style={{
+              left: 0,
+              top: 0,
+              transform: `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
+              width,
+              height,
+              imageRendering: pixelated ? 'pixelated' : 'auto',
+            }}
+          />,
+        );
+      }
+    }
+
+    if (pendingImage) {
+      const panelOffset = effectiveSide && side === 'B' ? panel.width + 1 : 0;
+      const origin = originFor(config.view, panel, scale, dpr, {
+        x: size.x + panelOffset,
+        y: size.y,
+      });
+      const rendered = side === 'A' ? a : alignedB;
+      const width = rendered.width * scale;
+      const height = rendered.height * scale;
+      const pixelated = config.view.zoom !== null && config.view.zoom >= 1;
+      const oversized = side === 'B' && relativeScale !== 1 && Math.max(width, height) > 1_000_000;
+      nodes.push(
+        <img
+          key={pendingImage.url}
+          ref={side === 'A' ? stagingA : stagingB}
+          className="comparison-image-staging"
+          aria-hidden="true"
+          src={pendingImage.url}
+          decoding="async"
+          alt=""
+          draggable={false}
+          width={pendingImage.width}
+          height={pendingImage.height}
+          style={{
+            left: 0,
+            top: 0,
+            transform: oversized
+              ? undefined
+              : `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
+            width: oversized ? pendingImage.width : width,
+            height: oversized ? pendingImage.height : height,
+            imageRendering: pixelated ? 'pixelated' : 'auto',
+          }}
+        />,
       );
     }
-    return (
-      <img
-        className="comparison-image"
-        data-testid={`image-${side}`}
-        src={image.url}
-        onError={onImageError}
-        alt={image.label}
-        draggable={false}
-        width={image.width}
-        height={image.height}
-        style={{
-          left: 0,
-          top: 0,
-          transform: `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
-          width,
-          height,
-          imageRendering: pixelated ? 'pixelated' : 'auto',
-        }}
-      />
-    );
+
+    return nodes;
   };
   // Remount the trigger when the edge-to-edge layout changes so fullscreen exit can restore focus.
   const defaultFullscreenButton = (
@@ -727,11 +863,11 @@ export function Viewer({
         ref={stage}
         className={`stage ${panning ? 'panning' : ''}`}
         data-testid="stage"
-        data-scale={scale}
-        data-zoom={config.view.zoom ?? 'fit'}
+        data-scale={displayScale}
+        data-zoom={displayConfig.view.zoom ?? 'fit'}
         style={
-          !singleImage && config.mode === 'split'
-            ? ({ '--split-position': `${config.divider * 100}%` } as CSSProperties)
+          !displaySingleImage && displayConfig.mode === 'split'
+            ? ({ '--split-position': `${displayConfig.divider * 100}%` } as CSSProperties)
             : undefined
         }
         tabIndex={0}
@@ -840,144 +976,154 @@ export function Viewer({
             endPointer(event.pointerId, 'lostpointercapture');
         }}
       >
-        {singleImage ? (
-          <div className="image-panel split-layer">{layer(a, 'A')}</div>
-        ) : config.mode === 'split' ? (
+        {!displayEffectiveSide ? (
           <>
             <div
               className="image-panel split-layer"
-              style={{ clipPath: 'inset(0 calc(100% - var(--split-position)) 0 0)' }}
+              style={
+                displayB
+                  ? { clipPath: 'inset(0 calc(100% - var(--split-position)) 0 0)' }
+                  : undefined
+              }
             >
-              {layer(a, 'A')}
+              {layer('A')}
             </div>
-            <div
-              className="image-panel split-layer"
-              style={{ clipPath: 'inset(0 0 0 var(--split-position))' }}
-            >
-              {layer(b!, 'B')}
-            </div>
-            <div
-              className="divider"
-              role="slider"
-              aria-label="Comparison divider"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={Math.round(config.divider * 100)}
-              tabIndex={0}
-              onPointerDown={(event) => {
-                if (event.pointerType === 'touch' && touchContacts.current.size > 0) {
+            {(displayB || pendingB) && (
+              <div
+                className="image-panel split-layer"
+                style={
+                  displayB
+                    ? { clipPath: 'inset(0 0 0 var(--split-position))' }
+                    : { visibility: 'hidden', pointerEvents: 'none' }
+                }
+              >
+                {layer('B')}
+              </div>
+            )}
+            {displayB && (
+              <div
+                className="divider"
+                role="slider"
+                aria-label="Comparison divider"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(displayConfig.divider * 100)}
+                tabIndex={0}
+                onPointerDown={(event) => {
+                  if (event.pointerType === 'touch' && touchContacts.current.size > 0) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    return;
+                  }
+                  if (
+                    event.button !== 0 ||
+                    (dividerDrag.current &&
+                      event.currentTarget.hasPointerCapture(dividerDrag.current.pointer))
+                  )
+                    return;
                   event.preventDefault();
                   event.stopPropagation();
-                  return;
-                }
-                if (
-                  event.button !== 0 ||
-                  (dividerDrag.current &&
-                    event.currentTarget.hasPointerCapture(dividerDrag.current.pointer))
-                )
-                  return;
-                event.preventDefault();
-                event.stopPropagation();
-                // Keep pointer gestures in the viewer; Tab gives the slider keyboard focus.
-                stage.current?.focus({ preventScroll: true });
-                event.currentTarget.setPointerCapture(event.pointerId);
-                const grab = dividerPosition(event.clientX);
-                const onHandle = (event.target as Element).closest('.divider-handle');
-                dividerDrag.current = {
-                  pointer: event.pointerId,
-                  grab,
-                  split: onHandle ? config.divider : grab,
-                };
-                if (!onHandle) setDivider(grab);
-              }}
-              onPointerMove={(event) => {
-                if (event.pointerType === 'touch' && touchContacts.current.size > 0) return;
-                if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
-                  if (event.currentTarget.hasPointerCapture(event.pointerId))
-                    event.currentTarget.releasePointerCapture(event.pointerId);
-                  return;
-                }
-                const drag = dividerDrag.current;
-                if (
-                  drag?.pointer !== event.pointerId ||
-                  !event.currentTarget.hasPointerCapture(event.pointerId)
-                )
-                  return;
-                // Touch can reach the final physical pixel without reporting the outer edge.
-                const position = dividerPosition(
-                  event.clientX,
-                  event.pointerType === 'touch' ? 1 / dpr : 0,
-                );
-                // Interpolate from the grab point to either edge so an off-center grip
-                // preserves the initial split and can still reach both endpoints.
-                if (position === 0 || position === 1) setDivider(position);
-                else if (position < drag.grab) setDivider((position / drag.grab) * drag.split);
-                else if (position > drag.grab)
-                  setDivider(1 - ((1 - position) / (1 - drag.grab)) * (1 - drag.split));
-                else setDivider(drag.split);
-              }}
-              onLostPointerCapture={(event) => {
-                if (dividerDrag.current?.pointer === event.pointerId) dividerDrag.current = null;
-              }}
-              onKeyDown={(event) => {
-                if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  onChange((previous) => ({
-                    ...previous,
-                    divider:
-                      event.key === 'Home'
-                        ? 0
-                        : event.key === 'End'
-                          ? 1
-                          : clamp(
-                              previous.divider +
-                                (event.key === 'ArrowLeft' ? -0.01 : 0.01) *
-                                  (event.shiftKey ? 10 : 1),
-                              0,
-                              1,
-                            ),
-                  }));
-                }
-              }}
-            >
-              <span className="divider-handle" aria-hidden="true">
-                <ChevronLeft size={16} />
-                <ChevronRight size={16} />
-              </span>
-            </div>
+                  // Keep pointer gestures in the viewer; Tab gives the slider keyboard focus.
+                  stage.current?.focus({ preventScroll: true });
+                  event.currentTarget.setPointerCapture(event.pointerId);
+                  const grab = dividerPosition(event.clientX);
+                  const onHandle = (event.target as Element).closest('.divider-handle');
+                  dividerDrag.current = {
+                    pointer: event.pointerId,
+                    grab,
+                    split: onHandle ? config.divider : grab,
+                  };
+                  if (!onHandle) setDivider(grab);
+                }}
+                onPointerMove={(event) => {
+                  if (event.pointerType === 'touch' && touchContacts.current.size > 0) return;
+                  if (event.pointerType === 'mouse' && (event.buttons & 1) === 0) {
+                    if (event.currentTarget.hasPointerCapture(event.pointerId))
+                      event.currentTarget.releasePointerCapture(event.pointerId);
+                    return;
+                  }
+                  const drag = dividerDrag.current;
+                  if (
+                    drag?.pointer !== event.pointerId ||
+                    !event.currentTarget.hasPointerCapture(event.pointerId)
+                  )
+                    return;
+                  // Touch can reach the final physical pixel without reporting the outer edge.
+                  const position = dividerPosition(
+                    event.clientX,
+                    event.pointerType === 'touch' ? 1 / dpr : 0,
+                  );
+                  // Interpolate from the grab point to either edge so an off-center grip
+                  // preserves the initial split and can still reach both endpoints.
+                  if (position === 0 || position === 1) setDivider(position);
+                  else if (position < drag.grab) setDivider((position / drag.grab) * drag.split);
+                  else if (position > drag.grab)
+                    setDivider(1 - ((1 - position) / (1 - drag.grab)) * (1 - drag.split));
+                  else setDivider(drag.split);
+                }}
+                onLostPointerCapture={(event) => {
+                  if (dividerDrag.current?.pointer === event.pointerId) dividerDrag.current = null;
+                }}
+                onKeyDown={(event) => {
+                  if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    onChange((previous) => ({
+                      ...previous,
+                      divider:
+                        event.key === 'Home'
+                          ? 0
+                          : event.key === 'End'
+                            ? 1
+                            : clamp(
+                                previous.divider +
+                                  (event.key === 'ArrowLeft' ? -0.01 : 0.01) *
+                                    (event.shiftKey ? 10 : 1),
+                                0,
+                                1,
+                              ),
+                    }));
+                  }
+                }}
+              >
+                <span className="divider-handle" aria-hidden="true">
+                  <ChevronLeft size={16} />
+                  <ChevronRight size={16} />
+                </span>
+              </div>
+            )}
           </>
         ) : (
           <div className="side-panels">
             <div
               className="image-panel side-layer"
-              style={{ clipPath: `inset(0 ${((panel.width + 1) / size.width) * 100}% 0 0)` }}
+              style={{ clipPath: `inset(0 ${((displayPanel.width + 1) / size.width) * 100}% 0 0)` }}
             >
-              {layer(a, 'A')}
+              {layer('A')}
             </div>
             <div
               className="image-panel side-layer"
-              style={{ clipPath: `inset(0 0 0 ${((panel.width + 1) / size.width) * 100}%)` }}
+              style={{ clipPath: `inset(0 0 0 ${((displayPanel.width + 1) / size.width) * 100}%)` }}
             >
-              {layer(b!, 'B')}
+              {layer('B')}
             </div>
           </div>
         )}
         <span className="image-badge badge-a">
           <b>A</b>
-          {a.label}
+          {displayA.label}
         </span>
-        {b && (
+        {displayB && (
           <span className="image-badge badge-b">
             <b>B</b>
-            {b.label}
+            {displayB.label}
           </span>
         )}
         <div className="inspection-toolbar" onDoubleClick={(event) => event.stopPropagation()}>
           <button
-            className={config.view.zoom === null ? 'selected' : ''}
+            className={displayConfig.view.zoom === null ? 'selected' : ''}
             onClick={() => setZoom(null)}
-            title={singleImage ? 'Fit image (0)' : 'Fit both images (0)'}
+            title={displaySingleImage ? 'Fit image (0)' : 'Fit both images (0)'}
           >
             Fit
           </button>
@@ -985,10 +1131,10 @@ export function Viewer({
             [1, 2, 4].map((zoom) => (
               <button
                 key={zoom}
-                className={config.view.zoom === zoom ? 'selected' : undefined}
+                className={displayConfig.view.zoom === zoom ? 'selected' : undefined}
                 onClick={() => setZoom(zoom)}
                 title={
-                  relativeScale !== 1
+                  displayRelativeScale !== 1
                     ? `${scaledZoom(zoom)} (${zoom})`
                     : zoom === 1
                       ? 'One source pixel per physical screen pixel (1)'
@@ -1000,7 +1146,7 @@ export function Viewer({
             ))}
           {presentation.phone && !comparisonFullscreen && (
             <PhoneZoomMenu
-              zoom={config.view.zoom}
+              zoom={displayConfig.view.zoom}
               description={zoomDescription}
               onZoom={setZoom}
               onOpenChange={onPhonePopoverChange}
@@ -1015,15 +1161,17 @@ export function Viewer({
               onPointerDown={(event) => event.stopPropagation()}
               onTouchStart={(event) => event.stopPropagation()}
               value={
-                config.view.zoom !== null && [1, 2, 4].includes(config.view.zoom)
-                  ? config.view.zoom
+                displayConfig.view.zoom !== null && [1, 2, 4].includes(displayConfig.view.zoom)
+                  ? displayConfig.view.zoom
                   : ''
               }
               onChange={(event) => setZoom(Number(event.target.value))}
               onDoubleClick={(event) => event.stopPropagation()}
             >
               <option value="" disabled>
-                {config.view.zoom === null ? 'Fit' : `${Math.round(config.view.zoom * 100)}%`}
+                {displayConfig.view.zoom === null
+                  ? 'Fit'
+                  : `${Math.round(displayConfig.view.zoom * 100)}%`}
               </option>
               <option value="1">100%</option>
               <option value="2">200%</option>
@@ -1045,9 +1193,9 @@ export function Viewer({
               title={zoomDescription}
               aria-describedby={zoomDescription ? 'comparison-zoom-description' : undefined}
             >
-              {config.view.zoom === null
-                ? `${Math.round(scale * dpr * 100)}% fit${zoomDescription ? ' · A' : ''}`
-                : `${Math.round(config.view.zoom * 100)}%${zoomDescription ? ' · A' : config.view.zoom === 1 ? ' · 1:1' : ''}`}
+              {displayConfig.view.zoom === null
+                ? `${Math.round(displayScale * dpr * 100)}% fit${zoomDescription ? ' · A' : ''}`
+                : `${Math.round(displayConfig.view.zoom * 100)}%${zoomDescription ? ' · A' : displayConfig.view.zoom === 1 ? ' · 1:1' : ''}`}
             </output>
           )}
           {zoomDescription && (

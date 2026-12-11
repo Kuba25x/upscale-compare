@@ -11,6 +11,7 @@ export function ViewportImage({
   panelOffset,
   dpr,
   pixelated,
+  decodedImage,
   onError,
 }: {
   image: LocalImage;
@@ -20,6 +21,7 @@ export function ViewportImage({
   panelOffset: number;
   dpr: number;
   pixelated: boolean;
+  decodedImage?: HTMLImageElement;
   onError?: () => void;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -27,11 +29,17 @@ export function ViewportImage({
   const draw = () => {
     const context = canvas.current?.getContext('2d');
     if (!context || panel.width <= 0 || panel.height <= 0) return;
-    const bitmap = source.current;
+    const activeSource = source.current;
+    const bitmap =
+      activeSource && activeSource.complete && activeSource.naturalWidth > 0
+        ? activeSource
+        : decodedImage && decodedImage.complete && decodedImage.naturalWidth > 0
+          ? decodedImage
+          : null;
     const { width, height } = context.canvas;
     context.setTransform(1, 0, 0, 1, 0, 0);
     context.clearRect(0, 0, width, height);
-    if (!bitmap?.naturalWidth) return;
+    if (!bitmap) return;
 
     const left = Math.max(0, origin.x);
     const top = Math.max(0, origin.y);
@@ -58,9 +66,11 @@ export function ViewportImage({
   return (
     <>
       <img
+        key={image.url}
         ref={source}
         data-testid="image-B"
         src={image.url}
+        decoding="sync"
         onLoad={draw}
         onError={onError}
         alt={image.label}

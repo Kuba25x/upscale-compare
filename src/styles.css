@@ -390,12 +390,16 @@ input[type='checkbox'] {
   position: absolute;
   inset: 0;
 }
-.comparison-image {
+.comparison-image,
+.comparison-image-staging {
   position: absolute;
   max-width: none;
   user-select: none;
   -webkit-user-drag: none;
   pointer-events: none;
+}
+.comparison-image-staging {
+  visibility: hidden;
 }
 .side-panels {
   height: 100%;
