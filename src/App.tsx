@@ -486,9 +486,10 @@ export default function App({
     if (loading) return false;
     const nextImages = index === undefined ? [] : images.filter((_, i) => i !== index);
     const nextChoices = retainChoices(alignmentChoices, nextImages);
+    const oldA = images[config.selected[0]] ?? null;
     let nextConfig = initialConfig;
     if (nextImages.length === 1) {
-      nextConfig = selectImages(config, nextImages, [0, 0], nextChoices, true, false);
+      nextConfig = selectImages(config, nextImages, [0, 0], nextChoices, true, false, oldA);
     } else if (nextImages.length >= 2) {
       const [a, b] = config.selected.map((i) => nextImages.indexOf(images[i]));
       // Keep any surviving selection in its slot; fill a vacant slot with the first free image.
@@ -499,6 +500,7 @@ export default function App({
         nextChoices,
         true,
         false,
+        oldA,
       );
     }
     setLoading(true);
@@ -635,6 +637,7 @@ export default function App({
           ? images.map((image, i) => (i === action.index ? loaded[0] : image))
           : [...images, ...loaded];
       const nextChoices = replacingAll ? noChoices : retainChoices(alignmentChoices, nextImages);
+      const oldA = images[config.selected[0]] ?? images[0] ?? null;
       const nextConfig = replacingAll
         ? selectImages(
             initialConfig,
@@ -642,6 +645,8 @@ export default function App({
             nextImages.length >= 2 ? initialConfig.selected : [0, 0],
             nextChoices,
             true,
+            true,
+            null,
           )
         : images.length < 2
           ? selectImages(
@@ -650,9 +655,11 @@ export default function App({
               nextImages.length >= 2 ? [0, 1] : [0, 0],
               nextChoices,
               true,
+              true,
+              oldA,
             )
           : action.kind === 'one' && config.selected.includes(action.index)
-            ? selectImages(config, nextImages, config.selected, nextChoices, true)
+            ? selectImages(config, nextImages, config.selected, nextChoices, true, true, oldA)
             : config;
       await commitImages(
         nextImages,

@@ -22,7 +22,14 @@ import {
   Plus,
   Shrink,
 } from 'lucide-react';
-import type { AlignmentMode, Config, LocalImage, View } from '../../shared/model';
+import {
+  MAX_ZOOM,
+  MIN_ZOOM,
+  type AlignmentMode,
+  type Config,
+  type LocalImage,
+  type View,
+} from '../../shared/model';
 import {
   gestureDiagnostics,
   observeGestureEvents,
@@ -456,8 +463,8 @@ export function Viewer({
               scaleFor(previous.view, currentPanel, currentBounds, ratio) *
                 ratio *
                 (event.key === '-' ? 1 / 1.25 : 1.25),
-              0.025,
-              16,
+              MIN_ZOOM,
+              MAX_ZOOM,
             ),
           },
         }));
@@ -1027,7 +1034,7 @@ export function Viewer({
           <button
             className="icon-button"
             aria-label="Zoom out"
-            onClick={() => setZoom(clamp((scale * dpr) / 1.25, 0.025, 16))}
+            onClick={() => setZoom(clamp((scale * dpr) / 1.25, MIN_ZOOM, MAX_ZOOM))}
           >
             <Minus size={15} />
           </button>
@@ -1051,7 +1058,7 @@ export function Viewer({
           <button
             className="icon-button"
             aria-label="Zoom in"
-            onClick={() => setZoom(clamp(scale * dpr * 1.25, 0.025, 16))}
+            onClick={() => setZoom(clamp(scale * dpr * 1.25, MIN_ZOOM, MAX_ZOOM))}
           >
             <Plus size={15} />
           </button>
