@@ -32,9 +32,9 @@ npx playwright install "$@"
 run_install_deps() {
   local seconds="$1"
   shift
-  # Run timeout as root so SIGTERM/SIGKILL can terminate apt-get cleanly if a mirror stalls.
+  # Run timeout as root so it can terminate apt-get cleanly if a mirror stalls.
   sudo env "PATH=$PATH" "HOME=$HOME" \
-    timeout --foreground --kill-after=15s "${seconds}s" \
+    timeout --kill-after=15s "${seconds}s" \
     npx playwright install-deps "$@"
 }
 
@@ -54,7 +54,9 @@ EOF
   sudo rm -rf /var/lib/apt/lists/*
 }
 
-if ! run_install_deps "$FIRST_ATTEMPT_TIMEOUT" "$@"; then
+if run_install_deps "$FIRST_ATTEMPT_TIMEOUT" "$@"; then
+  :
+else
   status=$?
   echo "playwright install-deps failed or timed out after ${FIRST_ATTEMPT_TIMEOUT}s (exit ${status}); retrying with fallback Ubuntu mirrors..." >&2
   sudo dpkg --configure -a || true

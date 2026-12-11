@@ -39,6 +39,8 @@ jobs:
       - run: npm ci
       - name: Verify PWA build artifacts and Android isolation
         run: npm run test:pwa:build
+      - name: Test Playwright dependency installer retries
+        run: node --test tests/ci/ci-install-playwright.test.mjs
       - name: Cache Playwright browsers and apt packages
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
