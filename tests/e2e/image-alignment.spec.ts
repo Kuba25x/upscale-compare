@@ -367,6 +367,7 @@ test('preserves visual size, recalculated zoom, and framing on Swap A↔B (1080p
 
     const origBefore = await geometry(page);
     await swapButton.click();
+    await expect(page.getByTestId('image-A')).toHaveAttribute('alt', 'UHD_4K');
     await expect(stage).toHaveAttribute('data-zoom', '1');
     await expect(page.getByLabel('Current zoom')).toHaveText('100% · 1:1');
 
@@ -380,5 +381,178 @@ test('preserves visual size, recalculated zoom, and framing on Swap A↔B (1080p
 
     // Swap back to [1080p, 4K] for the next mode iteration.
     await swapButton.click();
+    await expect(page.getByTestId('image-A')).toHaveAttribute('alt', 'FHD_1080p');
   }
+});
+
+test('never stretches the previous image into the new image aspect ratio while switching across different aspect ratios', async ({
+  page,
+}) => {
+  await page.addInitScript(() => {
+    const win = window as any;
+    const originalDecode = HTMLImageElement.prototype.decode;
+    win.pendingDecodes = [];
+    win.holdNextDecode = false;
+    HTMLImageElement.prototype.decode = function () {
+      const nativePromise = originalDecode.call(this);
+      if (!win.holdNextDecode || !this.classList.contains('comparison-image-staging')) {
+        return nativePromise;
+      }
+      return new Promise<void>((resolve, reject) => {
+        win.pendingDecodes.push(() => {
+          nativePromise.then(resolve, reject);
+        });
+      });
+    };
+  });
+
+  await page.goto('/');
+  await page
+    .getByTestId('file-input')
+    .setInputFiles([
+      solidImage('Wide_16x9.png', 1600, 900, [40, 180, 90]),
+      solidImage('Square_4x3.png', 1200, 900, [60, 100, 230]),
+      solidImage('Tall_3x4.png', 900, 1200, [220, 130, 40]),
+      solidImage('Ultra_21x9.png', 2100, 900, [180, 60, 190]),
+    ]);
+  await applyAlignment(page, 'Match Width');
+
+  // Install continuous per-frame + mutation monitor checking rendered vs natural aspect ratio.
+  await page.evaluate(() => {
+    const win = window as any;
+    win.distortions = [];
+    win.blankFrames = 0;
+    const sample = () => {
+      const imgs = [...document.querySelectorAll<HTMLImageElement>('.comparison-image')];
+      for (const img of imgs) {
+        if (img.tagName !== 'IMG') continue;
+        if (!img.complete || img.naturalWidth === 0 || img.naturalHeight === 0) {
+          win.blankFrames++;
+          continue;
+        }
+        const rect = img.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) continue;
+        const renderedAspect = rect.width / rect.height;
+        const naturalAspect = img.naturalWidth / img.naturalHeight;
+        const relDiff = Math.abs(renderedAspect - naturalAspect) / naturalAspect;
+        if (relDiff > 0.01) {
+          win.distortions.push({
+            testId: img.dataset.testid,
+            alt: img.alt,
+            renderedAspect,
+            naturalAspect,
+            relDiff,
+          });
+        }
+      }
+    };
+    const observer = new MutationObserver(sample);
+    observer.observe(document.querySelector('[data-testid="stage"]')!, {
+      subtree: true,
+      childList: true,
+      attributes: true,
+    });
+    const tick = () => {
+      sample();
+      win.monitorRaf = requestAnimationFrame(tick);
+    };
+    tick();
+  });
+
+  for (const mode of ['Split Screen', 'Side-by-Side'] as const) {
+    await page.getByRole('button', { name: mode, exact: true }).click();
+    for (const alignment of ['Match Width', 'Match Height'] as const) {
+      await changeAlignment(page, alignment);
+      await page.getByRole('button', { name: '100%', exact: true }).click();
+      await expect(page.getByTestId('stage')).toHaveAttribute('data-zoom', '1');
+
+      // Hold staging decode while switching Slot B to Tall_3x4 (index 2).
+      await page.evaluate(() => {
+        (window as any).holdNextDecode = true;
+      });
+      await selectImage(page, 'B', 2);
+      await expect
+        .poll(() => page.evaluate(() => (window as any).pendingDecodes.length))
+        .toBeGreaterThan(0);
+
+      // While decode is held, previous image B must remain visible in its true aspect ratio
+      // and staging element must stay hidden.
+      const midSwitchB = await page.evaluate(() => {
+        const visibleB = document.querySelector<HTMLImageElement>('[data-testid="image-B"]')!;
+        const staging = document.querySelector<HTMLImageElement>('.comparison-image-staging')!;
+        const rect = visibleB.getBoundingClientRect();
+        return {
+          alt: visibleB.alt,
+          renderedAspect: rect.width / rect.height,
+          naturalAspect: visibleB.naturalWidth / visibleB.naturalHeight,
+          stagingHidden: getComputedStyle(staging).visibility === 'hidden',
+        };
+      });
+      expect(midSwitchB.stagingHidden).toBe(true);
+      expect(
+        Math.abs(midSwitchB.renderedAspect - midSwitchB.naturalAspect) / midSwitchB.naturalAspect,
+      ).toBeLessThan(0.01);
+
+      // Release decode and confirm atomic promotion to Tall_3x4 in its true 3:4 aspect ratio.
+      await page.evaluate(() => {
+        const win = window as any;
+        win.holdNextDecode = false;
+        win.stagedNode = document.querySelector('.comparison-image-staging');
+        win.pendingDecodes.splice(0).forEach((fn: () => void) => fn());
+      });
+      await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Tall_3x4');
+      expect(
+        await page.evaluate(
+          () => document.querySelector('[data-testid="image-B"]') === (window as any).stagedNode,
+        ),
+      ).toBe(true);
+
+      // Hold staging decode while switching Slot A to Ultra_21x9 (index 3).
+      await page.evaluate(() => {
+        (window as any).holdNextDecode = true;
+      });
+      await selectImage(page, 'A', 3);
+      await expect
+        .poll(() => page.evaluate(() => (window as any).pendingDecodes.length))
+        .toBeGreaterThan(0);
+
+      const midSwitchA = await page.evaluate(() => {
+        const visibleA = document.querySelector<HTMLImageElement>('[data-testid="image-A"]')!;
+        const rect = visibleA.getBoundingClientRect();
+        return {
+          renderedAspect: rect.width / rect.height,
+          naturalAspect: visibleA.naturalWidth / visibleA.naturalHeight,
+        };
+      });
+      expect(
+        Math.abs(midSwitchA.renderedAspect - midSwitchA.naturalAspect) / midSwitchA.naturalAspect,
+      ).toBeLessThan(0.01);
+
+      await page.evaluate(() => {
+        const win = window as any;
+        win.holdNextDecode = false;
+        win.stagedNode = document.querySelector('.comparison-image-staging');
+        win.pendingDecodes.splice(0).forEach((fn: () => void) => fn());
+      });
+      await expect(page.getByTestId('image-A')).toHaveAttribute('alt', 'Ultra_21x9');
+      expect(
+        await page.evaluate(
+          () => document.querySelector('[data-testid="image-A"]') === (window as any).stagedNode,
+        ),
+      ).toBe(true);
+
+      // Reset slots back to [0, 1] for next iteration.
+      await selectImage(page, 'A', 0);
+      await expect(page.getByTestId('image-A')).toHaveAttribute('alt', 'Wide_16x9');
+      await selectImage(page, 'B', 1);
+      await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Square_4x3');
+    }
+  }
+
+  const results = await page.evaluate(() => ({
+    distortions: (window as any).distortions,
+    blankFrames: (window as any).blankFrames,
+  }));
+  expect(results.distortions).toEqual([]);
+  expect(results.blankFrames).toBe(0);
 });
