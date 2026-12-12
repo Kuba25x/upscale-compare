@@ -191,6 +191,8 @@ pub fn select_gpu_eviction_ids(
 }
 
 struct GpuImage {
+    width: u32,
+    height: u32,
     tiles: Vec<GpuTile>,
     byte_size: u64,
     last_used: u64,
@@ -650,6 +652,8 @@ impl GpuImageStore {
         store.images.insert(
             id.to_string(),
             GpuImage {
+                width,
+                height,
                 tiles,
                 byte_size,
                 last_used: store.access_clock,
@@ -663,6 +667,32 @@ impl GpuImageStore {
             .callback_resources
             .get::<GpuImageStore>()
             .is_some_and(|store| store.images.contains_key(id))
+    }
+
+    /// Returns `true` only if `id` is resident on the GPU AND its uploaded pixel dimensions
+    /// match `(width, height)`, preventing stale or mismatched textures from ever being reused.
+    pub fn has_image_matching(
+        render_state: &egui_wgpu::RenderState,
+        id: &str,
+        width: u32,
+        height: u32,
+    ) -> bool {
+        let renderer = render_state.renderer.read();
+        renderer
+            .callback_resources
+            .get::<GpuImageStore>()
+            .and_then(|store| store.images.get(id))
+            .is_some_and(|img| img.width == width && img.height == height)
+    }
+
+    /// Returns a snapshot of all image IDs currently resident in GPU memory.
+    pub fn all_image_ids(render_state: &egui_wgpu::RenderState) -> Vec<String> {
+        let renderer = render_state.renderer.read();
+        renderer
+            .callback_resources
+            .get::<GpuImageStore>()
+            .map(|store| store.images.keys().cloned().collect())
+            .unwrap_or_default()
     }
 
     /// Marks `pinned_ids` (typically the currently displayed A/B images) as most recently used
@@ -939,6 +969,7 @@ fn root_clear_color(target_format: wgpu::TextureFormat) -> wgpu::Color {
 #[derive(Clone)]
 pub struct ImageLayerDraw {
     pub image_id: String,
+    pub expected_size: [u32; 2],
     pub transform: PhysicalImageTransform,
     /// Clip rectangle in logical egui points.
     pub clip_rect: egui::Rect,
@@ -1003,6 +1034,9 @@ impl CallbackTrait for ComparisonPaintCallback {
             let Some(img) = images.get(&layer.image_id) else {
                 continue;
             };
+            if img.width != layer.expected_size[0] || img.height != layer.expected_size[1] {
+                continue;
+            }
 
             for (tile_index, tile) in img.tiles.iter().enumerate() {
                 let tile_origin_x = layer.transform.origin_phys.x
@@ -1270,6 +1304,9 @@ impl CallbackTrait for FullUiBackdropBlurCallback {
             let Some(img) = images.get(&layer.image_id) else {
                 continue;
             };
+            if img.width != layer.expected_size[0] || img.height != layer.expected_size[1] {
+                continue;
+            }
 
             for tile in &img.tiles {
                 let tile_origin_x = (layer.transform.origin_phys.x

@@ -894,16 +894,16 @@ fn side_by_side_pane_count_defaults_to_2_auto_populates_distinct_slots_and_prese
     assert_eq!(state.active_pane_count(), 10);
     assert_eq!(state.active_slots(), vec![2, 0, 1, 3, 4, 5, 6, 7, 8, 9]);
 
-    // Users can freely change any slot (A..J) to any loaded image without mutating other slots.
+    // Picking an image already displayed in another active slot swaps the two slots (no duplicates).
     state.select_slot(5, 0);
-    assert_eq!(state.active_slots(), vec![2, 0, 1, 3, 4, 0, 6, 7, 8, 9]);
+    assert_eq!(state.active_slots(), vec![2, 5, 1, 3, 4, 0, 6, 7, 8, 9]);
     state.select_slot(9, 2);
-    assert_eq!(state.active_slots(), vec![2, 0, 1, 3, 4, 0, 6, 7, 8, 2]);
+    assert_eq!(state.active_slots(), vec![9, 5, 1, 3, 4, 0, 6, 7, 8, 2]);
 
     // Decreasing panes preserves the leading slots and clamps cleanly.
     state.set_side_panes(3);
     assert_eq!(state.active_pane_count(), 3);
-    assert_eq!(state.active_slots(), vec![2, 0, 1]);
+    assert_eq!(state.active_slots(), vec![9, 5, 1]);
 
     // Out-of-range counts clamp safely to 2..=loaded_count.
     state.set_side_panes(1);
@@ -1136,6 +1136,326 @@ fn multi_pane_session_round_trip_and_legacy_session_backwards_compatibility() {
     let restored_legacy = load_session_from(&session_file).unwrap().unwrap();
     assert_eq!(restored_legacy.config.side_panes, 2);
     assert!(restored_legacy.config.extra_selected.is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn multi_pane_slot_selection_swaps_instead_of_duplicating_and_preserves_camera_stability() {
+    use std::collections::HashSet;
+    use upscale_compare::geometry::{
+        panel_size_for_panes, physical_image_transform, scale_for, source_pixel_at_physical_coord,
+    };
+    use upscale_compare::model::{ComparisonConfig, Size};
+    use upscale_compare::state::normalize_side_slots;
+
+    let stage = Size::new(2560.0, 1200.0);
+    let dpr = 1.25;
+
+    // 1) Selecting an image already displayed in another active slot swaps across all 4 panes,
+    //    and swapping with Slot A (even when initiated from Slot D) keeps every pane stationary
+    //    under Match Width and Match Height.
+    for alignment in [AlignmentMode::Width, AlignmentMode::Height] {
+        let mut state = ComparisonState::default();
+        state
+            .replace_all(vec![
+                make_entry("a5k", "5k_taa.png", 5120, 2880),
+                make_entry("b1440", "dlss_1440p.png", 2560, 1440),
+                make_entry("c4k", "xess_4k.png", 3840, 2160),
+                make_entry("d1440", "test_1440p.png", 2560, 1440),
+                make_entry("e1080", "fsr_1080p.png", 1920, 1080),
+            ])
+            .unwrap();
+        state.set_mode(CompareMode::Side);
+        state.set_side_panes(4);
+        state.set_alignment(alignment);
+        state.set_zoom(Some(1.2)); // 120% on 5K -> 240% visual equivalent on 1440p
+        let (target_u, target_v) = (0.42, 0.68);
+        state.config.view.center = Point::new(5120.0 * target_u, 2880.0 * target_v);
+
+        // Selecting an undisplayed image (index 4) in Slot C replaces Slot C only.
+        state.select_slot(2, 4);
+        assert_eq!(state.active_slots(), vec![0, 1, 4, 3]);
+
+        // Selecting Slot B's image (index 1) in Slot C swaps B <-> C without affecting zoom/center.
+        let view_before_bc = state.config.view;
+        state.select_slot(2, 1);
+        assert_eq!(state.active_slots(), vec![0, 4, 1, 3]);
+        assert_eq!(state.config.view, view_before_bc);
+
+        let panel = panel_size_for_panes(stage, CompareMode::Side, 4);
+        let g_before = state.active_multi_geometry().unwrap();
+        let s_before = scale_for(state.config.view, panel, g_before.bounds, dpr);
+        let before_scales: Vec<f64> = g_before
+            .relative_scales
+            .iter()
+            .map(|&rel| {
+                physical_image_transform(state.config.view, panel, s_before, dpr, Point::ZERO, rel)
+                    .phys_scale
+            })
+            .collect();
+
+        // In Slot D (index 3, 1440p), pick Slot A's image (index 0, 5K):
+        // Slots A and D swap ([3, 4, 1, 0]) and zoom updates 120% -> 240% so every image keeps
+        // its exact visual size and normalized framing.
+        state.select_slot(3, 0);
+        assert_eq!(state.active_slots(), vec![3, 4, 1, 0]);
+        assert!(
+            (state.config.view.zoom.unwrap() - 2.4).abs() < 1e-9,
+            "expected 240% zoom after swapping 5K (A) <-> 1440p (D) under {alignment:?}"
+        );
+
+        let g_after = state.active_multi_geometry().unwrap();
+        let s_after = scale_for(state.config.view, panel, g_after.bounds, dpr);
+        let panel_center_phys = Point::new(panel.width * dpr / 2.0, panel.height * dpr / 2.0);
+        // Active images are now [d1440 (2560), e1080 (1920), b1440 (2560), a5k (5120)].
+        let expected_before_slot = [3usize, 1, 2, 0];
+        let dims = [
+            (2560.0, 1440.0),
+            (1920.0, 1080.0),
+            (2560.0, 1440.0),
+            (5120.0, 2880.0),
+        ];
+        for pane_idx in 0..4 {
+            let tx_after = physical_image_transform(
+                state.config.view,
+                panel,
+                s_after,
+                dpr,
+                Point::ZERO,
+                g_after.relative_scales[pane_idx],
+            );
+            assert!(
+                (tx_after.phys_scale - before_scales[expected_before_slot[pane_idx]]).abs() < 1e-9,
+                "pane {pane_idx} visual scale jumped on A<->D swap under {alignment:?}"
+            );
+            let sampled = source_pixel_at_physical_coord(panel_center_phys, tx_after);
+            let (w, h) = dims[pane_idx];
+            assert!(((sampled.x / w) - target_u).abs() < 1e-6);
+            assert!(((sampled.y / h) - target_v).abs() < 1e-6);
+        }
+    }
+
+    // 2) Original Size: swapping A <-> D keeps zoom and center unchanged with zero visual jump,
+    //    and cycling Slot A (`[`/`]`) + `swap()` never introduce duplicate active slots.
+    let mut orig = ComparisonState::default();
+    orig.replace_all(vec![
+        make_entry("a5k", "5k.png", 5120, 2880),
+        make_entry("b1440", "b.png", 2560, 1440),
+        make_entry("c1440", "c.png", 2560, 1440),
+        make_entry("d1440", "d.png", 2560, 1440),
+    ])
+    .unwrap();
+    orig.set_mode(CompareMode::Side);
+    orig.set_side_panes(4);
+    orig.set_alignment(AlignmentMode::Original);
+    orig.set_zoom(Some(1.0));
+    orig.config.view.center = Point::new(900.0, 500.0);
+
+    orig.select_slot(3, 0);
+    assert_eq!(orig.active_slots(), vec![3, 1, 2, 0]);
+    assert_eq!(orig.config.view.zoom, Some(1.0));
+    assert_eq!(orig.config.view.center, Point::new(900.0, 500.0));
+
+    orig.swap();
+    assert_eq!(orig.active_slots(), vec![1, 3, 2, 0]);
+    assert_eq!(orig.config.view.zoom, Some(1.0));
+    assert_eq!(orig.config.view.center, Point::new(900.0, 500.0));
+
+    for forward in [true, true, true, false, false] {
+        orig.cycle_slot_a(forward);
+        let slots = orig.active_slots();
+        let unique: HashSet<usize> = slots.iter().copied().collect();
+        assert_eq!(
+            unique.len(),
+            slots.len(),
+            "cycle_slot_a must never duplicate active slots: {slots:?}"
+        );
+    }
+
+    // 3) normalize_side_slots repairs any legacy/corrupted duplicate slot indices.
+    let mut dup_cfg = ComparisonConfig {
+        mode: CompareMode::Side,
+        selected: [0, 0],
+        side_panes: 5,
+        extra_selected: vec![1, 1, 0],
+        ..ComparisonConfig::default()
+    };
+    normalize_side_slots(&mut dup_cfg, 5);
+    let repaired = vec![
+        dup_cfg.selected[0],
+        dup_cfg.selected[1],
+        dup_cfg.extra_selected[0],
+        dup_cfg.extra_selected[1],
+        dup_cfg.extra_selected[2],
+    ];
+    let unique: HashSet<usize> = repaired.iter().copied().collect();
+    assert_eq!(
+        unique.len(),
+        5,
+        "repaired slots must be distinct: {repaired:?}"
+    );
+}
+
+#[test]
+fn restored_session_and_added_images_never_collide_on_image_id_or_dimensions() {
+    use std::collections::HashSet;
+    use upscale_compare::loader::generate_image_id;
+    use upscale_compare::model::ComparisonConfig;
+    use upscale_compare::state::remap_config_slots_by_ids;
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "upscale-compare-id-collision-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).unwrap();
+
+    // Write real PNG files with distinct 2:1 dimensions (simulating 5K vs 1440p).
+    let path_5k = tmp_dir.join("5K_TAA.png");
+    let path_1440_a = tmp_dir.join("dlss_1440p.png");
+    let path_1440_b = tmp_dir.join("added_1440p.png");
+
+    RgbaImage::from_pixel(64, 36, Rgba([220, 40, 40, 255]))
+        .save_with_format(&path_5k, ImageFormat::Png)
+        .unwrap();
+    RgbaImage::from_pixel(32, 18, Rgba([40, 220, 40, 255]))
+        .save_with_format(&path_1440_a, ImageFormat::Png)
+        .unwrap();
+    RgbaImage::from_pixel(32, 18, Rgba([40, 40, 220, 255]))
+        .save_with_format(&path_1440_b, ImageFormat::Png)
+        .unwrap();
+
+    // 1) Simulate relaunching the app with a saved session containing high numeric IDs
+    //    (guaranteed above any earlier test's NEXT_IMAGE_ID), restoring those files, then
+    //    adding a brand-new 1440p file via decode_image_from_path(..., None).
+    let session_file = tmp_dir.join("session.json");
+    let mut e_5k = make_entry("img-900001", "5K_TAA.png", 64, 36);
+    e_5k.path = path_5k.clone();
+    let mut e_1440 = make_entry("img-900002", "dlss_1440p.png", 32, 18);
+    e_1440.path = path_1440_a.clone();
+
+    let saved = SavedSession::new(
+        vec![e_5k.clone(), e_1440.clone()],
+        ComparisonConfig::default(),
+        ComparisonMetadata::default(),
+        vec![],
+    );
+    save_session_to(&session_file, &saved).unwrap();
+
+    let restored = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored.images[0].id, "img-900001");
+    assert_eq!(restored.images[1].id, "img-900002");
+
+    // Restoring preserved entries + decoding a newly added image must produce a strictly fresh ID.
+    let dec_5k = decode_image_from_path(&restored.images[0].path, Some(&restored.images[0]))
+        .expect("restores 5K entry");
+    let dec_1440_a = decode_image_from_path(&restored.images[1].path, Some(&restored.images[1]))
+        .expect("restores 1440p entry");
+    let dec_1440_b = decode_image_from_path(&path_1440_b, None).expect("decodes added 1440p entry");
+
+    assert_eq!(dec_5k.entry.id, "img-900001");
+    assert_eq!((dec_5k.entry.width, dec_5k.entry.height), (64, 36));
+    assert_eq!(&dec_5k.rgba[0..4], &[220, 40, 40, 255]);
+    assert_eq!(dec_1440_a.entry.id, "img-900002");
+    assert_eq!((dec_1440_a.entry.width, dec_1440_a.entry.height), (32, 18));
+    assert_ne!(
+        dec_1440_b.entry.id, dec_5k.entry.id,
+        "newly added image must NEVER collide with restored img-900001"
+    );
+    assert_ne!(
+        dec_1440_b.entry.id, dec_1440_a.entry.id,
+        "newly added image must NEVER collide with restored img-900002"
+    );
+    let added_num: u64 = dec_1440_b
+        .entry
+        .id
+        .strip_prefix("img-")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(added_num > 900002);
+
+    // 2) Self-heal a corrupted session.json where two entries already share the exact same ID.
+    let corrupted_file = tmp_dir.join("corrupted_session.json");
+    let mut dup_5k = make_entry("img-950001", "5K_TAA.png", 5120, 2880);
+    dup_5k.path = path_5k.clone();
+    let mut dup_1440 = make_entry("img-950001", "added_1440p.png", 2560, 1440);
+    dup_1440.path = path_1440_b.clone();
+    let corrupted = SavedSession::new(
+        vec![dup_5k, dup_1440],
+        ComparisonConfig::default(),
+        ComparisonMetadata::default(),
+        vec![],
+    );
+    save_session_to(&corrupted_file, &corrupted).unwrap();
+
+    let healed = load_session_from(&corrupted_file).unwrap().unwrap();
+    assert_eq!(healed.images.len(), 2);
+    assert_ne!(
+        healed.images[0].id, healed.images[1].id,
+        "load_session_from must deduplicate colliding IDs"
+    );
+    assert_eq!(
+        (healed.images[0].width, healed.images[0].height),
+        (5120, 2880)
+    );
+    assert_eq!(
+        (healed.images[1].width, healed.images[1].height),
+        (2560, 1440)
+    );
+    let next_id = generate_image_id();
+    assert_ne!(next_id, healed.images[0].id);
+    assert_ne!(next_id, healed.images[1].id);
+
+    // 3) State mutation helpers defensively deduplicate colliding IDs on add_images & replace_one.
+    let mut state = ComparisonState::default();
+    state
+        .replace_all(vec![
+            make_entry("img-960001", "5k.png", 5120, 2880),
+            make_entry("img-960002", "1440p.png", 2560, 1440),
+        ])
+        .unwrap();
+    state
+        .add_images(vec![make_entry("img-960001", "collide.png", 2560, 1440)])
+        .unwrap();
+    let ids: HashSet<&str> = state.images.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids.len(), 3);
+    assert_eq!(
+        (state.images[0].width, state.images[0].height),
+        (5120, 2880)
+    );
+
+    state
+        .replace_one(1, make_entry("img-960001", "replaced.png", 1920, 1080))
+        .unwrap();
+    let ids_after_replace: HashSet<&str> = state.images.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids_after_replace.len(), 3);
+
+    // 4) remap_config_slots_by_ids keeps surviving images in their assigned panes when a saved file is missing.
+    let old_images = vec![
+        make_entry("id_a", "a.png", 2560, 1440),
+        make_entry("id_b", "b.png", 2560, 1440),
+        make_entry("id_c", "c.png", 2560, 1440),
+        make_entry("id_d", "d.png", 2560, 1440),
+    ];
+    let surviving_images = vec![
+        make_entry("id_a", "a.png", 2560, 1440),
+        make_entry("id_c", "c.png", 2560, 1440),
+        make_entry("id_d", "d.png", 2560, 1440),
+    ];
+    let mut cfg = ComparisonConfig {
+        mode: CompareMode::Side,
+        selected: [0, 2], // A=id_a, B=id_c
+        side_panes: 4,
+        extra_selected: vec![1, 3], // C=id_b (missing), D=id_d
+        ..ComparisonConfig::default()
+    };
+    remap_config_slots_by_ids(&mut cfg, &old_images, &surviving_images);
+    assert_eq!(cfg.side_panes, 3);
+    // A stays id_a (0), B stays id_c (1), C fills with surviving unused id_d (2).
+    assert_eq!(cfg.selected, [0, 1]);
+    assert_eq!(cfg.extra_selected, vec![2]);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

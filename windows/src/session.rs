@@ -50,6 +50,12 @@ pub fn load_session_from(path: &Path) -> Result<Option<SavedSession>, String> {
     if session.images.len() > MAX_IMAGES {
         session.images.truncate(MAX_IMAGES);
     }
+    for choice in &session.alignment_choices {
+        for id in &choice.pair {
+            crate::loader::advance_image_id_past(id);
+        }
+    }
+    crate::state::deduplicate_image_ids(&mut session.images);
     crate::state::normalize_side_slots(&mut session.config, session.images.len());
     session.config.divider = session.config.divider.clamp(0.0, 1.0);
     Ok(Some(session))

@@ -1770,12 +1770,25 @@ fn floating_inline_editor_and_header_pane_selector_stay_within_viewport_bounds()
 
     let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
 
-    // Pane count menu anchors cleanly below header trigger within viewport.
-    let header_trigger = Rect::from_min_size(Pos2::new(360.0, 19.0), Vec2::new(84.0, 30.0));
-    let pane_menu = compute_pane_menu_rect(header_trigger, 9, vp);
+    // Pane count menu matches the full trigger width snugly (no excess right-hand empty space).
+    let header_trigger = Rect::from_min_size(Pos2::new(360.0, 19.0), Vec2::new(82.0, 30.0));
+    let pane_menu = compute_pane_menu_rect(header_trigger, 50.0, 9, vp);
     assert!(pane_menu.top() > header_trigger.bottom());
+    assert!((pane_menu.left() - header_trigger.left()).abs() < 1e-3);
+    assert!(
+        (pane_menu.width() - header_trigger.width()).abs() < 1e-3,
+        "PANES dropdown should match trigger width snugly: menu={}, trigger={}",
+        pane_menu.width(),
+        header_trigger.width()
+    );
     assert!(pane_menu.right() <= vp.right() - 6.0 + 1e-3);
     assert!(pane_menu.bottom() <= vp.bottom() - 6.0 + 1e-3);
+
+    // Compact numeric trigger (`3 ▾`) expands only enough to fit `"10 panes"` without clipping.
+    let compact_trigger = Rect::from_min_size(Pos2::new(360.0, 19.0), Vec2::new(44.0, 30.0));
+    let compact_menu = compute_pane_menu_rect(compact_trigger, 50.0, 9, vp);
+    assert!((compact_menu.width() - 78.0).abs() < 1e-3);
+    assert!(compact_menu.width() < 96.0);
 
     // Narrow rightmost Slot J floating inline editor shifts left to stay 100% inside viewport.
     let slot_j_row = Rect::from_min_size(Pos2::new(1180.0, 660.0), Vec2::new(82.0, 29.0));

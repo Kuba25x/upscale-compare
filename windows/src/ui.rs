@@ -400,16 +400,24 @@ pub fn compute_pane_selector_tier(available_width: f32) -> PaneSelectorTier {
     }
 }
 
-/// Computes the anchored dropdown rectangle below the header pane-count trigger, clamped within
-/// `6px` of viewport edges.
-pub fn compute_pane_menu_rect(trigger: Rect, item_count: usize, viewport: Rect) -> Rect {
+/// Computes the anchored dropdown rectangle below the header pane-count trigger, matching the
+/// trigger's width snugly while guaranteeing the widest option label fits without clipping
+/// and staying clamped within `6px` of viewport edges.
+pub fn compute_pane_menu_rect(
+    trigger: Rect,
+    max_label_width: f32,
+    item_count: usize,
+    viewport: Rect,
+) -> Rect {
     let gap = 6.0f32;
-    let frame_pad = 4.0f32;
+    let frame_pad = 4.0f32; // 3px inner margin + 1px border per side
+    let item_pad_x = 20.0f32; // 10px left + 10px right
     let row_h = 30.0f32;
+    let min_content_w = (max_label_width + item_pad_x + frame_pad * 2.0).ceil();
     let menu_w = trigger
         .width()
-        .max(116.0)
-        .min((viewport.width() - gap * 2.0).max(96.0));
+        .max(min_content_w)
+        .min((viewport.width() - gap * 2.0).max(60.0));
     let raw_h = item_count.max(1) as f32 * row_h + frame_pad * 2.0;
     let max_h = (viewport.bottom() - gap - (trigger.bottom() + gap)).max(row_h + frame_pad * 2.0);
     let menu_h = raw_h.min(max_h);
@@ -802,7 +810,7 @@ impl UpscaleCompareApp {
     }
 
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>, action: LoadAction) {
-        if paths.is_empty() || self.loading {
+        if paths.is_empty() || self.loading || self.picker_open {
             return;
         }
         self.error_message = None;
@@ -836,7 +844,29 @@ impl UpscaleCompareApp {
         self.submit_batch(action, paths);
     }
 
-    fn upload_single_decoded(&mut self, ctx: &egui::Context, img: DecodedImage) -> ImageEntry {
+    fn upload_single_decoded(&mut self, ctx: &egui::Context, mut img: DecodedImage) -> ImageEntry {
+        // Guarantee the uploaded texture and thumbnail keys can never collide with any existing
+        // session image, staged entry, thumbnail, or resident GPU texture.
+        let gpu_ids = GpuImageStore::all_image_ids(&self.render_state);
+        let collides = img.entry.id.trim().is_empty()
+            || self.state.images.iter().any(|e| e.id == img.entry.id)
+            || self.staged_entries.iter().any(|e| e.id == img.entry.id)
+            || self.thumbnails.contains_key(&img.entry.id)
+            || gpu_ids.iter().any(|id| id == &img.entry.id);
+        if collides {
+            let used = self
+                .state
+                .images
+                .iter()
+                .map(|e| e.id.as_str())
+                .chain(self.staged_entries.iter().map(|e| e.id.as_str()))
+                .chain(self.thumbnails.keys().map(String::as_str))
+                .chain(gpu_ids.iter().map(String::as_str));
+            img.entry.id = crate::loader::generate_unique_image_id(used);
+        } else {
+            crate::loader::advance_image_id_past(&img.entry.id);
+        }
+
         // Upload full-resolution pixels directly to GPU and drop CPU Vec<u8> immediately.
         GpuImageStore::upload_image(
             &self.render_state,
@@ -907,8 +937,12 @@ impl UpscaleCompareApp {
         GpuImageStore::touch_and_enforce_budget(&self.render_state, &pinned);
 
         for entry in visible {
-            if !GpuImageStore::has_image(&self.render_state, &entry.id)
-                && self.reloading_texture_ids.insert(entry.id.clone())
+            if !GpuImageStore::has_image_matching(
+                &self.render_state,
+                &entry.id,
+                entry.width,
+                entry.height,
+            ) && self.reloading_texture_ids.insert(entry.id.clone())
             {
                 let batch_id = self.alloc_batch_id();
                 self.loader.submit(LoadRequest {
@@ -942,7 +976,15 @@ impl UpscaleCompareApp {
                         uploads_this_frame += 1;
                     } else if self.reloading_texture_ids.contains(&image.entry.id) {
                         let id = image.entry.id.clone();
-                        if self.state.images.iter().any(|img| img.id == id) {
+                        if let Some(existing) =
+                            self.state.images.iter_mut().find(|img| img.id == id)
+                        {
+                            let dims_changed = existing.width != image.entry.width
+                                || existing.height != image.entry.height;
+                            existing.width = image.entry.width;
+                            existing.height = image.entry.height;
+                            existing.file_size = image.entry.file_size;
+                            existing.format = image.entry.format;
                             GpuImageStore::upload_image(
                                 &self.render_state,
                                 &image.entry.id,
@@ -950,6 +992,22 @@ impl UpscaleCompareApp {
                                 image.entry.height,
                                 &image.rgba,
                             );
+                            let thumb_image = egui::ColorImage::from_rgba_unmultiplied(
+                                [
+                                    image.thumbnail.width as usize,
+                                    image.thumbnail.height as usize,
+                                ],
+                                &image.thumbnail.rgba,
+                            );
+                            let handle = ctx.load_texture(
+                                format!("thumb-{}", image.entry.id),
+                                thumb_image,
+                                TextureOptions::LINEAR,
+                            );
+                            self.thumbnails.insert(image.entry.id.clone(), handle);
+                            if dims_changed {
+                                self.state.dirty_session = true;
+                            }
                             let pinned = self.active_pinned_ids();
                             GpuImageStore::touch_and_enforce_budget(&self.render_state, &pinned);
                             self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
@@ -988,6 +1046,7 @@ impl UpscaleCompareApp {
                                 let saved = self.pending_restore_session.take();
                                 if !entries.is_empty() {
                                     if let Some(saved) = saved {
+                                        let missing_files = entries.len() != saved.images.len();
                                         self.state.images = entries;
                                         self.state.metadata = saved.metadata;
                                         self.state.alignment_choices = crate::state::retain_choices(
@@ -995,12 +1054,13 @@ impl UpscaleCompareApp {
                                             &self.state.images,
                                         );
                                         let mut cfg = saved.config;
-                                        crate::state::normalize_side_slots(
+                                        crate::state::remap_config_slots_by_ids(
                                             &mut cfg,
-                                            self.state.images.len(),
+                                            &saved.images,
+                                            &self.state.images,
                                         );
                                         self.state.config = cfg;
-                                        self.state.dirty_session = false;
+                                        self.state.dirty_session = missing_files;
                                         self.sync_gpu_cache();
                                     }
                                 } else {
@@ -1651,10 +1711,23 @@ impl UpscaleCompareApp {
         // Dropdown menu for direct 2..=max_panes selection
         if self.open_pane_menu {
             let options_count = max_panes.saturating_sub(MIN_SIDE_PANES) + 1;
-            let menu_rect =
-                compute_pane_menu_rect(trigger_rect, options_count, ui.ctx().content_rect());
+            let mut max_option_label_w = 0.0f32;
+            for count in MIN_SIDE_PANES..=max_panes {
+                let w = ui
+                    .painter()
+                    .layout_no_wrap(format!("{count} panes"), font.clone(), TEXT_PRIMARY)
+                    .size()
+                    .x;
+                max_option_label_w = max_option_label_w.max(w);
+            }
+            let menu_rect = compute_pane_menu_rect(
+                trigger_rect,
+                max_option_label_w,
+                options_count,
+                ui.ctx().content_rect(),
+            );
             self.last_pane_menu_rect = Some(menu_rect);
-            let shell_w = (menu_rect.width() - 8.0).max(80.0);
+            let shell_w = (menu_rect.width() - 8.0).max(40.0);
             let menu_id = Id::new("side_pane_count_menu");
             let menu_was_sized = ui.ctx().memory(|m| m.area_rect(menu_id).is_some());
 
@@ -1692,11 +1765,8 @@ impl UpscaleCompareApp {
                                     .rect_filled(row_rect, CornerRadius::same(6), row_bg);
                                 let row_col = if is_selected { ACCENT } else { TEXT_PRIMARY };
                                 let label = format!("{count} panes");
-                                let row_galley = ui.painter().layout_no_wrap(
-                                    label,
-                                    font_semibold(12.0),
-                                    row_col,
-                                );
+                                let row_galley =
+                                    ui.painter().layout_no_wrap(label, font.clone(), row_col);
                                 ui.painter().galley(
                                     Pos2::new(
                                         row_rect.left() + 10.0,
@@ -2459,11 +2529,13 @@ impl UpscaleCompareApp {
                     vec![
                         ImageLayerDraw {
                             image_id: img_a.id.clone(),
+                            expected_size: [img_a.width, img_a.height],
                             transform: transform_a,
                             clip_rect: left_clip,
                         },
                         ImageLayerDraw {
                             image_id: img_b.id.clone(),
+                            expected_size: [img_b.width, img_b.height],
                             transform: transform_b,
                             clip_rect: right_clip,
                         },
@@ -2498,6 +2570,7 @@ impl UpscaleCompareApp {
                         );
                         side_layers.push(ImageLayerDraw {
                             image_id: img.id.clone(),
+                            expected_size: [img.width, img.height],
                             transform,
                             clip_rect,
                         });
@@ -2512,6 +2585,7 @@ impl UpscaleCompareApp {
                 physical_image_transform(self.state.config.view, panel, scale, dpr, panel_pos, 1.0);
             vec![ImageLayerDraw {
                 image_id: img_a.id.clone(),
+                expected_size: [img_a.width, img_a.height],
                 transform: transform_a,
                 clip_rect: stage_rect,
             }]
@@ -3343,6 +3417,7 @@ impl UpscaleCompareApp {
         if let Some(i) = picked_index {
             self.state.select_slot(slot, i);
             self.open_slot_menu = None;
+            ui.ctx().request_repaint();
         }
         if !menu_was_sized {
             ui.ctx().request_discard("slot menu sizing pass");
@@ -3987,7 +4062,8 @@ impl UpscaleCompareApp {
         // Keep Image Alignment visible in its usual position when 1 image is loaded, disabled
         // until a second image is added (matching Desktop WWW `.image-alignment:disabled`).
         if self.state.has_images() {
-            let alignment_enabled = !self.loading && self.state.can_compare();
+            let busy = self.loading || self.picker_open;
+            let alignment_enabled = !busy && self.state.can_compare();
             ui.add_space(14.0);
             ui.label(
                 RichText::new("Image Alignment")
@@ -4030,6 +4106,7 @@ impl UpscaleCompareApp {
             return;
         }
 
+        let busy = self.loading || self.picker_open;
         let images_snapshot = self.state.images.clone();
         let mut remove_idx = None;
         let mut replace_idx = None;
@@ -4123,7 +4200,7 @@ impl UpscaleCompareApp {
                                 "Replace",
                                 Vec2::new(replace_w, 30.0),
                                 10.5,
-                                !self.loading,
+                                !busy,
                             )
                             .clicked()
                             {
@@ -4131,14 +4208,9 @@ impl UpscaleCompareApp {
                             }
 
                             // Remove icon button (`width: 32px; min-height: 30px; <X size={16} />`)
-                            if icon_close_button_sized(
-                                ui,
-                                Vec2::new(32.0, 30.0),
-                                16.0,
-                                !self.loading,
-                            )
-                            .on_hover_text("Remove image")
-                            .clicked()
+                            if icon_close_button_sized(ui, Vec2::new(32.0, 30.0), 16.0, !busy)
+                                .on_hover_text("Remove image")
+                                .clicked()
                             {
                                 remove_idx = Some(idx);
                             }
@@ -4148,11 +4220,8 @@ impl UpscaleCompareApp {
         }
 
         if let Some(idx) = remove_idx {
-            if let Some(removed) = self.state.remove_image(idx) {
-                GpuImageStore::remove_image(&self.render_state, &removed.id);
-                self.thumbnails.remove(&removed.id);
-                self.reloading_texture_ids.remove(&removed.id);
-                self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
+            if self.state.remove_image(idx).is_some() {
+                self.sync_gpu_cache();
                 self.save_session_now();
                 // Removing the last image (1 -> 0) returns cleanly to the landing screen.
                 if self.state.images.is_empty() {
@@ -4211,12 +4280,13 @@ impl UpscaleCompareApp {
         let clear_w =
             measure_text_button_width(ui.painter(), "Clear comparison", font_semibold(12.0), 13.0);
 
+        let busy = self.loading || self.picker_open;
         ui.allocate_ui_with_layout(
             Vec2::new(inner_w, 36.0),
             Layout::right_to_left(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = 9.0;
-                let can_add = !self.loading && self.state.images.len() < MAX_IMAGES;
+                let can_add = !busy && self.state.images.len() < MAX_IMAGES;
                 if primary_icon_button(
                     ui,
                     Icon::ImagePlus,
@@ -4234,7 +4304,7 @@ impl UpscaleCompareApp {
                     ui,
                     "Replace all images",
                     Vec2::new(replace_all_w, 36.0),
-                    !self.loading,
+                    !busy,
                 )
                 .clicked()
                 {
@@ -4244,7 +4314,7 @@ impl UpscaleCompareApp {
                     ui,
                     "Clear comparison",
                     Vec2::new(clear_w, 36.0),
-                    !self.loading && !self.state.images.is_empty(),
+                    !busy && !self.state.images.is_empty(),
                 )
                 .clicked()
                 {
