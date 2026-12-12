@@ -846,3 +846,296 @@ fn swapping_1080p_and_4k_preserves_visual_size_and_recalculates_zoom_across_alig
     assert_eq!(fit_state.config.view.zoom, None);
     assert_eq!(fit_state.config.view.center, Point::new(1920.0, 1080.0));
 }
+
+#[test]
+fn side_by_side_pane_count_defaults_to_2_auto_populates_distinct_slots_and_preserves_assignments() {
+    use upscale_compare::model::{slot_label, SLOT_LABELS};
+
+    assert_eq!(
+        SLOT_LABELS,
+        ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
+    );
+    for (idx, expected) in SLOT_LABELS.iter().enumerate() {
+        assert_eq!(slot_label(idx), *expected);
+    }
+
+    let mut state = ComparisonState::default();
+    let ten: Vec<ImageEntry> = (1..=10)
+        .map(|i| make_entry(&format!("id_{i}"), &format!("shot_{i}.png"), 2560, 1440))
+        .collect();
+    state.replace_all(ten).unwrap();
+
+    // Split Screen never displays pane count selector and always compares A/B (2 panes).
+    assert_eq!(state.config.mode, CompareMode::Split);
+    assert!(!state.can_select_side_panes());
+    assert_eq!(state.active_pane_count(), 2);
+    assert!(!state.is_multi_pane_side());
+
+    // Switching to Side-by-Side defaults to 2 panes (preserving existing 2-pane default).
+    state.set_mode(CompareMode::Side);
+    assert!(state.can_select_side_panes());
+    assert_eq!(state.max_side_panes(), 10);
+    assert_eq!(state.active_pane_count(), 2);
+    assert!(!state.is_multi_pane_side());
+    assert_eq!(state.active_slots(), vec![0, 1]);
+
+    // Customize A=2, B=0, then grow 2 -> 4 -> 10: existing assignments stay intact and newly
+    // added slots auto-populate with distinct undisplayed images in loaded order.
+    state.select_slot(0, 2);
+    state.select_slot(1, 0);
+    assert_eq!(state.active_slots(), vec![2, 0]);
+
+    state.set_side_panes(4);
+    assert!(state.is_multi_pane_side());
+    assert_eq!(state.active_pane_count(), 4);
+    assert_eq!(state.active_slots(), vec![2, 0, 1, 3]);
+
+    state.set_side_panes(10);
+    assert_eq!(state.active_pane_count(), 10);
+    assert_eq!(state.active_slots(), vec![2, 0, 1, 3, 4, 5, 6, 7, 8, 9]);
+
+    // Users can freely change any slot (A..J) to any loaded image without mutating other slots.
+    state.select_slot(5, 0);
+    assert_eq!(state.active_slots(), vec![2, 0, 1, 3, 4, 0, 6, 7, 8, 9]);
+    state.select_slot(9, 2);
+    assert_eq!(state.active_slots(), vec![2, 0, 1, 3, 4, 0, 6, 7, 8, 2]);
+
+    // Decreasing panes preserves the leading slots and clamps cleanly.
+    state.set_side_panes(3);
+    assert_eq!(state.active_pane_count(), 3);
+    assert_eq!(state.active_slots(), vec![2, 0, 1]);
+
+    // Out-of-range counts clamp safely to 2..=loaded_count.
+    state.set_side_panes(1);
+    assert_eq!(state.active_pane_count(), 2);
+    state.set_side_panes(99);
+    assert_eq!(state.active_pane_count(), 10);
+}
+
+#[test]
+fn side_by_side_pane_count_clamps_on_delete_persists_across_mode_switches_and_resets_on_new_session(
+) {
+    let mut state = ComparisonState::default();
+    let five: Vec<ImageEntry> = (1..=5)
+        .map(|i| make_entry(&format!("img_{i}"), &format!("v{i}.png"), 1920, 1080))
+        .collect();
+    state.replace_all(five).unwrap();
+    state.set_mode(CompareMode::Side);
+    state.set_side_panes(5);
+    assert_eq!(state.active_pane_count(), 5);
+    assert_eq!(state.active_slots(), vec![0, 1, 2, 3, 4]);
+
+    // Switching to Split Screen compares A and B; returning to Side-by-Side restores 5 panes.
+    state.set_mode(CompareMode::Split);
+    assert!(!state.can_select_side_panes());
+    assert_eq!(state.active_pane_count(), 2);
+    assert_eq!(state.active_slots(), vec![0, 1]);
+
+    state.set_mode(CompareMode::Side);
+    assert_eq!(state.active_pane_count(), 5);
+    assert_eq!(state.active_slots(), vec![0, 1, 2, 3, 4]);
+
+    // Deleting an image clamps active pane count from 5 -> 4 while preserving surviving slots.
+    state.remove_image(2); // removes img_3
+    assert_eq!(state.images.len(), 4);
+    assert_eq!(state.active_pane_count(), 4);
+    let ids_4: Vec<&str> = state
+        .active_slots()
+        .iter()
+        .map(|&i| state.images[i].id.as_str())
+        .collect();
+    assert_eq!(ids_4, vec!["img_1", "img_2", "img_5", "img_4"]);
+
+    // Deleting down to 2 images clamps to 2 and hides pane selector.
+    state.remove_image(3);
+    state.remove_image(2);
+    assert_eq!(state.images.len(), 2);
+    assert_eq!(state.active_pane_count(), 2);
+    assert!(!state.can_select_side_panes());
+
+    // Deleting down to 1 image transitions to single-image view; 0 images to empty.
+    state.remove_image(1);
+    assert_eq!(state.active_pane_count(), 1);
+    assert!(!state.can_compare());
+    state.remove_image(0);
+    assert_eq!(state.active_pane_count(), 0);
+    assert!(!state.has_images());
+
+    // Starting a new session via replace_all resets pane count back to 2.
+    let six: Vec<ImageEntry> = (1..=6)
+        .map(|i| make_entry(&format!("n_{i}"), &format!("n{i}.png"), 1920, 1080))
+        .collect();
+    state.replace_all(six).unwrap();
+    state.set_mode(CompareMode::Side);
+    state.set_side_panes(6);
+    assert_eq!(state.active_pane_count(), 6);
+
+    let four: Vec<ImageEntry> = (1..=4)
+        .map(|i| make_entry(&format!("r_{i}"), &format!("r{i}.png"), 1920, 1080))
+        .collect();
+    state.replace_all(four).unwrap();
+    assert_eq!(state.config.side_panes, 2);
+    assert!(state.config.extra_selected.is_empty());
+    state.set_mode(CompareMode::Side);
+    assert_eq!(state.active_pane_count(), 2);
+
+    // Clear comparison resets pane count cleanly.
+    state.set_side_panes(4);
+    assert_eq!(state.active_pane_count(), 4);
+    state.clear();
+    assert_eq!(state.config.side_panes, 2);
+    assert!(state.config.extra_selected.is_empty());
+}
+
+#[test]
+fn multi_pane_slot_a_resolution_switch_keeps_all_other_panes_stationary_under_match_width_and_height(
+) {
+    use upscale_compare::geometry::{
+        panel_size_for_panes, physical_image_transform, scale_for, source_pixel_at_physical_coord,
+    };
+    use upscale_compare::model::Size;
+
+    let stage = Size::new(2560.0, 1200.0);
+    let dpr = 1.25;
+
+    for alignment in [AlignmentMode::Width, AlignmentMode::Height] {
+        let mut state = ComparisonState::default();
+        state
+            .replace_all(vec![
+                make_entry("a1440", "dlss_1440p.png", 2560, 1440),
+                make_entry("b1440", "fsr_1440p.png", 2560, 1440),
+                make_entry("c4k", "xess_4k.png", 3840, 2160),
+                make_entry("d1080", "taa_1080p.png", 1920, 1080),
+                make_entry("e5k", "native_5k.png", 5120, 2880),
+            ])
+            .unwrap();
+        state.set_mode(CompareMode::Side);
+        state.set_side_panes(4);
+        state.set_alignment(alignment);
+        state.set_zoom(Some(2.4));
+        let (target_u, target_v) = (0.64, 0.37);
+        state.config.view.center = Point::new(2560.0 * target_u, 1440.0 * target_v);
+
+        let panel = panel_size_for_panes(stage, CompareMode::Side, 4);
+        let g_before = state.active_multi_geometry().unwrap();
+        let s_before = scale_for(state.config.view, panel, g_before.bounds, dpr);
+        let before_scales: Vec<f64> = g_before
+            .relative_scales
+            .iter()
+            .map(|&rel| {
+                physical_image_transform(state.config.view, panel, s_before, dpr, Point::ZERO, rel)
+                    .phys_scale
+            })
+            .collect();
+
+        // Switch Slot A from 1440p (0) -> 5K (4).
+        state.select_slot(0, 4);
+        assert_eq!(state.active_slots(), vec![4, 1, 2, 3]);
+        assert!((state.config.view.zoom.unwrap() - 1.2).abs() < 1e-9);
+
+        let g_after = state.active_multi_geometry().unwrap();
+        let s_after = scale_for(state.config.view, panel, g_after.bounds, dpr);
+        let panel_center_phys = Point::new(panel.width * dpr / 2.0, panel.height * dpr / 2.0);
+
+        // Panes B (1440p), C (4K), and D (1080p) keep identical physical scale and normalized framing.
+        let other_dims = [(2560.0, 1440.0), (3840.0, 2160.0), (1920.0, 1080.0)];
+        for (offset, (w, h)) in other_dims.into_iter().enumerate() {
+            let pane_idx = offset + 1;
+            let tx_after = physical_image_transform(
+                state.config.view,
+                panel,
+                s_after,
+                dpr,
+                Point::ZERO,
+                g_after.relative_scales[pane_idx],
+            );
+            assert!(
+                (tx_after.phys_scale - before_scales[pane_idx]).abs() < 1e-9,
+                "pane {pane_idx} visual scale jumped under {alignment:?}"
+            );
+            let sampled = source_pixel_at_physical_coord(panel_center_phys, tx_after);
+            assert!(((sampled.x / w) - target_u).abs() < 1e-6);
+            assert!(((sampled.y / h) - target_v).abs() < 1e-6);
+        }
+    }
+}
+
+#[test]
+fn multi_pane_alignment_mismatch_triggers_once_when_third_pane_introduces_new_resolution() {
+    let mut state = ComparisonState::default();
+    state
+        .replace_all(vec![
+            make_entry("a", "a_1440p.png", 2560, 1440),
+            make_entry("b", "b_1440p.png", 2560, 1440),
+            make_entry("c", "c_4k.png", 3840, 2160),
+        ])
+        .unwrap();
+    state.set_mode(CompareMode::Side);
+    assert!(!state.should_prompt_alignment());
+
+    // Revealing Slot C (4K) triggers the once-per-session mismatch prompt on Slot 2 (C).
+    state.set_side_panes(3);
+    assert!(state.should_prompt_alignment());
+    let (slot, a, c) = state.first_mismatched_active_slot().unwrap();
+    assert_eq!(slot, 2);
+    assert_eq!(a.id, "a");
+    assert_eq!(c.id, "c");
+
+    state.set_alignment(AlignmentMode::Width);
+    assert!(!state.should_prompt_alignment());
+    assert_eq!(state.active_alignment(), AlignmentMode::Width);
+}
+
+#[test]
+fn multi_pane_session_round_trip_and_legacy_session_backwards_compatibility() {
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "upscale-compare-multipane-session-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let session_file = tmp_dir.join("session.json");
+
+    // 1) 6-pane Side-by-Side session persists and restores exact pane count and slot assignments.
+    let mut state = ComparisonState::default();
+    let entries: Vec<ImageEntry> = (1..=8)
+        .map(|i| make_entry(&format!("s_{i}"), &format!("shot_{i}.png"), 2560, 1440))
+        .collect();
+    state.replace_all(entries).unwrap();
+    state.set_mode(CompareMode::Side);
+    state.set_side_panes(6);
+    state.select_slot(4, 7);
+    let saved = SavedSession::new(
+        state.images.clone(),
+        state.config.clone(),
+        state.metadata.clone(),
+        state.alignment_choices.clone(),
+    );
+    save_session_to(&session_file, &saved).unwrap();
+
+    let restored = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored.config.mode, CompareMode::Side);
+    assert_eq!(restored.config.side_panes, 6);
+    assert_eq!(restored.config.selected, [0, 1]);
+    assert_eq!(restored.config.extra_selected, vec![2, 3, 7, 5]);
+
+    // 2) Legacy session JSON without `side_panes` or `extra_selected` loads cleanly with default 2 panes.
+    let mut legacy_val: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&session_file).unwrap()).unwrap();
+    let cfg_obj = legacy_val
+        .get_mut("config")
+        .and_then(|v| v.as_object_mut())
+        .unwrap();
+    cfg_obj.remove("side_panes");
+    cfg_obj.remove("extra_selected");
+    std::fs::write(
+        &session_file,
+        serde_json::to_string_pretty(&legacy_val).unwrap(),
+    )
+    .unwrap();
+
+    let restored_legacy = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored_legacy.config.side_panes, 2);
+    assert!(restored_legacy.config.extra_selected.is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

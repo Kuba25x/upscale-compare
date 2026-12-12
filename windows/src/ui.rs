@@ -1,10 +1,13 @@
-use crate::geometry::{interpolate_divider, panel_size_for, physical_image_transform, scale_for};
+use crate::geometry::{
+    interpolate_divider, panel_size_for_panes, physical_image_transform, scale_for,
+    side_pane_bounds_x, side_pane_index_at_x,
+};
 use crate::icons::{draw_brand_mark, draw_icon, draw_icon_with_stroke, Icon};
 use crate::loader::{BackgroundLoader, DecodedImage, LoadAction, LoadEvent, LoadRequest};
 use crate::model::{
-    format_bytes, format_physical_zoom, sanitize_text, AlignmentMode, CompareMode,
+    format_bytes, format_physical_zoom, sanitize_text, slot_label, AlignmentMode, CompareMode,
     ComparisonMetadata, ImageEntry, Point, Size, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IMAGES,
-    MAX_LABEL_CHARS, MAX_PIXELS, ZOOM_PRESETS,
+    MAX_LABEL_CHARS, MAX_PIXELS, MIN_SIDE_PANES, ZOOM_PRESETS,
 };
 use crate::renderer::{
     BackdropStageSlot, ComparisonPaintCallback, FullUiBackdropBlurCallback, GpuImageStore,
@@ -118,6 +121,120 @@ const SLOT_B_BORDER: Color32 = Color32::from_rgb(0x47, 0x4f, 0x70);
 const SLOT_B_TEXT: Color32 = Color32::from_rgb(0xbc, 0xca, 0xfa);
 const BADGE_B_BG: Color32 = Color32::from_rgba_premultiplied(23, 25, 32, 32);
 const BADGE_B_TEXT: Color32 = Color32::from_rgb(0xc1, 0xce, 0xff);
+
+#[derive(Debug, Clone, Copy)]
+struct SlotPalette {
+    slot_bg: Color32,
+    slot_border: Color32,
+    slot_text: Color32,
+    menu_selected_bg: Color32,
+    menu_selected_text: Color32,
+    overlay_chip_bg: Color32,
+    overlay_chip_text: Color32,
+}
+
+fn slot_badge_palette(slot: usize) -> SlotPalette {
+    match slot {
+        0 => SlotPalette {
+            slot_bg: SLOT_A_BG,
+            slot_border: SLOT_A_BORDER,
+            slot_text: SLOT_A_TEXT,
+            menu_selected_bg: BG_TOOLBAR_SELECTED,
+            menu_selected_text: ACCENT,
+            overlay_chip_bg: BADGE_A_BG,
+            overlay_chip_text: BADGE_A_TEXT,
+        },
+        1 => SlotPalette {
+            slot_bg: SLOT_B_BG,
+            slot_border: SLOT_B_BORDER,
+            slot_text: SLOT_B_TEXT,
+            menu_selected_bg: SLOT_B_BG,
+            menu_selected_text: SLOT_B_TEXT,
+            overlay_chip_bg: BADGE_B_BG,
+            overlay_chip_text: BADGE_B_TEXT,
+        },
+        2 => SlotPalette {
+            // C: Warm Amber
+            slot_bg: Color32::from_rgb(0x35, 0x2c, 0x1e),
+            slot_border: Color32::from_rgb(0x69, 0x56, 0x37),
+            slot_text: Color32::from_rgb(0xf0, 0xd3, 0x99),
+            menu_selected_bg: Color32::from_rgb(0x35, 0x2c, 0x1e),
+            menu_selected_text: Color32::from_rgb(0xf0, 0xd3, 0x99),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(36, 30, 20, 42),
+            overlay_chip_text: Color32::from_rgb(0xf4, 0xd8, 0xa2),
+        },
+        3 => SlotPalette {
+            // D: Rose
+            slot_bg: Color32::from_rgb(0x38, 0x24, 0x2b),
+            slot_border: Color32::from_rgb(0x6e, 0x44, 0x53),
+            slot_text: Color32::from_rgb(0xf4, 0xb8, 0xcb),
+            menu_selected_bg: Color32::from_rgb(0x38, 0x24, 0x2b),
+            menu_selected_text: Color32::from_rgb(0xf4, 0xb8, 0xcb),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(38, 24, 29, 42),
+            overlay_chip_text: Color32::from_rgb(0xf8, 0xc0, 0xd2),
+        },
+        4 => SlotPalette {
+            // E: Teal
+            slot_bg: Color32::from_rgb(0x1e, 0x31, 0x33),
+            slot_border: Color32::from_rgb(0x3c, 0x62, 0x66),
+            slot_text: Color32::from_rgb(0x9d, 0xe3, 0xe6),
+            menu_selected_bg: Color32::from_rgb(0x1e, 0x31, 0x33),
+            menu_selected_text: Color32::from_rgb(0x9d, 0xe3, 0xe6),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(20, 34, 36, 42),
+            overlay_chip_text: Color32::from_rgb(0xa8, 0xe9, 0xec),
+        },
+        5 => SlotPalette {
+            // F: Violet
+            slot_bg: Color32::from_rgb(0x2e, 0x24, 0x3a),
+            slot_border: Color32::from_rgb(0x5a, 0x45, 0x73),
+            slot_text: Color32::from_rgb(0xd4, 0xbd, 0xf5),
+            menu_selected_bg: Color32::from_rgb(0x2e, 0x24, 0x3a),
+            menu_selected_text: Color32::from_rgb(0xd4, 0xbd, 0xf5),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(32, 25, 40, 42),
+            overlay_chip_text: Color32::from_rgb(0xdc, 0xc6, 0xfa),
+        },
+        6 => SlotPalette {
+            // G: Peach
+            slot_bg: Color32::from_rgb(0x36, 0x28, 0x20),
+            slot_border: Color32::from_rgb(0x6b, 0x4c, 0x3b),
+            slot_text: Color32::from_rgb(0xf2, 0xc4, 0xa6),
+            menu_selected_bg: Color32::from_rgb(0x36, 0x28, 0x20),
+            menu_selected_text: Color32::from_rgb(0xf2, 0xc4, 0xa6),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(38, 28, 22, 42),
+            overlay_chip_text: Color32::from_rgb(0xf6, 0xcb, 0xaf),
+        },
+        7 => SlotPalette {
+            // H: Sky
+            slot_bg: Color32::from_rgb(0x20, 0x2d, 0x3b),
+            slot_border: Color32::from_rgb(0x3f, 0x5a, 0x75),
+            slot_text: Color32::from_rgb(0xa8, 0xd4, 0xf8),
+            menu_selected_bg: Color32::from_rgb(0x20, 0x2d, 0x3b),
+            menu_selected_text: Color32::from_rgb(0xa8, 0xd4, 0xf8),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(22, 31, 41, 42),
+            overlay_chip_text: Color32::from_rgb(0xb2, 0xdc, 0xfc),
+        },
+        8 => SlotPalette {
+            // I: Mint
+            slot_bg: Color32::from_rgb(0x22, 0x33, 0x29),
+            slot_border: Color32::from_rgb(0x42, 0x66, 0x52),
+            slot_text: Color32::from_rgb(0xa7, 0xe8, 0xc3),
+            menu_selected_bg: Color32::from_rgb(0x22, 0x33, 0x29),
+            menu_selected_text: Color32::from_rgb(0xa7, 0xe8, 0xc3),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(23, 35, 28, 42),
+            overlay_chip_text: Color32::from_rgb(0xb2, 0xee, 0xcc),
+        },
+        _ => SlotPalette {
+            // J: Silver
+            slot_bg: Color32::from_rgb(0x2a, 0x2d, 0x35),
+            slot_border: Color32::from_rgb(0x51, 0x57, 0x66),
+            slot_text: Color32::from_rgb(0xcf, 0xd5, 0xe2),
+            menu_selected_bg: Color32::from_rgb(0x2a, 0x2d, 0x35),
+            menu_selected_text: Color32::from_rgb(0xcf, 0xd5, 0xe2),
+            overlay_chip_bg: Color32::from_rgba_premultiplied(30, 32, 38, 42),
+            overlay_chip_text: Color32::from_rgb(0xd8, 0xde, 0xeb),
+        },
+    }
+}
 
 const TOAST_ERR_BG: Color32 = Color32::from_rgb(0x34, 0x22, 0x1f);
 const TOAST_ERR_BORDER: Color32 = Color32::from_rgb(0x71, 0x47, 0x3e);
@@ -251,6 +368,190 @@ pub fn compute_inline_editor_width(
     }
 }
 
+/// Adaptive display density for the Side-by-Side pane-count control in the header so it never
+/// crowds or overlaps the centered `Upscale Compare` brand on any window width.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PaneSelectorTier {
+    /// `PANES` eyebrow + `[ − | N panes ▾ | + ]`
+    EyebrowAndFull,
+    /// `[ − | N panes ▾ | + ]`
+    FullNoEyebrow,
+    /// `[ − | N ▾ | + ]`
+    CompactStepper,
+    /// `[ N ▾ ]`
+    DropdownOnly,
+    /// Window is too narrow to place beside the centered brand safely.
+    Hidden,
+}
+
+/// Chooses the richest pane-count selector variant that fits strictly to the left of the centered
+/// brand with comfortable breathing room (`available_width = brand_left - 14.0 - (mode_right + 12.0)`).
+pub fn compute_pane_selector_tier(available_width: f32) -> PaneSelectorTier {
+    if available_width >= 216.0 {
+        PaneSelectorTier::EyebrowAndFull
+    } else if available_width >= 152.0 {
+        PaneSelectorTier::FullNoEyebrow
+    } else if available_width >= 112.0 {
+        PaneSelectorTier::CompactStepper
+    } else if available_width >= 54.0 {
+        PaneSelectorTier::DropdownOnly
+    } else {
+        PaneSelectorTier::Hidden
+    }
+}
+
+/// Computes the anchored dropdown rectangle below the header pane-count trigger, clamped within
+/// `6px` of viewport edges.
+pub fn compute_pane_menu_rect(trigger: Rect, item_count: usize, viewport: Rect) -> Rect {
+    let gap = 6.0f32;
+    let frame_pad = 4.0f32;
+    let row_h = 30.0f32;
+    let menu_w = trigger
+        .width()
+        .max(116.0)
+        .min((viewport.width() - gap * 2.0).max(96.0));
+    let raw_h = item_count.max(1) as f32 * row_h + frame_pad * 2.0;
+    let max_h = (viewport.bottom() - gap - (trigger.bottom() + gap)).max(row_h + frame_pad * 2.0);
+    let menu_h = raw_h.min(max_h);
+    let min_x = viewport.left() + gap;
+    let max_x = (viewport.right() - gap - menu_w).max(min_x);
+    let left = trigger.left().clamp(min_x, max_x);
+    let top =
+        (trigger.bottom() + gap).min((viewport.bottom() - gap - menu_h).max(viewport.top() + gap));
+    Rect::from_min_size(Pos2::new(left, top), Vec2::new(menu_w, menu_h))
+}
+
+/// Non-overlapping layout rectangles for a single column in the 3–10 pane bottom slot bar.
+/// Guarantees that the letter badge, dropdown trigger, and rename pencil button all remain
+/// strictly inside `col_rect` and clickable even at 10 panes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MultiSlotLayout {
+    pub badge_rect: Rect,
+    pub trigger_rect: Rect,
+    pub pencil_rect: Rect,
+    pub top_row: Rect,
+    pub max_label_width: f32,
+    pub chevron_size: f32,
+    pub badge_font_size: f32,
+    pub info_left: f32,
+    pub info_max_width: f32,
+}
+
+pub fn compute_multi_slot_layout(col_rect: Rect, measured_label_width: f32) -> MultiSlotLayout {
+    let w = col_rect.width().max(1.0);
+    let (pad_x, badge_size, badge_gap, pencil_w, pencil_gap, chevron_size, badge_font_size) =
+        if w >= 210.0 {
+            (12.0f32, 26.0f32, 8.0f32, 24.0f32, 3.0f32, 13.0f32, 11.0f32)
+        } else if w >= 130.0 {
+            (8.0f32, 24.0f32, 6.0f32, 22.0f32, 2.0f32, 12.0f32, 10.5f32)
+        } else if w >= 66.0 {
+            (4.0f32, 20.0f32, 4.0f32, 20.0f32, 2.0f32, 11.0f32, 10.0f32)
+        } else {
+            // Ultra-narrow fallback: proportionally fit badge, chevron trigger, and pencil inside col_rect.
+            let pad = 2.0f32.min(w * 0.04);
+            let inner = (w - pad * 2.0).max(12.0);
+            let b = (inner * 0.30).clamp(12.0, 18.0);
+            let p = (inner * 0.30).clamp(12.0, 18.0);
+            (pad, b, 2.0f32, p, 1.0f32, 10.0f32, 9.0f32)
+        };
+
+    let inner_left = col_rect.left() + pad_x;
+    let inner_right = (col_rect.right() - pad_x).max(inner_left + 1.0);
+    let top_y = col_rect.top() + 9.0;
+    let row_h = 29.0f32;
+
+    let badge_y = top_y + (row_h - badge_size) * 0.5;
+    let badge_rect = Rect::from_min_size(Pos2::new(inner_left, badge_y), Vec2::splat(badge_size));
+
+    let fields_left = (badge_rect.right() + badge_gap).min(inner_right);
+    let top_row = Rect::from_min_max(
+        Pos2::new(fields_left, top_y),
+        Pos2::new(inner_right, top_y + row_h),
+    );
+
+    let max_trigger_w = (top_row.width() - pencil_w - pencil_gap).max(chevron_size + 4.0);
+    let trigger_chrome = 2.0 + 3.0 + chevron_size + 2.0;
+    let max_label_width = (max_trigger_w - trigger_chrome).max(0.0);
+    let desired_trigger_w = if max_label_width >= 8.0 {
+        (2.0 + measured_label_width.min(max_label_width) + 3.0 + chevron_size + 2.0)
+            .clamp(chevron_size + 6.0, max_trigger_w)
+    } else {
+        max_trigger_w
+    };
+    let trigger_w =
+        desired_trigger_w.min((inner_right - fields_left - pencil_w - pencil_gap).max(1.0));
+    let trigger_rect = Rect::from_min_size(top_row.min, Vec2::new(trigger_w, row_h));
+
+    let pencil_left =
+        (trigger_rect.right() + pencil_gap).min((inner_right - pencil_w).max(trigger_rect.right()));
+    let pencil_right = (pencil_left + pencil_w).min(inner_right);
+    let pencil_rect = Rect::from_min_max(
+        Pos2::new(pencil_left, top_y),
+        Pos2::new(pencil_right.max(pencil_left + 1.0), top_y + row_h),
+    );
+
+    // On narrower columns (< 160px), align metadata flush with inner_left below the badge so it
+    // gets the full column width instead of being squeezed behind the badge.
+    let (info_left, info_max_width) = if w >= 160.0 {
+        (fields_left, (inner_right - fields_left).max(1.0))
+    } else {
+        (inner_left, (inner_right - inner_left).max(1.0))
+    };
+
+    MultiSlotLayout {
+        badge_rect,
+        trigger_rect,
+        pencil_rect,
+        top_row,
+        max_label_width,
+        chevron_size,
+        badge_font_size,
+        info_left,
+        info_max_width,
+    }
+}
+
+/// Computes an elevated floating inline-editor rectangle for narrow multi-pane columns so
+/// renaming stays comfortable and never clips past viewport edges even on Slot J at 10 panes.
+pub fn compute_floating_inline_editor_rect(
+    top_row: Rect,
+    full_label_width: f32,
+    viewport: Rect,
+) -> Rect {
+    let margin = 6.0f32;
+    let max_w = (viewport.width() - margin * 2.0).max(120.0);
+    let desired_w = (full_label_width + 22.0).clamp(220.0, max_w);
+    let min_x = viewport.left() + margin;
+    let max_x = (viewport.right() - margin - desired_w).max(min_x);
+    let left = top_row.left().clamp(min_x, max_x);
+    Rect::from_min_size(Pos2::new(left, top_row.top()), Vec2::new(desired_w, 29.0))
+}
+
+/// Computes the top-left overlay badge rectangle inside a single multi-pane stage column (`3..=10`
+/// panes), guaranteeing the badge never exceeds its pane bounds. Returns `(rect, show_label)`.
+pub fn compute_pane_overlay_badge_layout(pane_rect: Rect, text_width: f32) -> (Rect, bool) {
+    let pad_x = if pane_rect.width() >= 180.0 {
+        10.0
+    } else {
+        6.0
+    };
+    let pad_y = 12.0;
+    let max_w = (pane_rect.width() - pad_x * 2.0).max(24.0);
+    let badge_h = 30.0f32;
+    let show_label = max_w >= 54.0;
+    let badge_w = if show_label {
+        let max_text_w = (max_w - 44.0).max(8.0);
+        (5.0 + 21.0 + 8.0 + text_width.min(max_text_w) + 10.0).min(max_w)
+    } else {
+        31.0f32.min(max_w)
+    };
+    let rect = Rect::from_min_size(
+        Pos2::new(pane_rect.left() + pad_x, pane_rect.top() + pad_y),
+        Vec2::new(badge_w, badge_h),
+    );
+    (rect, show_label)
+}
+
 /// Returns `(fill, top_inset_highlight)` for the landing-screen `Open Images` hero button.
 ///
 /// Resting and hovered states preserve the exact CSS `.upload-hero` fill and `0 1px 0 #d2f7b645 inset`
@@ -324,6 +625,7 @@ struct InlineRename {
     image_index: usize,
     draft: String,
     width: f32,
+    floating: bool,
     just_opened: bool,
 }
 
@@ -362,6 +664,8 @@ pub struct UpscaleCompareApp {
     open_slot_menu: Option<usize>,
     slot_menu_just_opened: bool,
     last_slot_menu_rect: Option<Rect>,
+    open_pane_menu: bool,
+    last_pane_menu_rect: Option<Rect>,
     divider_drag: Option<DividerDrag>,
     desired_pan_cursor: PanCursor,
     fullscreen: bool,
@@ -415,6 +719,8 @@ impl UpscaleCompareApp {
             open_slot_menu: None,
             slot_menu_just_opened: false,
             last_slot_menu_rect: None,
+            open_pane_menu: false,
+            last_pane_menu_rect: None,
             divider_drag: None,
             desired_pan_cursor: PanCursor::Default,
             fullscreen: false,
@@ -556,12 +862,13 @@ impl UpscaleCompareApp {
     }
 
     fn active_pinned_ids(&self) -> Vec<String> {
-        let mut pinned = Vec::with_capacity(2);
-        if let Some(a) = self.state.active_image_a() {
-            pinned.push(a.id.clone());
-        }
-        if let Some((_, b)) = self.state.active_pair() {
-            pinned.push(b.id.clone());
+        let mut pinned = Vec::with_capacity(self.state.active_pane_count());
+        for idx in self.state.active_slots() {
+            if let Some(img) = self.state.images.get(idx) {
+                if !pinned.contains(&img.id) {
+                    pinned.push(img.id.clone());
+                }
+            }
         }
         pinned
     }
@@ -584,12 +891,14 @@ impl UpscaleCompareApp {
         if self.loading {
             return;
         }
-        let mut visible: Vec<ImageEntry> = Vec::with_capacity(2);
-        if let Some(a) = self.state.active_image_a() {
-            visible.push(a.clone());
-        }
-        if let Some((_, b)) = self.state.active_pair() {
-            visible.push(b.clone());
+        let mut visible: Vec<ImageEntry> = Vec::with_capacity(self.state.active_pane_count());
+        let mut seen = HashSet::new();
+        for idx in self.state.active_slots() {
+            if let Some(img) = self.state.images.get(idx) {
+                if seen.insert(img.id.clone()) {
+                    visible.push(img.clone());
+                }
+            }
         }
         if visible.is_empty() {
             return;
@@ -686,14 +995,10 @@ impl UpscaleCompareApp {
                                             &self.state.images,
                                         );
                                         let mut cfg = saved.config;
-                                        if self.state.images.len() == 1 {
-                                            cfg.selected = [0, 0];
-                                        } else if cfg.selected[0] >= self.state.images.len()
-                                            || cfg.selected[1] >= self.state.images.len()
-                                            || cfg.selected[0] == cfg.selected[1]
-                                        {
-                                            cfg.selected = [0, 1];
-                                        }
+                                        crate::state::normalize_side_slots(
+                                            &mut cfg,
+                                            self.state.images.len(),
+                                        );
                                         self.state.config = cfg;
                                         self.state.dirty_session = false;
                                         self.sync_gpu_cache();
@@ -713,6 +1018,8 @@ impl UpscaleCompareApp {
                                 } else {
                                     self.inline_rename = None;
                                     self.open_slot_menu = None;
+                                    self.open_pane_menu = false;
+                                    self.last_pane_menu_rect = None;
                                     self.sync_gpu_cache();
                                     self.save_session_now();
                                 }
@@ -828,6 +1135,11 @@ impl UpscaleCompareApp {
                 self.open_slot_menu = None;
                 return;
             }
+            if self.open_pane_menu {
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
+                return;
+            }
             if let Some(modal) = self.modal.clone() {
                 match modal {
                     ActiveModal::ManageImages => self.close_manage_images(),
@@ -873,7 +1185,8 @@ impl UpscaleCompareApp {
             self.last_stage_rect.width() as f64,
             self.last_stage_rect.height() as f64,
         );
-        let panel = panel_size_for(stage_size, effective_mode);
+        let panel =
+            panel_size_for_panes(stage_size, effective_mode, self.state.active_pane_count());
 
         let mut actions = Vec::new();
         ctx.input(|i| {
@@ -939,7 +1252,13 @@ impl UpscaleCompareApp {
                 Shortcut::Fit => self.state.set_zoom(None),
                 Shortcut::Zoom(z) => self.state.set_zoom(Some(z)),
                 Shortcut::ZoomStep(f) => self.state.step_zoom(f, panel, dpr),
-                Shortcut::Mode(m) => self.state.set_mode(m),
+                Shortcut::Mode(m) => {
+                    self.open_pane_menu = false;
+                    self.last_pane_menu_rect = None;
+                    self.open_slot_menu = None;
+                    self.inline_rename = None;
+                    self.state.set_mode(m);
+                }
                 Shortcut::Swap => self.state.swap(),
                 Shortcut::Fullscreen => self.toggle_fullscreen(ctx),
                 Shortcut::Help => self.modal = Some(ActiveModal::Help),
@@ -972,6 +1291,10 @@ impl UpscaleCompareApp {
     }
 
     fn render_header(&mut self, ctx: &egui::Context) {
+        if !self.state.can_select_side_panes() {
+            self.open_pane_menu = false;
+            self.last_pane_menu_rect = None;
+        }
         let has_images = self.state.has_images();
         let can_compare = self.state.can_compare();
         let screen = ctx.content_rect();
@@ -1000,7 +1323,16 @@ impl UpscaleCompareApp {
                     Stroke::new(1.0_f32, BORDER_DEFAULT),
                 );
 
-                // Left: MODE eyebrow + compact 38px-tall Segmented control
+                // Measure centered Brand mark + "Upscale Compare" first so left controls never collide.
+                let brand_galley = ui.painter().layout_no_wrap(
+                    "Upscale Compare".to_string(),
+                    font_semibold(title_font_size),
+                    TEXT_PRIMARY,
+                );
+                let brand_total_w = 19.0 + 9.0 + brand_galley.size().x;
+                let brand_left = rect.center().x - brand_total_w * 0.5;
+
+                // Left: MODE eyebrow + compact 38px-tall Segmented control + optional Side-by-Side pane count selector
                 if has_images {
                     let cy = rect.center().y;
                     let eyebrow_w = draw_tracked_text(
@@ -1012,17 +1344,21 @@ impl UpscaleCompareApp {
                         1.8,
                     );
                     let seg_left = rect.left() + eyebrow_w + 12.0;
-                    self.render_mode_segmented(ui, seg_left, cy, btn_font_size, can_compare);
+                    let seg_right =
+                        self.render_mode_segmented(ui, seg_left, cy, btn_font_size, can_compare);
+
+                    if self.state.can_select_side_panes() {
+                        self.render_pane_count_selector(
+                            ui,
+                            seg_right + 14.0,
+                            brand_left - 14.0,
+                            cy,
+                            btn_font_size,
+                        );
+                    }
                 }
 
-                // Center: Brand mark + "Upscale Compare" measured dynamically for exact centering
-                let brand_galley = ui.painter().layout_no_wrap(
-                    "Upscale Compare".to_string(),
-                    font_semibold(title_font_size),
-                    TEXT_PRIMARY,
-                );
-                let brand_total_w = 19.0 + 9.0 + brand_galley.size().x;
-                let brand_left = rect.center().x - brand_total_w * 0.5;
+                // Center: Brand mark + "Upscale Compare" centered strictly as a single group
                 let mark_rect = Rect::from_center_size(
                     Pos2::new(brand_left + 9.5, rect.center().y),
                     Vec2::splat(19.0),
@@ -1063,10 +1399,352 @@ impl UpscaleCompareApp {
                     .clicked()
                     {
                         self.open_slot_menu = None;
+                        self.open_pane_menu = false;
+                        self.last_pane_menu_rect = None;
                         self.modal = Some(ActiveModal::ManageImages);
                     }
                 }
             });
+    }
+
+    fn render_pane_count_selector(
+        &mut self,
+        ui: &mut Ui,
+        left_x: f32,
+        max_right_x: f32,
+        center_y: f32,
+        font_size: f32,
+    ) {
+        let available_w = (max_right_x - left_x).max(0.0);
+        let tier = compute_pane_selector_tier(available_w);
+        if tier == PaneSelectorTier::Hidden {
+            self.open_pane_menu = false;
+            self.last_pane_menu_rect = None;
+            return;
+        }
+
+        let current = self.state.active_pane_count();
+        let max_panes = self.state.max_side_panes();
+        let can_dec = current > MIN_SIDE_PANES;
+        let can_inc = current < max_panes;
+
+        let mut cursor_x = left_x;
+        if tier == PaneSelectorTier::EyebrowAndFull {
+            let eyebrow_w = draw_tracked_text(
+                ui.painter(),
+                Pos2::new(cursor_x, center_y),
+                "PANES",
+                font_semibold(9.0),
+                TEXT_EYEBROW,
+                1.8,
+            );
+            cursor_x += eyebrow_w + 10.0;
+        }
+
+        let show_stepper = !matches!(tier, PaneSelectorTier::DropdownOnly);
+        let full_label = matches!(
+            tier,
+            PaneSelectorTier::EyebrowAndFull | PaneSelectorTier::FullNoEyebrow
+        );
+        let count_text = if full_label {
+            format!("{current} panes")
+        } else {
+            format!("{current}")
+        };
+        let font = font_semibold(font_size);
+        let max_text_sample = if full_label { "10 panes" } else { "10" };
+        let count_text_w = ui
+            .painter()
+            .layout_no_wrap(max_text_sample.to_string(), font.clone(), TEXT_ACTIVE_SEG)
+            .size()
+            .x;
+        let center_w = (8.0 + count_text_w + 5.0 + 12.0 + 7.0).ceil();
+        let step_w = 26.0f32;
+        let frame_inset = 4.0f32;
+        let gap = 2.0f32;
+        let btn_h = 30.0f32;
+        let pill_w = if show_stepper {
+            step_w + gap + center_w + gap + step_w + frame_inset * 2.0
+        } else {
+            center_w + frame_inset * 2.0
+        };
+        let pill_h = btn_h + frame_inset * 2.0;
+        let pill_rect = Rect::from_min_size(
+            Pos2::new(cursor_x, center_y - pill_h * 0.5),
+            Vec2::new(pill_w, pill_h),
+        );
+
+        ui.painter().rect(
+            pill_rect,
+            CornerRadius::same(7),
+            BG_SEGMENTED,
+            Stroke::new(1.0_f32, BORDER_SEGMENTED),
+            StrokeKind::Inside,
+        );
+
+        let mut inner_x = pill_rect.left() + frame_inset;
+        let mut next_panes: Option<usize> = None;
+
+        // Decrement button (−)
+        if show_stepper {
+            let dec_rect = Rect::from_min_size(
+                Pos2::new(inner_x, pill_rect.top() + frame_inset),
+                Vec2::new(step_w, btn_h),
+            );
+            inner_x += step_w + gap;
+            let dec_resp = ui
+                .allocate_rect(
+                    dec_rect,
+                    if can_dec {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                )
+                .on_hover_text("Fewer side-by-side panes");
+            if can_dec && dec_resp.hovered() {
+                ui.painter()
+                    .rect_filled(dec_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let dec_col = if !can_dec {
+                dim_color_over(TEXT_INACTIVE_SEG, BG_SEGMENTED, 0.35)
+            } else if dec_resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_INACTIVE_SEG
+            };
+            draw_icon(
+                ui.painter(),
+                Rect::from_center_size(dec_rect.center(), Vec2::splat(13.0)),
+                Icon::Minus,
+                dec_col,
+            );
+            if can_dec && dec_resp.clicked() {
+                next_panes = Some(current - 1);
+            }
+        }
+
+        // Center count dropdown trigger (`N panes ▾` or `N ▾`)
+        let trigger_rect = Rect::from_min_size(
+            Pos2::new(inner_x, pill_rect.top() + frame_inset),
+            Vec2::new(center_w, btn_h),
+        );
+        inner_x += center_w + gap;
+        let trigger_resp = ui
+            .allocate_rect(trigger_rect, Sense::click())
+            .on_hover_text(format!(
+                "Choose side-by-side panes ({MIN_SIDE_PANES}–{max_panes})"
+            ));
+        let trigger_active = self.open_pane_menu || current > MIN_SIDE_PANES;
+        let trigger_bg = if trigger_active {
+            if trigger_resp.hovered() {
+                BG_TOOLBAR_SELECTED
+            } else {
+                BG_SEGMENTED_ACTIVE
+            }
+        } else if trigger_resp.hovered() {
+            BG_BUTTON_HOVER
+        } else {
+            Color32::TRANSPARENT
+        };
+        let trigger_border = if trigger_active {
+            Stroke::new(1.0_f32, BORDER_SEGMENTED_ACTIVE)
+        } else if trigger_resp.hovered() {
+            Stroke::new(1.0_f32, BORDER_HOVER)
+        } else {
+            Stroke::NONE
+        };
+        ui.painter().rect(
+            trigger_rect,
+            CornerRadius::same(6),
+            trigger_bg,
+            trigger_border,
+            StrokeKind::Inside,
+        );
+        let text_col = if trigger_active {
+            ACCENT
+        } else if trigger_resp.hovered() {
+            TEXT_PRIMARY
+        } else {
+            TEXT_ACTIVE_SEG
+        };
+        let galley = ui
+            .painter()
+            .layout_no_wrap(count_text, font.clone(), text_col);
+        let content_w = galley.size().x + 5.0 + 12.0;
+        let content_left = trigger_rect.center().x - content_w * 0.5;
+        let text_w = galley.size().x;
+        ui.painter().galley(
+            Pos2::new(
+                content_left,
+                trigger_rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            text_col,
+        );
+        draw_icon(
+            ui.painter(),
+            Rect::from_center_size(
+                Pos2::new(content_left + text_w + 5.0 + 6.0, trigger_rect.center().y),
+                Vec2::splat(12.0),
+            ),
+            Icon::ChevronDown,
+            if trigger_active {
+                ACCENT
+            } else if trigger_resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_MUTED
+            },
+        );
+        if trigger_resp.hovered() {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if trigger_resp.clicked() {
+            self.open_slot_menu = None;
+            self.open_pane_menu = !self.open_pane_menu;
+            if !self.open_pane_menu {
+                self.last_pane_menu_rect = None;
+            }
+        }
+
+        // Increment button (+)
+        if show_stepper {
+            let inc_rect = Rect::from_min_size(
+                Pos2::new(inner_x, pill_rect.top() + frame_inset),
+                Vec2::new(step_w, btn_h),
+            );
+            let inc_resp = ui
+                .allocate_rect(
+                    inc_rect,
+                    if can_inc {
+                        Sense::click()
+                    } else {
+                        Sense::hover()
+                    },
+                )
+                .on_hover_text("More side-by-side panes");
+            if can_inc && inc_resp.hovered() {
+                ui.painter()
+                    .rect_filled(inc_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let inc_col = if !can_inc {
+                dim_color_over(TEXT_INACTIVE_SEG, BG_SEGMENTED, 0.35)
+            } else if inc_resp.hovered() {
+                TEXT_PRIMARY
+            } else {
+                TEXT_INACTIVE_SEG
+            };
+            draw_icon(
+                ui.painter(),
+                Rect::from_center_size(inc_rect.center(), Vec2::splat(13.0)),
+                Icon::Plus,
+                inc_col,
+            );
+            if can_inc && inc_resp.clicked() {
+                next_panes = Some(current + 1);
+            }
+        }
+
+        // Dropdown menu for direct 2..=max_panes selection
+        if self.open_pane_menu {
+            let options_count = max_panes.saturating_sub(MIN_SIDE_PANES) + 1;
+            let menu_rect =
+                compute_pane_menu_rect(trigger_rect, options_count, ui.ctx().content_rect());
+            self.last_pane_menu_rect = Some(menu_rect);
+            let shell_w = (menu_rect.width() - 8.0).max(80.0);
+            let menu_id = Id::new("side_pane_count_menu");
+            let menu_was_sized = ui.ctx().memory(|m| m.area_rect(menu_id).is_some());
+
+            let area_resp = egui::Area::new(menu_id)
+                .fixed_pos(menu_rect.min)
+                .order(Order::Foreground)
+                .fade_in(false)
+                .show(ui.ctx(), |ui| {
+                    Frame::new()
+                        .fill(BG_SURFACE)
+                        .stroke(Stroke::new(1.0_f32, BORDER_DEFAULT))
+                        .corner_radius(CornerRadius::same(8))
+                        .inner_margin(Margin::same(3))
+                        .shadow(Shadow {
+                            offset: [0, 3],
+                            blur: 12,
+                            spread: 0,
+                            color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x66),
+                        })
+                        .show(ui, |ui| {
+                            ui.set_width(shell_w);
+                            ui.spacing_mut().item_spacing.y = 0.0;
+                            for count in MIN_SIDE_PANES..=max_panes {
+                                let is_selected = count == current;
+                                let (row_rect, row_resp) = ui
+                                    .allocate_exact_size(Vec2::new(shell_w, 30.0), Sense::click());
+                                let row_bg = if is_selected {
+                                    BG_TOOLBAR_SELECTED
+                                } else if row_resp.hovered() {
+                                    BG_BUTTON_HOVER
+                                } else {
+                                    Color32::TRANSPARENT
+                                };
+                                ui.painter()
+                                    .rect_filled(row_rect, CornerRadius::same(6), row_bg);
+                                let row_col = if is_selected { ACCENT } else { TEXT_PRIMARY };
+                                let label = format!("{count} panes");
+                                let row_galley = ui.painter().layout_no_wrap(
+                                    label,
+                                    font_semibold(12.0),
+                                    row_col,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        row_rect.left() + 10.0,
+                                        row_rect.center().y - row_galley.size().y * 0.5,
+                                    ),
+                                    row_galley,
+                                    row_col,
+                                );
+                                if row_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                }
+                                if row_resp.clicked() {
+                                    next_panes = Some(count);
+                                    self.open_pane_menu = false;
+                                    self.last_pane_menu_rect = None;
+                                }
+                            }
+                        });
+                });
+
+            if !menu_was_sized {
+                ui.ctx().request_discard("pane menu sizing pass");
+            }
+            let press_in_menu = ui.ctx().input(|i| {
+                i.pointer
+                    .press_origin()
+                    .is_some_and(|p| menu_rect.contains(p))
+            });
+            if ui.ctx().input(|i| i.pointer.any_click())
+                && !press_in_menu
+                && !area_resp.response.hovered()
+                && !trigger_resp.hovered()
+            {
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
+            }
+        } else {
+            self.last_pane_menu_rect = None;
+        }
+
+        if let Some(target) = next_panes {
+            self.open_slot_menu = None;
+            self.inline_rename = None;
+            self.open_pane_menu = false;
+            self.last_pane_menu_rect = None;
+            self.state.set_side_panes(target);
+            self.sync_gpu_cache();
+        }
     }
 
     fn render_mode_segmented(
@@ -1076,7 +1754,7 @@ impl UpscaleCompareApp {
         center_y: f32,
         font_size: f32,
         enabled: bool,
-    ) {
+    ) -> f32 {
         let items = [
             (CompareMode::Split, Icon::SplitScreen, "Split Screen"),
             (CompareMode::Side, Icon::SideBySide, "Side-by-Side"),
@@ -1225,9 +1903,14 @@ impl UpscaleCompareApp {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if enabled && resp.clicked() {
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
+                self.open_slot_menu = None;
+                self.inline_rename = None;
                 self.state.set_mode(mode);
             }
         }
+        seg_rect.right()
     }
 
     fn render_landing(&mut self, ctx: &egui::Context) {
@@ -1452,14 +2135,23 @@ impl UpscaleCompareApp {
     }
 
     fn render_stage(&mut self, ui: &mut Ui) {
-        let Some(img_a) = self.state.active_image_a().cloned() else {
+        let active_slots = self.state.active_slots();
+        let Some(&slot_a_idx) = active_slots.first() else {
             return;
         };
-        let img_b = self.state.active_pair().map(|(_, b)| b.clone());
-        let single_image = img_b.is_none();
-        let Some(geom) = self.state.active_geometry() else {
+        let Some(img_a) = self.state.images.get(slot_a_idx).cloned() else {
             return;
         };
+        let active_images: Vec<ImageEntry> = active_slots
+            .iter()
+            .filter_map(|&idx| self.state.images.get(idx).cloned())
+            .collect();
+        let pane_count = active_images.len();
+        let single_image = pane_count < 2;
+        let Some(multi_geom) = self.state.active_multi_geometry() else {
+            return;
+        };
+        let bounds = multi_geom.bounds;
 
         let outer_rect = ui.available_rect_before_wrap();
         // Match CSS `.viewer-content { border: 1px solid #24272e; border-bottom: 0; border-radius: 5px 5px 0 0; }`
@@ -1484,13 +2176,14 @@ impl UpscaleCompareApp {
         let mode = self.state.config.mode;
         let effective_split = !single_image && mode == CompareMode::Split;
         let effective_side = !single_image && mode == CompareMode::Side;
-        let panel = panel_size_for(
+        let panel = panel_size_for_panes(
             stage_size,
             if effective_side {
                 CompareMode::Side
             } else {
                 CompareMode::Split
             },
+            pane_count,
         );
 
         let initial_split_x =
@@ -1503,8 +2196,12 @@ impl UpscaleCompareApp {
         let handle_radius = 20.0f32;
 
         // Compute dynamic toolbar dimensions ahead of time so pointer input avoids stealing clicks.
-        let scale_preview = scale_for(self.state.config.view, panel, geom.bounds, dpr);
-        let scaled_hint_preview = (geom.relative_scale - 1.0).abs() > 1e-6;
+        let scale_preview = scale_for(self.state.config.view, panel, bounds, dpr);
+        let scaled_hint_preview = multi_geom
+            .relative_scales
+            .iter()
+            .skip(1)
+            .any(|&s| (s - 1.0).abs() > 1e-6);
         let readout_preview = format_zoom_readout(
             self.state.config.view.zoom,
             scale_preview,
@@ -1540,12 +2237,29 @@ impl UpscaleCompareApp {
                     .memory(|m| m.area_rect(Id::new(("slot_choice_menu", slot))))
             })
         });
-        let over_slot_menu =
-            pointer_pos.is_some_and(|p| open_slot_menu_rect.is_some_and(|r| r.contains(p)));
+        let open_pane_menu_rect = if self.open_pane_menu {
+            self.last_pane_menu_rect.or_else(|| {
+                ui.ctx()
+                    .memory(|m| m.area_rect(Id::new("side_pane_count_menu")))
+            })
+        } else {
+            None
+        };
+        let open_popup_rect = match (open_slot_menu_rect, open_pane_menu_rect) {
+            (Some(r), _) if pointer_pos.is_some_and(|p| r.contains(p)) => Some(r),
+            (_, Some(r)) if pointer_pos.is_some_and(|p| r.contains(p)) => Some(r),
+            (Some(r), _) => Some(r),
+            (None, Some(r)) => Some(r),
+            (None, None) => None,
+        };
+        let over_popup_menu = pointer_pos.is_some_and(|p| {
+            open_slot_menu_rect.is_some_and(|r| r.contains(p))
+                || open_pane_menu_rect.is_some_and(|r| r.contains(p))
+        });
         let over_toolbar = pointer_pos.is_some_and(|p| toolbar_rect.contains(p));
         let over_divider = effective_split
             && !over_toolbar
-            && !over_slot_menu
+            && !over_popup_menu
             && pointer_pos.is_some_and(|p| {
                 divider_hit_rect.contains(p)
                     || p.distance(initial_handle_center) <= handle_radius + 2.0
@@ -1592,7 +2306,7 @@ impl UpscaleCompareApp {
                 self.divider_drag = None;
             }
 
-            // Stage pan & double-click (when not dragging divider, clicking toolbar, or interacting with slot dropdown)
+            // Stage pan & double-click (when not dragging divider, clicking toolbar, or interacting with dropdowns)
             if self.divider_drag.is_none() {
                 let primary_down = ui.ctx().input(|i| i.pointer.primary_down());
                 let press_on_toolbar = ui.ctx().input(|i| {
@@ -1600,13 +2314,14 @@ impl UpscaleCompareApp {
                         .press_origin()
                         .is_some_and(|p| toolbar_rect.contains(p))
                 });
-                let press_on_slot_menu = ui.ctx().input(|i| {
-                    i.pointer
-                        .press_origin()
-                        .is_some_and(|p| open_slot_menu_rect.is_some_and(|r| r.contains(p)))
+                let press_on_popup_menu = ui.ctx().input(|i| {
+                    i.pointer.press_origin().is_some_and(|p| {
+                        open_slot_menu_rect.is_some_and(|r| r.contains(p))
+                            || open_pane_menu_rect.is_some_and(|r| r.contains(p))
+                    })
                 });
                 let stage_pan_active = !press_on_toolbar
-                    && !press_on_slot_menu
+                    && !press_on_popup_menu
                     && (stage_resp.dragged_by(egui::PointerButton::Primary)
                         || (stage_resp.is_pointer_button_down_on() && primary_down));
 
@@ -1627,7 +2342,7 @@ impl UpscaleCompareApp {
                     {
                         ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
                     }
-                } else if !over_toolbar && !over_slot_menu {
+                } else if !over_toolbar && !over_popup_menu {
                     if over_divider {
                         ui.ctx().set_cursor_icon(CursorIcon::ResizeHorizontal);
                     } else if stage_resp.hovered() {
@@ -1657,12 +2372,12 @@ impl UpscaleCompareApp {
                         self.last_session_dirty = Some(Instant::now());
                     }
 
-                    // Smooth cursor-anchored mouse wheel & trackpad pinch zoom (blocked over open A/B dropdown)
+                    // Smooth cursor-anchored mouse wheel & trackpad pinch zoom (blocked over open dropdowns)
                     if should_stage_handle_wheel_zoom(
                         modal_open,
                         stage_rect,
                         toolbar_rect,
-                        open_slot_menu_rect,
+                        open_popup_rect,
                         pointer_pos,
                     ) {
                         if let Some(pos) = pointer_pos {
@@ -1678,17 +2393,23 @@ impl UpscaleCompareApp {
                             };
                             if (zoom_mul - 1.0).abs() > 1e-4 {
                                 let mut local_x = (pos.x - stage_rect.left()) as f64;
-                                let right_panel = effective_side && local_x > panel.width;
-                                if right_panel {
-                                    local_x -= panel.width + 1.0;
-                                }
+                                let pane_idx = if effective_side {
+                                    side_pane_index_at_x(local_x, panel.width, pane_count)
+                                } else {
+                                    0
+                                };
+                                let pane_offset_x = if effective_side {
+                                    pane_idx as f64 * (panel.width + 1.0)
+                                } else {
+                                    0.0
+                                };
+                                local_x -= pane_offset_x;
                                 let offset = Point::new(
                                     local_x - panel.width / 2.0,
                                     (pos.y - stage_rect.top()) as f64 - panel.height / 2.0,
                                 );
                                 let panel_pos = Point::new(
-                                    stage_rect.left() as f64
-                                        + if right_panel { panel.width + 1.0 } else { 0.0 },
+                                    stage_rect.left() as f64 + pane_offset_x,
                                     stage_rect.top() as f64,
                                 );
                                 self.state
@@ -1704,14 +2425,16 @@ impl UpscaleCompareApp {
         }
 
         // Compute freshly updated scale, split position, and GPU transforms for this frame.
-        let scale = scale_for(self.state.config.view, panel, geom.bounds, dpr);
+        let scale = scale_for(self.state.config.view, panel, bounds, dpr);
         let split_x = (stage_rect.left() + stage_rect.width() * (self.state.config.divider as f32))
             .clamp(stage_rect.left(), stage_rect.right());
 
         // Paint GPU image layers via custom wgpu callback (with GPU Gaussian blur while a modal is open).
-        let layers = if let Some(img_b) = img_b.as_ref() {
+        let layers = if !single_image {
             match mode {
                 CompareMode::Split => {
+                    let img_b = &active_images[1];
+                    let rel_b = multi_geom.relative_scales.get(1).copied().unwrap_or(1.0);
                     let panel_pos = Point::new(stage_rect.left() as f64, stage_rect.top() as f64);
                     let transform_a = physical_image_transform(
                         self.state.config.view,
@@ -1727,7 +2450,7 @@ impl UpscaleCompareApp {
                         scale,
                         dpr,
                         panel_pos,
-                        geom.relative_scale,
+                        rel_b,
                     );
                     let left_clip =
                         Rect::from_min_max(stage_rect.min, Pos2::new(split_x, stage_rect.bottom()));
@@ -1747,55 +2470,39 @@ impl UpscaleCompareApp {
                     ]
                 }
                 CompareMode::Side => {
-                    let panel_w = panel.width as f32;
-                    let left_clip = Rect::from_min_max(
-                        stage_rect.min,
-                        Pos2::new(stage_rect.left() + panel_w, stage_rect.bottom()),
-                    );
-                    let right_start = stage_rect.left() + panel_w + 1.0;
-                    let right_clip = Rect::from_min_max(
-                        Pos2::new(right_start, stage_rect.top()),
-                        stage_rect.max,
-                    );
-                    // Draw 1px #555a65 center seam between Side-by-Side panels
-                    let seam_x = stage_rect.left() + panel_w + 0.5;
-                    ui.painter().line_segment(
-                        [
-                            Pos2::new(seam_x, stage_rect.top()),
-                            Pos2::new(seam_x, stage_rect.bottom()),
-                        ],
-                        Stroke::new(1.0_f32, SIDE_SEAM),
-                    );
-                    let pos_a = Point::new(stage_rect.left() as f64, stage_rect.top() as f64);
-                    let pos_b = Point::new(right_start as f64, stage_rect.top() as f64);
-                    let transform_a = physical_image_transform(
-                        self.state.config.view,
-                        panel,
-                        scale,
-                        dpr,
-                        pos_a,
-                        1.0,
-                    );
-                    let transform_b = physical_image_transform(
-                        self.state.config.view,
-                        panel,
-                        scale,
-                        dpr,
-                        pos_b,
-                        geom.relative_scale,
-                    );
-                    vec![
-                        ImageLayerDraw {
-                            image_id: img_a.id.clone(),
-                            transform: transform_a,
-                            clip_rect: left_clip,
-                        },
-                        ImageLayerDraw {
-                            image_id: img_b.id.clone(),
-                            transform: transform_b,
-                            clip_rect: right_clip,
-                        },
-                    ]
+                    let mut side_layers = Vec::with_capacity(pane_count);
+                    for (pane_idx, img) in active_images.iter().enumerate() {
+                        let (left_x, right_x) = side_pane_bounds_x(
+                            stage_rect.left() as f64,
+                            stage_rect.width() as f64,
+                            pane_count,
+                            pane_idx,
+                        );
+                        let clip_rect = Rect::from_min_max(
+                            Pos2::new(left_x as f32, stage_rect.top()),
+                            Pos2::new(right_x as f32, stage_rect.bottom()),
+                        );
+                        let rel_scale = multi_geom
+                            .relative_scales
+                            .get(pane_idx)
+                            .copied()
+                            .unwrap_or(1.0);
+                        let pane_pos = Point::new(left_x, stage_rect.top() as f64);
+                        let transform = physical_image_transform(
+                            self.state.config.view,
+                            panel,
+                            scale,
+                            dpr,
+                            pane_pos,
+                            rel_scale,
+                        );
+                        side_layers.push(ImageLayerDraw {
+                            image_id: img.id.clone(),
+                            transform,
+                            clip_rect,
+                        });
+                    }
+                    side_layers
                 }
             }
         } else {
@@ -1817,7 +2524,7 @@ impl UpscaleCompareApp {
                 callback: Arc::new(BackdropStageSlot),
             }));
         } else {
-            // Keep a lightweight copy (at most 2 layers) so if a toolbar button opens a modal
+            // Keep a lightweight copy (at most 10 layers) so if a toolbar button opens a modal
             // later in this same frame, render_modals can blur the full UI immediately with zero
             // 1-frame flicker.
             self.pending_backdrop_stage_layers = Some(layers.clone());
@@ -1829,6 +2536,27 @@ impl UpscaleCompareApp {
                     top_corner_radius: STAGE_TOP_CORNER_RADIUS,
                 },
             ));
+        }
+
+        // Draw crisp 1px #555a65 vertical dividers between adjacent Side-by-Side panes.
+        if effective_side {
+            let seam_painter = ui.painter_at(stage_rect);
+            for pane_idx in 0..pane_count.saturating_sub(1) {
+                let (_, right_x) = side_pane_bounds_x(
+                    stage_rect.left() as f64,
+                    stage_rect.width() as f64,
+                    pane_count,
+                    pane_idx,
+                );
+                let seam_x = right_x as f32 + 0.5;
+                seam_painter.line_segment(
+                    [
+                        Pos2::new(seam_x, stage_rect.top()),
+                        Pos2::new(seam_x, stage_rect.bottom()),
+                    ],
+                    Stroke::new(1.0_f32, SIDE_SEAM),
+                );
+            }
         }
 
         // Draw the 1px rounded stage border AFTER the image callback so it wraps cleanly
@@ -1894,29 +2622,55 @@ impl UpscaleCompareApp {
             draw_icon(&painter, right_chev, Icon::ChevronRight, chev_col);
         }
 
-        // Overlay Image Badges (top-left A, and top-right B when comparing two images)
-        let badge_max_w = (stage_rect.width() * 0.34).max(120.0);
-        draw_image_badge(
-            ui.painter_at(stage_rect),
-            Pos2::new(stage_rect.left() + 13.0, stage_rect.top() + 14.0),
-            false,
-            "A",
-            img_a.display_label(),
-            badge_max_w,
-            BADGE_A_BG,
-            BADGE_A_TEXT,
-        );
-        if let Some(img_b) = &img_b {
+        // Overlay Image Badges:
+        // - 1 or 2 panes: preserve exact existing placement (A top-left, B top-right).
+        // - 3..=10 panes: consistent top-left badge per pane, strictly clipped to pane bounds.
+        if pane_count <= 2 {
+            let badge_max_w = (stage_rect.width() * 0.34).max(120.0);
             draw_image_badge(
                 ui.painter_at(stage_rect),
-                Pos2::new(stage_rect.right() - 13.0, stage_rect.top() + 14.0),
-                true,
-                "B",
-                img_b.display_label(),
+                Pos2::new(stage_rect.left() + 13.0, stage_rect.top() + 14.0),
+                false,
+                "A",
+                img_a.display_label(),
                 badge_max_w,
-                BADGE_B_BG,
-                BADGE_B_TEXT,
+                BADGE_A_BG,
+                BADGE_A_TEXT,
             );
+            if let Some(img_b) = active_images.get(1) {
+                draw_image_badge(
+                    ui.painter_at(stage_rect),
+                    Pos2::new(stage_rect.right() - 13.0, stage_rect.top() + 14.0),
+                    true,
+                    "B",
+                    img_b.display_label(),
+                    badge_max_w,
+                    BADGE_B_BG,
+                    BADGE_B_TEXT,
+                );
+            }
+        } else {
+            for (pane_idx, img) in active_images.iter().enumerate() {
+                let (left_x, right_x) = side_pane_bounds_x(
+                    stage_rect.left() as f64,
+                    stage_rect.width() as f64,
+                    pane_count,
+                    pane_idx,
+                );
+                let pane_rect = Rect::from_min_max(
+                    Pos2::new(left_x as f32, stage_rect.top()),
+                    Pos2::new(right_x as f32, stage_rect.bottom()),
+                );
+                let pal = slot_badge_palette(pane_idx);
+                draw_pane_image_badge(
+                    ui.painter_at(pane_rect),
+                    pane_rect,
+                    slot_label(pane_idx),
+                    img.display_label(),
+                    pal.overlay_chip_bg,
+                    pal.overlay_chip_text,
+                );
+            }
         }
 
         // Floating Inspection Toolbar (bottom center)
@@ -1926,8 +2680,8 @@ impl UpscaleCompareApp {
             panel,
             dpr,
             scale,
-            geom.relative_scale,
-            single_image,
+            &multi_geom.relative_scales,
+            pane_count,
             &toolbar_metrics,
         );
     }
@@ -1940,16 +2694,39 @@ impl UpscaleCompareApp {
         panel: Size,
         dpr: f64,
         scale: f64,
-        relative_scale: f64,
-        single_image: bool,
+        relative_scales: &[f64],
+        pane_count: usize,
         metrics: &ToolbarMetrics,
     ) {
-        let scaled_hint = if (relative_scale - 1.0).abs() > 1e-6 {
-            Some(format!(
-                "Image A: {}. Image B: {}.",
-                format_physical_zoom(scale * dpr),
-                format_physical_zoom(scale * dpr * relative_scale)
-            ))
+        let any_scaled = relative_scales
+            .iter()
+            .skip(1)
+            .any(|&s| (s - 1.0).abs() > 1e-6);
+        let format_scaled_summary = |base_zoom: f64| -> String {
+            if relative_scales.len() <= 2 {
+                let rel_b = relative_scales.get(1).copied().unwrap_or(1.0);
+                format!(
+                    "Image A: {}. Image B: {}.",
+                    format_physical_zoom(base_zoom),
+                    format_physical_zoom(base_zoom * rel_b)
+                )
+            } else {
+                relative_scales
+                    .iter()
+                    .enumerate()
+                    .map(|(idx, &rel)| {
+                        format!(
+                            "{}: {}",
+                            slot_label(idx),
+                            format_physical_zoom(base_zoom * rel)
+                        )
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" · ")
+            }
+        };
+        let scaled_hint = if any_scaled {
+            Some(format_scaled_summary(scale * dpr))
         } else {
             None
         };
@@ -1976,10 +2753,12 @@ impl UpscaleCompareApp {
 
                 // Fit preset (0)
                 let fit_selected = self.state.config.view.zoom.is_none();
-                let fit_tip = if single_image {
+                let fit_tip = if pane_count <= 1 {
                     "Fit image (0)"
-                } else {
+                } else if pane_count == 2 {
                     "Fit both images (0)"
+                } else {
+                    "Fit all images (0)"
                 };
                 if toolbar_text_button(ui, "Fit", fit_selected, metrics.fit_w)
                     .on_hover_text(fit_tip)
@@ -1998,12 +2777,8 @@ impl UpscaleCompareApp {
                         .is_some_and(|z| (z - zoom).abs() < 1e-6);
                     let label = format!("{}%", (zoom * 100.0).round() as i64);
                     let key_num = zoom.round() as i64;
-                    let tip = if (relative_scale - 1.0).abs() > 1e-6 {
-                        format!(
-                            "Image A: {}. Image B: {}. ({key_num})",
-                            format_physical_zoom(zoom),
-                            format_physical_zoom(zoom * relative_scale)
-                        )
+                    let tip = if any_scaled {
+                        format!("{} ({key_num})", format_scaled_summary(zoom))
                     } else if (zoom - 1.0).abs() < 1e-6 {
                         "One source pixel per physical screen pixel (1)".to_string()
                     } else {
@@ -2106,6 +2881,32 @@ impl UpscaleCompareApp {
             Stroke::new(1.0_f32, BORDER_BAR),
             StrokeKind::Inside,
         );
+
+        // 3–10 pane Side-by-Side mode: N equal columns aligned beneath their stage panes, no Swap button.
+        if self.state.is_multi_pane_side() {
+            let pane_count = self.state.active_pane_count();
+            let inner_left = (bar_rect.left() + 1.0) as f64;
+            let inner_w = (bar_rect.width() - 2.0).max(1.0) as f64;
+            for slot in 0..pane_count {
+                let (left_x, right_x) = side_pane_bounds_x(inner_left, inner_w, pane_count, slot);
+                let col_rect = Rect::from_min_max(
+                    Pos2::new(left_x as f32, bar_rect.top()),
+                    Pos2::new(right_x as f32, bar_rect.bottom()),
+                );
+                self.render_multi_pane_slot(ui, col_rect, slot);
+                if slot + 1 < pane_count {
+                    let sep_x = right_x as f32 + 0.5;
+                    ui.painter().line_segment(
+                        [
+                            Pos2::new(sep_x, bar_rect.top() + 1.0),
+                            Pos2::new(sep_x, bar_rect.bottom() - 1.0),
+                        ],
+                        Stroke::new(1.0_f32, BORDER_STAGE),
+                    );
+                }
+            }
+            return;
+        }
 
         let center_w = 40.0f32;
         let side_w = ((bar_rect.width() - center_w) * 0.5).max(80.0);
@@ -2296,62 +3097,25 @@ impl UpscaleCompareApp {
         }
     }
 
-    fn render_image_slot(&mut self, ui: &mut Ui, rect: Rect, slot: usize) {
-        let index = self.state.config.selected[slot];
-        let Some(image) = self.state.images.get(index).cloned() else {
-            return;
-        };
-        let letter = if slot == 0 { "A" } else { "B" };
-        let (slot_bg, slot_border, slot_text) = if slot == 0 {
-            (SLOT_A_BG, SLOT_A_BORDER, SLOT_A_TEXT)
-        } else {
-            (SLOT_B_BG, SLOT_B_BORDER, SLOT_B_TEXT)
-        };
-
-        let inner = rect.shrink2(Vec2::new(15.0, 9.0));
-        let badge_rect = Rect::from_min_size(inner.min, Vec2::splat(28.0));
-        ui.painter().rect(
-            badge_rect,
-            CornerRadius::same(5),
-            slot_bg,
-            Stroke::new(1.0_f32, slot_border),
-            StrokeKind::Inside,
-        );
-        ui.painter().text(
-            badge_rect.center(),
-            egui::Align2::CENTER_CENTER,
-            letter,
-            font_semibold(11.0),
-            slot_text,
-        );
-
-        let fields_left = badge_rect.right() + 11.0;
-        let fields_right = inner.right();
-        // Exact CSS `.desktop-image-name { height: 29px; }`
-        let top_row = Rect::from_min_max(
-            Pos2::new(fields_left, inner.top()),
-            Pos2::new(fields_right, inner.top() + 29.0),
-        );
-
-        let is_editing = self
+    fn render_inline_rename_editor(
+        &mut self,
+        ui: &mut Ui,
+        top_row: Rect,
+        slot: usize,
+        index: usize,
+    ) {
+        let mut commit = false;
+        let mut cancel = false;
+        let floating = self.inline_rename.as_ref().is_some_and(|r| r.floating);
+        let stored_w = self
             .inline_rename
             .as_ref()
-            .is_some_and(|r| r.slot == slot && r.image_index == index);
+            .map(|r| r.width)
+            .unwrap_or(160.0);
 
-        if is_editing {
-            let mut commit = false;
-            let mut cancel = false;
-            let edit_w = self
-                .inline_rename
-                .as_ref()
-                .map(|r| r.width)
-                .unwrap_or(160.0)
-                .min(top_row.width())
-                .max(60.0);
-            let edit_rect = Rect::from_min_size(top_row.min, Vec2::new(edit_w, 29.0));
-            let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+        let mut draw_editor = |target_ui: &mut Ui, edit_w: f32| {
             {
-                let v = child_ui.visuals_mut();
+                let v = target_ui.visuals_mut();
                 v.extreme_bg_color = BG_INLINE_INPUT;
                 v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_INLINE_INPUT);
                 v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_HOVER);
@@ -2373,7 +3137,7 @@ impl UpscaleCompareApp {
                     .desired_width(edit_w)
                     .vertical_align(Align::Center)
                     .cursor_at_end(false)
-                    .show(&mut child_ui);
+                    .show(target_ui);
                 if rename.just_opened {
                     rename.just_opened = false;
                     let char_count = rename.draft.chars().count();
@@ -2383,28 +3147,468 @@ impl UpscaleCompareApp {
                         CCursor::new(char_count),
                         CCursor::new(0),
                     )));
-                    output.state.store(child_ui.ctx(), output.response.id);
+                    output.state.store(target_ui.ctx(), output.response.id);
                     output.response.request_focus();
-                    child_ui.ctx().request_repaint();
+                    target_ui.ctx().request_repaint();
                 }
                 if output.response.lost_focus() {
-                    if ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
+                    if target_ui.ctx().input(|i| i.key_pressed(Key::Escape)) {
                         cancel = true;
                     } else {
                         commit = true;
                     }
-                } else if ui.ctx().input(|i| i.key_pressed(Key::Enter)) {
+                } else if target_ui.ctx().input(|i| i.key_pressed(Key::Enter)) {
                     commit = true;
                 }
             }
-            if commit {
-                if let Some(rename) = self.inline_rename.take() {
-                    self.state.rename_image(rename.image_index, &rename.draft);
-                    self.save_session_now();
-                }
-            } else if cancel {
-                self.inline_rename = None;
+        };
+
+        if floating {
+            let viewport = ui.ctx().content_rect();
+            let margin = 6.0f32;
+            let max_w = (viewport.width() - margin * 2.0).max(120.0);
+            let edit_w = stored_w.clamp(120.0, max_w);
+            let min_x = viewport.left() + margin;
+            let max_x = (viewport.right() - margin - edit_w).max(min_x);
+            let left = top_row.left().clamp(min_x, max_x);
+            let edit_pos = Pos2::new(left, top_row.top());
+
+            egui::Area::new(Id::new(("inline_rename_floating", slot, index)))
+                .fixed_pos(edit_pos)
+                .order(Order::Foreground)
+                .fade_in(false)
+                .show(ui.ctx(), |ui| {
+                    Frame::new()
+                        .fill(Color32::TRANSPARENT)
+                        .stroke(Stroke::NONE)
+                        .inner_margin(Margin::ZERO)
+                        .shadow(Shadow {
+                            offset: [0, 3],
+                            blur: 12,
+                            spread: 0,
+                            color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x66),
+                        })
+                        .show(ui, |ui| {
+                            draw_editor(ui, edit_w);
+                        });
+                });
+        } else {
+            let edit_w = stored_w.min(top_row.width()).max(60.0);
+            let edit_rect = Rect::from_min_size(top_row.min, Vec2::new(edit_w, 29.0));
+            let mut child_ui = ui.new_child(egui::UiBuilder::new().max_rect(edit_rect));
+            draw_editor(&mut child_ui, edit_w);
+        }
+
+        if commit {
+            if let Some(rename) = self.inline_rename.take() {
+                self.state.rename_image(rename.image_index, &rename.draft);
+                self.save_session_now();
             }
+        } else if cancel {
+            self.inline_rename = None;
+        }
+    }
+
+    fn render_slot_choice_menu(
+        &mut self,
+        ui: &mut Ui,
+        slot: usize,
+        index: usize,
+        trigger_rect: Rect,
+        trigger_hovered: bool,
+    ) {
+        let images_snapshot = self.state.images.clone();
+        let palette = slot_badge_palette(slot);
+        let max_choice_label_w = images_snapshot
+            .iter()
+            .map(|item| {
+                ui.painter()
+                    .layout_no_wrap(
+                        item.display_label().to_string(),
+                        font_semibold(13.0),
+                        TEXT_PRIMARY,
+                    )
+                    .size()
+                    .x
+            })
+            .fold(0.0f32, f32::max);
+        let menu_rect = compute_dropdown_menu_rect(
+            trigger_rect,
+            max_choice_label_w,
+            images_snapshot.len(),
+            ui.ctx().content_rect(),
+        );
+        self.last_slot_menu_rect = Some(menu_rect);
+        let shell_w = (menu_rect.width() - 8.0).max(80.0); // 3px padding + 1px border per side
+        let max_list_h = (menu_rect.height() - 8.0).max(34.0);
+        let just_opened = std::mem::take(&mut self.slot_menu_just_opened);
+        let initial_scroll_y = if just_opened {
+            let row_h = 34.0f32;
+            let total_h = images_snapshot.len() as f32 * row_h;
+            let max_scroll = (total_h - max_list_h).max(0.0);
+            let selected_bottom = (index + 1) as f32 * row_h;
+            if selected_bottom > max_list_h {
+                Some((selected_bottom - max_list_h).clamp(0.0, max_scroll))
+            } else {
+                Some(0.0)
+            }
+        } else {
+            None
+        };
+
+        let menu_id = Id::new(("slot_choice_menu", slot));
+        let menu_was_sized = ui.ctx().memory(|m| m.area_rect(menu_id).is_some());
+        let mut scrollbar_dragging = false;
+        let mut picked_index: Option<usize> = None;
+
+        let area_resp = egui::Area::new(menu_id)
+            .fixed_pos(menu_rect.min)
+            .order(Order::Foreground)
+            .fade_in(false)
+            .show(ui.ctx(), |ui| {
+                Frame::new()
+                    .fill(BG_SURFACE)
+                    .stroke(Stroke::new(1.0_f32, BORDER_DEFAULT))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(3))
+                    .shadow(Shadow {
+                        offset: [0, 3],
+                        blur: 12,
+                        spread: 0,
+                        color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x66),
+                    })
+                    .show(ui, |ui| {
+                        ui.set_width(shell_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
+                        let scroll_resp = show_custom_scroll_area(
+                            ui,
+                            menu_id.with("scroll"),
+                            shell_w,
+                            max_list_h,
+                            max_list_h,
+                            6.0,
+                            3.0,
+                            initial_scroll_y,
+                            |ui, row_w| {
+                                for (i, item) in images_snapshot.iter().enumerate() {
+                                    let is_selected = i == index;
+                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(row_w, 34.0),
+                                        Sense::click(),
+                                    );
+                                    let row_bg = if is_selected {
+                                        palette.menu_selected_bg
+                                    } else if row_resp.hovered() {
+                                        BG_BUTTON_HOVER
+                                    } else {
+                                        Color32::TRANSPARENT
+                                    };
+                                    ui.painter().rect_filled(
+                                        row_rect,
+                                        CornerRadius::same(6),
+                                        row_bg,
+                                    );
+                                    let text_col = if is_selected {
+                                        palette.menu_selected_text
+                                    } else {
+                                        TEXT_PRIMARY
+                                    };
+                                    let text_galley = layout_truncated(
+                                        ui.painter(),
+                                        item.display_label(),
+                                        font_semibold(13.0),
+                                        text_col,
+                                        (row_w - 20.0).max(40.0),
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            row_rect.left() + 10.0,
+                                            row_rect.center().y - text_galley.size().y * 0.5,
+                                        ),
+                                        text_galley,
+                                        text_col,
+                                    );
+                                    if row_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if row_resp.clicked() {
+                                        picked_index = Some(i);
+                                    }
+                                }
+                            },
+                        );
+                        scrollbar_dragging = scroll_resp.dragging;
+                    });
+            });
+        if let Some(i) = picked_index {
+            self.state.select_slot(slot, i);
+            self.open_slot_menu = None;
+        }
+        if !menu_was_sized {
+            ui.ctx().request_discard("slot menu sizing pass");
+        }
+
+        let press_in_menu = ui.ctx().input(|i| {
+            i.pointer
+                .press_origin()
+                .is_some_and(|p| menu_rect.contains(p))
+        });
+        if ui.ctx().input(|i| i.pointer.any_click())
+            && !scrollbar_dragging
+            && !press_in_menu
+            && !area_resp.response.hovered()
+            && !trigger_hovered
+        {
+            self.open_slot_menu = None;
+        }
+    }
+
+    fn render_multi_pane_slot(&mut self, ui: &mut Ui, col_rect: Rect, slot: usize) {
+        let Some(index) = self.state.slot_image_index(slot) else {
+            return;
+        };
+        let Some(image) = self.state.images.get(index).cloned() else {
+            return;
+        };
+        let letter = slot_label(slot);
+        let pal = slot_badge_palette(slot);
+        let label = image.display_label();
+        let font_size = if col_rect.width() >= 150.0 {
+            11.5
+        } else {
+            11.0
+        };
+        let full_label_w = ui
+            .painter()
+            .layout_no_wrap(
+                label.to_string(),
+                font_semibold(font_size),
+                TEXT_SELECTOR_NAME,
+            )
+            .size()
+            .x;
+        let layout = compute_multi_slot_layout(col_rect, full_label_w);
+        let painter = ui.painter_at(col_rect);
+
+        // Letter badge (always visible inside column bounds)
+        painter.rect(
+            layout.badge_rect,
+            CornerRadius::same(5),
+            pal.slot_bg,
+            Stroke::new(1.0_f32, pal.slot_border),
+            StrokeKind::Inside,
+        );
+        painter.text(
+            layout.badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            letter,
+            font_semibold(layout.badge_font_size),
+            pal.slot_text,
+        );
+
+        let info_text = format!(
+            "{} × {} · {} · {}",
+            image.width,
+            image.height,
+            format_bytes(image.file_size),
+            image.format.badge_name()
+        );
+
+        let is_editing = self
+            .inline_rename
+            .as_ref()
+            .is_some_and(|r| r.slot == slot && r.image_index == index);
+
+        if is_editing {
+            self.render_inline_rename_editor(ui, layout.top_row, slot, index);
+        } else {
+            let trigger_resp = ui.allocate_rect(layout.trigger_rect, Sense::click());
+            let trigger_hovered = trigger_resp.hovered();
+            let truncated = full_label_w > layout.max_label_width + 0.5;
+            if trigger_hovered {
+                painter.rect_filled(layout.trigger_rect, CornerRadius::same(5), BG_BUTTON_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            if truncated {
+                trigger_resp
+                    .clone()
+                    .on_hover_text(format!("{label}\n{info_text}"));
+            }
+
+            let label_col = if trigger_hovered {
+                TEXT_PRIMARY
+            } else {
+                TEXT_SELECTOR_NAME
+            };
+            if layout.max_label_width >= 8.0 {
+                let draw_galley = layout_truncated(
+                    &painter,
+                    label,
+                    font_semibold(font_size),
+                    label_col,
+                    layout.max_label_width,
+                );
+                let text_clip = Rect::from_min_max(
+                    layout.trigger_rect.min,
+                    Pos2::new(
+                        (layout.trigger_rect.right() - layout.chevron_size - 4.0)
+                            .max(layout.trigger_rect.left()),
+                        layout.trigger_rect.bottom(),
+                    ),
+                );
+                ui.painter_at(text_clip).galley(
+                    Pos2::new(
+                        layout.trigger_rect.left() + 2.0,
+                        layout.trigger_rect.center().y - draw_galley.size().y * 0.5,
+                    ),
+                    draw_galley,
+                    label_col,
+                );
+            }
+            let chev_center_x = if layout.max_label_width >= 8.0 {
+                layout.trigger_rect.right() - layout.chevron_size * 0.5 - 2.0
+            } else {
+                layout.trigger_rect.center().x
+            };
+            draw_icon(
+                &painter,
+                Rect::from_center_size(
+                    Pos2::new(chev_center_x, layout.trigger_rect.center().y),
+                    Vec2::splat(layout.chevron_size),
+                ),
+                Icon::ChevronDown,
+                if trigger_hovered {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_MUTED
+                },
+            );
+            if trigger_resp.clicked() {
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
+                if self.open_slot_menu == Some(slot) {
+                    self.open_slot_menu = None;
+                } else {
+                    self.open_slot_menu = Some(slot);
+                    self.slot_menu_just_opened = true;
+                }
+            }
+
+            // Pencil inline-rename button (always visible and clickable inside col_rect)
+            let pencil_resp = ui
+                .allocate_rect(layout.pencil_rect, Sense::click())
+                .on_hover_text("Edit screenshot label");
+            if pencil_resp.hovered() {
+                painter.rect_filled(layout.pencil_rect, CornerRadius::same(5), BG_BUTTON_HOVER);
+                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+            }
+            let pencil_icon_sz = (layout.pencil_rect.width() - 8.0).clamp(10.0, 13.0);
+            draw_icon(
+                &painter,
+                Rect::from_center_size(layout.pencil_rect.center(), Vec2::splat(pencil_icon_sz)),
+                Icon::Pencil,
+                if pencil_resp.hovered() {
+                    TEXT_PRIMARY
+                } else {
+                    TEXT_MUTED
+                },
+            );
+            if pencil_resp.clicked() {
+                self.open_slot_menu = None;
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
+                let initial_label = image.display_label().to_string();
+                let full_edit_w = ui
+                    .painter()
+                    .layout_no_wrap(initial_label.clone(), font_regular(12.0), TEXT_INLINE_INPUT)
+                    .size()
+                    .x;
+                let needs_floating =
+                    layout.top_row.width() < 220.0 || (full_edit_w + 22.0) > layout.top_row.width();
+                let stable_w = if needs_floating {
+                    compute_floating_inline_editor_rect(
+                        layout.top_row,
+                        full_edit_w,
+                        ui.ctx().content_rect(),
+                    )
+                    .width()
+                } else {
+                    compute_inline_editor_width(
+                        full_edit_w,
+                        full_label_w.min(layout.max_label_width) + 18.0,
+                        layout.top_row.width(),
+                    )
+                };
+                self.inline_rename = Some(InlineRename {
+                    slot,
+                    image_index: index,
+                    draft: initial_label,
+                    width: stable_w,
+                    floating: needs_floating,
+                    just_opened: true,
+                });
+            }
+
+            if self.open_slot_menu == Some(slot) {
+                self.render_slot_choice_menu(ui, slot, index, layout.trigger_rect, trigger_hovered);
+            }
+        }
+
+        // Secondary file info subtitle truncated cleanly within column bounds.
+        let info_galley = layout_truncated(
+            &painter,
+            &info_text,
+            font_regular(9.0),
+            TEXT_FILE_INFO,
+            layout.info_max_width,
+        );
+        painter.galley(
+            Pos2::new(layout.info_left, layout.top_row.bottom() + 4.0),
+            info_galley,
+            TEXT_FILE_INFO,
+        );
+    }
+
+    fn render_image_slot(&mut self, ui: &mut Ui, rect: Rect, slot: usize) {
+        let index = self.state.config.selected[slot];
+        let Some(image) = self.state.images.get(index).cloned() else {
+            return;
+        };
+        let letter = slot_label(slot);
+        let pal = slot_badge_palette(slot);
+
+        let inner = rect.shrink2(Vec2::new(15.0, 9.0));
+        let badge_rect = Rect::from_min_size(inner.min, Vec2::splat(28.0));
+        ui.painter().rect(
+            badge_rect,
+            CornerRadius::same(5),
+            pal.slot_bg,
+            Stroke::new(1.0_f32, pal.slot_border),
+            StrokeKind::Inside,
+        );
+        ui.painter().text(
+            badge_rect.center(),
+            egui::Align2::CENTER_CENTER,
+            letter,
+            font_semibold(11.0),
+            pal.slot_text,
+        );
+
+        let fields_left = badge_rect.right() + 11.0;
+        let fields_right = inner.right();
+        // Exact CSS `.desktop-image-name { height: 29px; }`
+        let top_row = Rect::from_min_max(
+            Pos2::new(fields_left, inner.top()),
+            Pos2::new(fields_right, inner.top() + 29.0),
+        );
+
+        let is_editing = self
+            .inline_rename
+            .as_ref()
+            .is_some_and(|r| r.slot == slot && r.image_index == index);
+
+        if is_editing {
+            self.render_inline_rename_editor(ui, top_row, slot, index);
         } else {
             let label = image.display_label();
             // Reserve 26px pencil + 4px gap + trigger padding (2+2) + gap (4) + chevron (14) = 52px
@@ -2465,6 +3669,8 @@ impl UpscaleCompareApp {
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
             }
             if trigger_resp.clicked() {
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
                 if self.open_slot_menu == Some(slot) {
                     self.open_slot_menu = None;
                 } else {
@@ -2500,6 +3706,8 @@ impl UpscaleCompareApp {
             }
             if pencil_resp.clicked() {
                 self.open_slot_menu = None;
+                self.open_pane_menu = false;
+                self.last_pane_menu_rect = None;
                 let initial_label = image.display_label().to_string();
                 let full_edit_w = ui
                     .painter()
@@ -2518,164 +3726,14 @@ impl UpscaleCompareApp {
                     image_index: index,
                     draft: initial_label,
                     width: stable_w,
+                    floating: false,
                     just_opened: true,
                 });
             }
 
             // Adaptive choice popup menu anchored above the trigger (matches `.desktop-image-choices`)
             if self.open_slot_menu == Some(slot) {
-                let images_snapshot = self.state.images.clone();
-                let max_choice_label_w = images_snapshot
-                    .iter()
-                    .map(|item| {
-                        ui.painter()
-                            .layout_no_wrap(
-                                item.display_label().to_string(),
-                                font_semibold(13.0),
-                                TEXT_PRIMARY,
-                            )
-                            .size()
-                            .x
-                    })
-                    .fold(0.0f32, f32::max);
-                let menu_rect = compute_dropdown_menu_rect(
-                    trigger_rect,
-                    max_choice_label_w,
-                    images_snapshot.len(),
-                    ui.ctx().content_rect(),
-                );
-                self.last_slot_menu_rect = Some(menu_rect);
-                let shell_w = (menu_rect.width() - 8.0).max(80.0); // 3px padding + 1px border per side
-                let max_list_h = (menu_rect.height() - 8.0).max(34.0);
-                let just_opened = std::mem::take(&mut self.slot_menu_just_opened);
-                let initial_scroll_y = if just_opened {
-                    let row_h = 34.0f32;
-                    let total_h = images_snapshot.len() as f32 * row_h;
-                    let max_scroll = (total_h - max_list_h).max(0.0);
-                    let selected_bottom = (index + 1) as f32 * row_h;
-                    if selected_bottom > max_list_h {
-                        Some((selected_bottom - max_list_h).clamp(0.0, max_scroll))
-                    } else {
-                        Some(0.0)
-                    }
-                } else {
-                    None
-                };
-
-                let menu_id = Id::new(("slot_choice_menu", slot));
-                let menu_was_sized = ui.ctx().memory(|m| m.area_rect(menu_id).is_some());
-                let mut scrollbar_dragging = false;
-                let mut picked_index: Option<usize> = None;
-
-                let area_resp = egui::Area::new(menu_id)
-                    .fixed_pos(menu_rect.min)
-                    .order(Order::Foreground)
-                    .fade_in(false)
-                    .show(ui.ctx(), |ui| {
-                        Frame::new()
-                            .fill(BG_SURFACE)
-                            .stroke(Stroke::new(1.0_f32, BORDER_DEFAULT))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(Margin::same(3))
-                            .shadow(Shadow {
-                                offset: [0, 3],
-                                blur: 12,
-                                spread: 0,
-                                color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x66),
-                            })
-                            .show(ui, |ui| {
-                                ui.set_width(shell_w);
-                                ui.spacing_mut().item_spacing.y = 0.0;
-                                let scroll_resp = show_custom_scroll_area(
-                                    ui,
-                                    menu_id.with("scroll"),
-                                    shell_w,
-                                    max_list_h,
-                                    max_list_h,
-                                    6.0,
-                                    3.0,
-                                    initial_scroll_y,
-                                    |ui, row_w| {
-                                        for (i, item) in images_snapshot.iter().enumerate() {
-                                            let is_selected = i == index;
-                                            let (row_rect, row_resp) = ui.allocate_exact_size(
-                                                Vec2::new(row_w, 34.0),
-                                                Sense::click(),
-                                            );
-                                            let row_bg = if is_selected {
-                                                if slot == 0 {
-                                                    BG_TOOLBAR_SELECTED
-                                                } else {
-                                                    SLOT_B_BG
-                                                }
-                                            } else if row_resp.hovered() {
-                                                BG_BUTTON_HOVER
-                                            } else {
-                                                Color32::TRANSPARENT
-                                            };
-                                            ui.painter().rect_filled(
-                                                row_rect,
-                                                CornerRadius::same(6),
-                                                row_bg,
-                                            );
-                                            let text_col = if is_selected {
-                                                if slot == 0 {
-                                                    ACCENT
-                                                } else {
-                                                    SLOT_B_TEXT
-                                                }
-                                            } else {
-                                                TEXT_PRIMARY
-                                            };
-                                            let text_galley = layout_truncated(
-                                                ui.painter(),
-                                                item.display_label(),
-                                                font_semibold(13.0),
-                                                text_col,
-                                                (row_w - 20.0).max(40.0),
-                                            );
-                                            ui.painter().galley(
-                                                Pos2::new(
-                                                    row_rect.left() + 10.0,
-                                                    row_rect.center().y
-                                                        - text_galley.size().y * 0.5,
-                                                ),
-                                                text_galley,
-                                                text_col,
-                                            );
-                                            if row_resp.hovered() {
-                                                ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                                            }
-                                            if row_resp.clicked() {
-                                                picked_index = Some(i);
-                                            }
-                                        }
-                                    },
-                                );
-                                scrollbar_dragging = scroll_resp.dragging;
-                            });
-                    });
-                if let Some(i) = picked_index {
-                    self.state.select_slot(slot, i);
-                    self.open_slot_menu = None;
-                }
-                if !menu_was_sized {
-                    ui.ctx().request_discard("slot menu sizing pass");
-                }
-
-                let press_in_menu = ui.ctx().input(|i| {
-                    i.pointer
-                        .press_origin()
-                        .is_some_and(|p| menu_rect.contains(p))
-                });
-                if ui.ctx().input(|i| i.pointer.any_click())
-                    && !scrollbar_dragging
-                    && !press_in_menu
-                    && !area_resp.response.hovered()
-                    && !trigger_resp.hovered()
-                {
-                    self.open_slot_menu = None;
-                }
+                self.render_slot_choice_menu(ui, slot, index, trigger_rect, trigger_resp.hovered());
             }
         }
 
@@ -3190,6 +4248,10 @@ impl UpscaleCompareApp {
                 )
                 .clicked()
                 {
+                    self.open_slot_menu = None;
+                    self.open_pane_menu = false;
+                    self.last_pane_menu_rect = None;
+                    self.inline_rename = None;
                     self.state.clear();
                     self.sync_gpu_cache();
                     self.save_session_now();
@@ -3205,12 +4267,17 @@ impl UpscaleCompareApp {
         draft: &mut AlignmentMode,
         inner_w: f32,
     ) {
-        let Some((a, b)) = self.state.active_pair() else {
+        let Some((other_slot, a, other)) = self
+            .state
+            .first_mismatched_active_slot()
+            .or_else(|| self.state.active_pair().map(|(a, b)| (1usize, a, b)))
+        else {
             self.modal = None;
             return;
         };
         let a_dims = format!("{} × {}", a.width, a.height);
-        let b_dims = format!("{} × {}", b.width, b.height);
+        let other_dims = format!("{} × {}", other.width, other.height);
+        let other_heading = format!("Image {} ", slot_label(other_slot));
 
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -3226,12 +4293,12 @@ impl UpscaleCompareApp {
             );
             ui.add_space(16.0);
             ui.label(
-                RichText::new("Image B ")
+                RichText::new(other_heading)
                     .font(font_regular(13.0))
                     .color(TEXT_LABEL),
             );
             ui.label(
-                RichText::new(b_dims)
+                RichText::new(other_dims)
                     .font(font_semibold(13.0))
                     .color(TEXT_MODAL),
             );
@@ -3542,7 +4609,7 @@ impl UpscaleCompareApp {
         ui.add_space(20.0);
         ui.label(
             RichText::new(
-                "At 100%, one source pixel of image A maps to one physical display pixel on your monitor, accounting for Windows DPI scaling. In Original Size this also applies to B. Match Width and Match Height scale B proportionally from the same top-left origin.",
+                "At 100%, one source pixel of image A maps to one physical display pixel on your monitor, accounting for Windows DPI scaling. In Original Size this applies to every active pane. Match Width and Match Height scale other panes proportionally to match A from the same top-left origin.",
             )
             .font(font_regular(10.5))
             .color(TEXT_MUTED),
@@ -3892,6 +4959,8 @@ impl eframe::App for UpscaleCompareApp {
         self.render_header(ctx);
         if self.modal.is_some() {
             self.open_slot_menu = None;
+            self.open_pane_menu = false;
+            self.last_pane_menu_rect = None;
         }
         if self.state.is_ready() {
             self.render_comparison(ctx);
@@ -5163,6 +6232,74 @@ fn draw_image_badge(
         galley,
         TEXT_PRIMARY,
     );
+}
+
+fn draw_pane_image_badge(
+    painter: egui::Painter,
+    pane_rect: Rect,
+    letter: &str,
+    label: &str,
+    chip_bg: Color32,
+    chip_text: Color32,
+) {
+    let pad_x = if pane_rect.width() >= 180.0 {
+        10.0
+    } else {
+        6.0
+    };
+    let max_w = (pane_rect.width() - pad_x * 2.0).max(24.0);
+    let max_text_w = (max_w - 44.0).max(8.0);
+    let galley = layout_truncated(
+        &painter,
+        label,
+        font_regular(11.0),
+        TEXT_PRIMARY,
+        max_text_w,
+    );
+    let (rect, show_label) = compute_pane_overlay_badge_layout(pane_rect, galley.size().x);
+
+    painter.rect(
+        rect,
+        CornerRadius::same(5),
+        BG_BADGE,
+        Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 24)),
+        StrokeKind::Inside,
+    );
+
+    let chip_w = 21.0f32.min((rect.width() - 6.0).max(14.0));
+    let chip_left = if show_label {
+        rect.left() + 5.0
+    } else {
+        rect.center().x - chip_w * 0.5
+    };
+    let chip_rect = Rect::from_min_size(
+        Pos2::new(chip_left, rect.center().y - 10.0),
+        Vec2::new(chip_w, 20.0),
+    );
+    painter.rect_filled(chip_rect, CornerRadius::same(3), chip_bg);
+    painter.text(
+        chip_rect.center(),
+        egui::Align2::CENTER_CENTER,
+        letter,
+        font_semibold(10.0),
+        chip_text,
+    );
+
+    if show_label {
+        let text_left = chip_rect.right() + 8.0;
+        let text_right = (rect.right() - 8.0).max(text_left);
+        if text_right > text_left + 1.0 {
+            let text_clip = Rect::from_min_max(
+                Pos2::new(text_left, rect.top()),
+                Pos2::new(text_right, rect.bottom()),
+            );
+            painter.with_clip_rect(text_clip).galley(
+                Pos2::new(text_left, rect.center().y - galley.size().y * 0.5),
+                galley,
+                TEXT_PRIMARY,
+            );
+        }
+    }
 }
 
 fn toolbar_text_button(ui: &mut Ui, label: &str, selected: bool, width: f32) -> Response {

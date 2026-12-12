@@ -1542,3 +1542,253 @@ fn gpu_texture_eviction_keeps_10_4k_images_resident_and_evicts_lru_unpinned_over
     assert_eq!(evicted, vec!["huge_3".to_string(), "huge_4".to_string()]);
     assert!(!evicted.iter().any(|id| id == "huge_1" || id == "huge_2"));
 }
+
+#[test]
+fn single_row_side_by_side_geometry_supports_2_through_10_panes_with_exact_seams_and_hit_testing() {
+    use upscale_compare::geometry::{
+        panel_size_for_panes, side_pane_bounds_x, side_pane_index_at_x,
+    };
+
+    let stage_left = 9.0;
+    let stage_w = 1902.0;
+    let stage_h = 920.0;
+    let stage = Size::new(stage_w, stage_h);
+
+    for pane_count in 2..=10 {
+        let panel = panel_size_for_panes(stage, CompareMode::Side, pane_count);
+        // Single horizontal row: height is always the full stage height (never a 2D grid).
+        assert_eq!(panel.height, stage_h);
+        let expected_w = (stage_w - (pane_count - 1) as f64) / pane_count as f64;
+        assert!(
+            (panel.width - expected_w).abs() < 1e-9,
+            "pane_count={pane_count}: panel.width={}, expected={expected_w}",
+            panel.width
+        );
+
+        let mut prev_right: Option<f64> = None;
+        for idx in 0..pane_count {
+            let (left, right) = side_pane_bounds_x(stage_left, stage_w, pane_count, idx);
+            assert!(right > left);
+            if idx == 0 {
+                assert!((left - stage_left).abs() < 1e-9);
+            }
+            if let Some(prev) = prev_right {
+                // Crisp 1px vertical seam between adjacent panes.
+                assert!(
+                    ((left - prev) - 1.0).abs() < 1e-9,
+                    "expected 1px seam between panes {} and {}: prev={prev}, left={left}",
+                    idx - 1,
+                    idx
+                );
+            }
+            if idx + 1 == pane_count {
+                assert!((right - (stage_left + stage_w)).abs() < 1e-9);
+            } else {
+                assert!(((right - left) - panel.width).abs() < 1e-9);
+            }
+
+            // Center of pane `idx` maps back to `idx` for cursor-anchored wheel zoom.
+            let local_center = (left + right) * 0.5 - stage_left;
+            assert_eq!(
+                side_pane_index_at_x(local_center, panel.width, pane_count),
+                idx
+            );
+            prev_right = Some(right);
+        }
+
+        // Out-of-bounds coordinates clamp cleanly to first/last pane.
+        assert_eq!(side_pane_index_at_x(-50.0, panel.width, pane_count), 0);
+        assert_eq!(
+            side_pane_index_at_x(stage_w + 500.0, panel.width, pane_count),
+            pane_count - 1
+        );
+    }
+}
+
+#[test]
+fn multi_pane_geometry_aligns_all_panes_to_slot_a_and_preserves_100_percent_pixel_accuracy() {
+    use upscale_compare::geometry::{multi_pane_geometry, panel_size_for_panes};
+
+    let sizes = [
+        Size::new(2560.0, 1440.0), // A: 1440p baseline
+        Size::new(3840.0, 2160.0), // B: 4K
+        Size::new(1920.0, 1080.0), // C: 1080p
+        Size::new(3440.0, 1440.0), // D: 21:9 ultrawide
+    ];
+
+    let orig = multi_pane_geometry(&sizes, AlignmentMode::Original).unwrap();
+    assert_eq!(orig.relative_scales, vec![1.0, 1.0, 1.0, 1.0]);
+    assert_eq!(orig.bounds, Size::new(3840.0, 2160.0));
+
+    let width = multi_pane_geometry(&sizes, AlignmentMode::Width).unwrap();
+    assert!((width.relative_scales[0] - 1.0).abs() < 1e-12);
+    assert!((width.relative_scales[1] - (2560.0 / 3840.0)).abs() < 1e-12);
+    assert!((width.relative_scales[2] - (2560.0 / 1920.0)).abs() < 1e-12);
+    assert!((width.relative_scales[3] - (2560.0 / 3440.0)).abs() < 1e-12);
+    assert!((width.bounds.width - 2560.0).abs() < 1e-9);
+    assert!((width.bounds.height - 1440.0).abs() < 1e-9);
+
+    let height = multi_pane_geometry(&sizes, AlignmentMode::Height).unwrap();
+    assert!((height.relative_scales[0] - 1.0).abs() < 1e-12);
+    assert!((height.relative_scales[1] - (1440.0 / 2160.0)).abs() < 1e-12);
+    assert!((height.relative_scales[2] - (1440.0 / 1080.0)).abs() < 1e-12);
+    assert!((height.relative_scales[3] - 1.0).abs() < 1e-12);
+    assert!((height.bounds.width - 3440.0).abs() < 1e-9);
+    assert!((height.bounds.height - 1440.0).abs() < 1e-9);
+
+    // At 100% zoom across 10 panes in Original Size, every pane maintains exact 1:1 physical pixels.
+    let stage = Size::new(2544.0, 1300.0);
+    let panel10 = panel_size_for_panes(stage, CompareMode::Side, 10);
+    let view_100 = View {
+        zoom: Some(1.0),
+        center: Point::new(1280.4, 720.6),
+    };
+    for dpr in [1.0, 1.25, 1.5, 2.0] {
+        let scale = scale_for(view_100, panel10, orig.bounds, dpr);
+        for pane_idx in 0..10 {
+            let pane_pos = Point::new(9.0 + pane_idx as f64 * (panel10.width + 1.0), 77.0);
+            let tx = physical_image_transform(view_100, panel10, scale, dpr, pane_pos, 1.0);
+            assert_eq!(tx.phys_scale, 1.0);
+            assert!(tx.nearest);
+            assert_eq!(tx.origin_phys.x.fract(), 0.0);
+            assert_eq!(tx.origin_phys.y.fract(), 0.0);
+        }
+    }
+}
+
+#[test]
+fn multi_slot_bottom_bar_layout_keeps_badge_trigger_and_pencil_clickable_and_in_bounds_at_10_panes()
+{
+    use eframe::egui::{Pos2, Rect};
+    use upscale_compare::geometry::side_pane_bounds_x;
+    use upscale_compare::ui::compute_multi_slot_layout;
+
+    for bar_w in [
+        3424.0f64, 2544.0, 1904.0, 1520.0, 1264.0, 1008.0, 784.0, 624.0,
+    ] {
+        for pane_count in [3usize, 5, 8, 10] {
+            for slot in 0..pane_count {
+                let (left_x, right_x) = side_pane_bounds_x(9.0, bar_w, pane_count, slot);
+                let col_rect = Rect::from_min_max(
+                    Pos2::new(left_x as f32, 650.0),
+                    Pos2::new(right_x as f32, 713.0),
+                );
+                for label_w in [18.0f32, 120.0, 480.0] {
+                    let l = compute_multi_slot_layout(col_rect, label_w);
+                    assert!(
+                        l.badge_rect.left() >= col_rect.left() - 1e-3,
+                        "badge overflowed left at bar_w={bar_w}, panes={pane_count}"
+                    );
+                    assert!(
+                        l.badge_rect.width() >= 12.0 && l.badge_rect.height() >= 12.0,
+                        "badge too small at bar_w={bar_w}, panes={pane_count}"
+                    );
+                    assert!(
+                        l.trigger_rect.left() >= l.badge_rect.right() - 1e-3,
+                        "trigger overlapped badge at bar_w={bar_w}, panes={pane_count}"
+                    );
+                    assert!(
+                        l.trigger_rect.width() >= 10.0 && l.trigger_rect.height() >= 20.0,
+                        "trigger too small at bar_w={bar_w}, panes={pane_count}"
+                    );
+                    assert!(
+                        l.pencil_rect.left() >= l.trigger_rect.right() - 1e-3,
+                        "pencil overlapped trigger at bar_w={bar_w}, panes={pane_count}"
+                    );
+                    assert!(
+                        l.pencil_rect.right() <= col_rect.right() + 1e-3,
+                        "pencil pushed outside column at bar_w={bar_w}, panes={pane_count}: pencil_right={}, col_right={}",
+                        l.pencil_rect.right(),
+                        col_rect.right()
+                    );
+                    assert!(
+                        l.pencil_rect.width() >= 12.0 && l.pencil_rect.height() >= 20.0,
+                        "pencil too small at bar_w={bar_w}, panes={pane_count}"
+                    );
+                    assert!(l.info_left >= col_rect.left() - 1e-3);
+                    assert!(l.info_left + l.info_max_width <= col_rect.right() + 1e-3);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn pane_overlay_badges_stay_clipped_within_each_pane_up_to_10_panes() {
+    use eframe::egui::{Pos2, Rect};
+    use upscale_compare::geometry::side_pane_bounds_x;
+    use upscale_compare::ui::compute_pane_overlay_badge_layout;
+
+    for stage_w in [2540.0f64, 1900.0, 1260.0, 780.0] {
+        for pane_count in 3..=10 {
+            for idx in 0..pane_count {
+                let (left_x, right_x) = side_pane_bounds_x(9.0, stage_w, pane_count, idx);
+                let pane_rect = Rect::from_min_max(
+                    Pos2::new(left_x as f32, 77.0),
+                    Pos2::new(right_x as f32, 700.0),
+                );
+                let (badge_rect, _show_label) = compute_pane_overlay_badge_layout(pane_rect, 600.0);
+                assert!(badge_rect.left() >= pane_rect.left());
+                assert!(
+                    badge_rect.right() <= pane_rect.right() + 1e-3,
+                    "badge overflowed pane {idx}/{pane_count} at stage_w={stage_w}: badge_right={}, pane_right={}",
+                    badge_rect.right(),
+                    pane_rect.right()
+                );
+                assert!(badge_rect.top() >= pane_rect.top());
+            }
+        }
+    }
+}
+
+#[test]
+fn floating_inline_editor_and_header_pane_selector_stay_within_viewport_bounds() {
+    use eframe::egui::{Pos2, Rect, Vec2};
+    use upscale_compare::ui::{
+        compute_dropdown_menu_rect, compute_floating_inline_editor_rect, compute_pane_menu_rect,
+        compute_pane_selector_tier, PaneSelectorTier,
+    };
+
+    // Header pane selector degrades gracefully so it never collides with centered brand.
+    assert_eq!(
+        compute_pane_selector_tier(260.0),
+        PaneSelectorTier::EyebrowAndFull
+    );
+    assert_eq!(
+        compute_pane_selector_tier(180.0),
+        PaneSelectorTier::FullNoEyebrow
+    );
+    assert_eq!(
+        compute_pane_selector_tier(130.0),
+        PaneSelectorTier::CompactStepper
+    );
+    assert_eq!(
+        compute_pane_selector_tier(70.0),
+        PaneSelectorTier::DropdownOnly
+    );
+    assert_eq!(compute_pane_selector_tier(30.0), PaneSelectorTier::Hidden);
+
+    let vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+
+    // Pane count menu anchors cleanly below header trigger within viewport.
+    let header_trigger = Rect::from_min_size(Pos2::new(360.0, 19.0), Vec2::new(84.0, 30.0));
+    let pane_menu = compute_pane_menu_rect(header_trigger, 9, vp);
+    assert!(pane_menu.top() > header_trigger.bottom());
+    assert!(pane_menu.right() <= vp.right() - 6.0 + 1e-3);
+    assert!(pane_menu.bottom() <= vp.bottom() - 6.0 + 1e-3);
+
+    // Narrow rightmost Slot J floating inline editor shifts left to stay 100% inside viewport.
+    let slot_j_row = Rect::from_min_size(Pos2::new(1180.0, 660.0), Vec2::new(82.0, 29.0));
+    let editor_j = compute_floating_inline_editor_rect(slot_j_row, 340.0, vp);
+    assert!(editor_j.width() >= 220.0);
+    assert!(editor_j.left() >= 6.0);
+    assert!(editor_j.right() <= vp.right() - 6.0 + 1e-3);
+
+    // Narrow rightmost Slot J dropdown menu shifts left to remain readable inside viewport.
+    let slot_j_trigger = Rect::from_min_size(Pos2::new(1180.0, 660.0), Vec2::new(56.0, 29.0));
+    let menu_j = compute_dropdown_menu_rect(slot_j_trigger, 360.0, 10, vp);
+    assert!(menu_j.width() >= 380.0);
+    assert!(menu_j.left() >= 6.0);
+    assert!(menu_j.right() <= vp.right() - 6.0 + 1e-3);
+    assert!(menu_j.bottom() < slot_j_trigger.top());
+}

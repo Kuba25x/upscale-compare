@@ -1,10 +1,11 @@
 use crate::geometry::{
-    center_of, clamp, comparison_geometry, pan_by, scale_for, zoom_at, ComparisonGeometry,
+    aligned_size_for, center_of, clamp, comparison_geometry, multi_pane_geometry, pan_by,
+    scale_for, zoom_at, ComparisonGeometry, MultiComparisonGeometry,
 };
 use crate::model::{
     default_label_from_name, sanitize_text, AlignmentChoice, AlignmentMode, CompareMode,
     ComparisonConfig, ComparisonMetadata, ImageEntry, Point, Size, View, MAX_IMAGES,
-    MAX_LABEL_CHARS, MAX_ZOOM, MIN_ZOOM,
+    MAX_LABEL_CHARS, MAX_SIDE_PANES, MAX_ZOOM, MIN_SIDE_PANES, MIN_ZOOM,
 };
 
 pub fn image_pair(images: &[ImageEntry], selected: [usize; 2]) -> Option<[String; 2]> {
@@ -18,6 +19,77 @@ pub fn image_pair(images: &[ImageEntry], selected: [usize; 2]) -> Option<[String
     } else {
         Some([b.id.clone(), a.id.clone()])
     }
+}
+
+fn sorted_id_pair(a: &ImageEntry, b: &ImageEntry) -> Option<[String; 2]> {
+    if a.id == b.id {
+        return None;
+    }
+    if a.id < b.id {
+        Some([a.id.clone(), b.id.clone()])
+    } else {
+        Some([b.id.clone(), a.id.clone()])
+    }
+}
+
+fn next_unused_image_index(image_count: usize, used: &[usize]) -> usize {
+    (0..image_count)
+        .find(|idx| !used.contains(idx))
+        .unwrap_or(0)
+}
+
+/// Validates and clamps `config.selected`, `config.side_panes`, and `config.extra_selected`
+/// against `image_count` so restored or mutated configs are always internally consistent.
+pub fn normalize_side_slots(config: &mut ComparisonConfig, image_count: usize) {
+    if image_count == 0 {
+        config.selected = [0, 1];
+        config.side_panes = MIN_SIDE_PANES;
+        config.extra_selected.clear();
+        return;
+    }
+    if image_count == 1 {
+        config.selected = [0, 0];
+        config.side_panes = MIN_SIDE_PANES;
+        config.extra_selected.clear();
+        return;
+    }
+
+    let max_panes = image_count.min(MAX_SIDE_PANES);
+    config.side_panes = config.side_panes.clamp(MIN_SIDE_PANES, max_panes);
+
+    if config.selected[0] >= image_count
+        || config.selected[1] >= image_count
+        || (config.side_panes == MIN_SIDE_PANES && config.selected[0] == config.selected[1])
+    {
+        config.selected = [0, 1];
+    }
+
+    let needed_extra = config.side_panes.saturating_sub(MIN_SIDE_PANES);
+    let mut normalized_extra = Vec::with_capacity(needed_extra);
+    let mut used = vec![config.selected[0], config.selected[1]];
+
+    for &idx in config.extra_selected.iter().take(needed_extra) {
+        let valid = if idx < image_count {
+            idx
+        } else {
+            next_unused_image_index(image_count, &used)
+        };
+        normalized_extra.push(valid);
+        used.push(valid);
+    }
+
+    while normalized_extra.len() < needed_extra {
+        let next = next_unused_image_index(image_count, &used);
+        normalized_extra.push(next);
+        used.push(next);
+    }
+
+    config.extra_selected = normalized_extra;
+}
+
+fn is_centered_on(view: View, bounds: Size) -> bool {
+    let center = center_of(bounds);
+    (center.x - view.center.x).abs() <= 1e-6 && (center.y - view.center.y).abs() <= 1e-6
 }
 
 pub fn choice_for<'a>(
@@ -239,9 +311,69 @@ impl ComparisonState {
         !self.images.is_empty()
     }
 
-    /// Returns `true` when at least two images are loaded and A/B comparison controls are active.
+    /// Returns `true` when at least two images are loaded and comparison controls are active.
     pub fn can_compare(&self) -> bool {
         self.images.len() >= 2
+    }
+
+    /// Returns `true` when the Side-by-Side pane-count selector should be visible (3+ images in Side mode).
+    pub fn can_select_side_panes(&self) -> bool {
+        self.config.mode == CompareMode::Side && self.images.len() >= 3
+    }
+
+    /// Returns the maximum selectable Side-by-Side pane count for the currently loaded images.
+    pub fn max_side_panes(&self) -> usize {
+        self.images.len().clamp(MIN_SIDE_PANES, MAX_SIDE_PANES)
+    }
+
+    /// Returns the number of panes actively displayed on the stage (`0`, `1`, `2`, or `2..=10`).
+    pub fn active_pane_count(&self) -> usize {
+        if self.images.is_empty() {
+            0
+        } else if self.images.len() == 1 {
+            1
+        } else if self.config.mode == CompareMode::Side {
+            self.config
+                .side_panes
+                .clamp(MIN_SIDE_PANES, self.images.len().min(MAX_SIDE_PANES))
+        } else {
+            MIN_SIDE_PANES
+        }
+    }
+
+    /// Returns `true` when displaying 3..=10 simultaneous panes in Side-by-Side mode.
+    pub fn is_multi_pane_side(&self) -> bool {
+        self.config.mode == CompareMode::Side && self.active_pane_count() >= 3
+    }
+
+    /// Returns the ordered list of loaded image indices assigned to each active pane (`A`..`J`).
+    pub fn active_slots(&self) -> Vec<usize> {
+        let count = self.active_pane_count();
+        if count == 0 {
+            return Vec::new();
+        }
+        if count == 1 {
+            return vec![self.config.selected[0].min(self.images.len() - 1)];
+        }
+        let mut slots = Vec::with_capacity(count);
+        slots.push(self.config.selected[0].min(self.images.len() - 1));
+        slots.push(self.config.selected[1].min(self.images.len() - 1));
+        for s in MIN_SIDE_PANES..count {
+            let idx = self
+                .config
+                .extra_selected
+                .get(s - MIN_SIDE_PANES)
+                .copied()
+                .filter(|&i| i < self.images.len())
+                .unwrap_or_else(|| next_unused_image_index(self.images.len(), &slots));
+            slots.push(idx);
+        }
+        slots
+    }
+
+    /// Returns the loaded image index assigned to `slot` (`0` = A, `1` = B, ..., `9` = J).
+    pub fn slot_image_index(&self, slot: usize) -> Option<usize> {
+        self.active_slots().get(slot).copied()
     }
 
     /// Returns `true` when the viewer stage is active (1 to `MAX_IMAGES` images loaded).
@@ -261,9 +393,6 @@ impl ComparisonState {
         }
         let a = self.images.get(self.config.selected[0])?;
         let b = self.images.get(self.config.selected[1])?;
-        if a.id == b.id {
-            return None;
-        }
         Some((a, b))
     }
 
@@ -279,7 +408,29 @@ impl ComparisonState {
             .unwrap_or(AlignmentMode::Original)
     }
 
+    /// Computes relative scales and union bounds across all active panes (`1..=10`).
+    pub fn active_multi_geometry(&self) -> Option<MultiComparisonGeometry> {
+        let slots = self.active_slots();
+        let sizes: Vec<Size> = slots
+            .iter()
+            .filter_map(|&idx| self.images.get(idx).map(ImageEntry::size))
+            .collect();
+        multi_pane_geometry(&sizes, self.active_alignment())
+    }
+
     pub fn active_geometry(&self) -> Option<ComparisonGeometry> {
+        if self.is_multi_pane_side() {
+            let multi = self.active_multi_geometry()?;
+            let a = self.active_image_a()?;
+            let b = self.images.get(self.config.selected[1]).unwrap_or(a);
+            let (relative_scale, aligned_b) =
+                aligned_size_for(a.size(), b.size(), self.active_alignment());
+            return Some(ComparisonGeometry {
+                relative_scale,
+                aligned_b,
+                bounds: multi.bounds,
+            });
+        }
         if let Some((a, b)) = self.active_pair() {
             return Some(comparison_geometry(
                 a.size(),
@@ -296,17 +447,28 @@ impl ComparisonState {
         })
     }
 
+    /// Returns the first active slot (`>= 1`) whose pixel dimensions differ from Slot A.
+    pub fn first_mismatched_active_slot(&self) -> Option<(usize, &ImageEntry, &ImageEntry)> {
+        if !self.can_compare() {
+            return None;
+        }
+        let slots = self.active_slots();
+        let a = self.images.get(*slots.first()?)?;
+        for (slot, &idx) in slots.iter().enumerate().skip(1) {
+            if let Some(other) = self.images.get(idx) {
+                if other.width != a.width || other.height != a.height {
+                    return Some((slot, a, other));
+                }
+            }
+        }
+        None
+    }
+
     pub fn should_prompt_alignment(&self) -> bool {
-        let Some((a, b)) = self.active_pair() else {
-            return false;
-        };
-        let Some(pair) = self.active_pair_ids() else {
-            return false;
-        };
-        if choice_for(&self.alignment_choices, Some(&pair)).is_some() {
+        if !self.can_compare() || !self.alignment_choices.is_empty() {
             return false;
         }
-        a.width != b.width || a.height != b.height
+        self.first_mismatched_active_slot().is_some()
     }
 
     pub fn replace_all(&mut self, next_images: Vec<ImageEntry>) -> Result<(), String> {
@@ -371,6 +533,8 @@ impl ComparisonState {
                 true,
                 old_a_size,
             );
+            self.config.side_panes = MIN_SIDE_PANES;
+            self.config.extra_selected.clear();
         }
         self.dirty_session = true;
         Ok(())
@@ -381,23 +545,54 @@ impl ComparisonState {
             return Err("Invalid image slot.".to_string());
         }
         let old_a_size = self.active_image_a().map(ImageEntry::size);
+        let old_bounds = self.active_geometry().map(|g| g.bounds);
+        let was_multi = self.is_multi_pane_side();
+        let affected = self.images.len() == 1 || self.active_slots().contains(&index);
         self.images[index] = replacement;
         self.alignment_choices = retain_choices(&self.alignment_choices, &self.images);
-        if self.has_images() && (self.images.len() == 1 || self.config.selected.contains(&index)) {
-            let selected = if self.images.len() >= 2 {
-                self.config.selected
+        if self.has_images() && affected {
+            if was_multi {
+                let a_replaced = index == self.config.selected[0];
+                if self.config.view.zoom.is_some() {
+                    if a_replaced {
+                        if let (Some(old_a), Some(new_a)) =
+                            (old_a_size, self.active_image_a().map(ImageEntry::size))
+                        {
+                            self.config.view = preserve_view_for_anchor_change(
+                                self.config.view,
+                                old_a,
+                                new_a,
+                                self.active_alignment(),
+                                false,
+                            );
+                        }
+                    }
+                } else if a_replaced
+                    || old_bounds.is_some_and(|b| is_centered_on(self.config.view, b))
+                {
+                    if let Some(geom) = self.active_geometry() {
+                        self.config.view = View {
+                            zoom: None,
+                            center: center_of(geom.bounds),
+                        };
+                    }
+                }
             } else {
-                [0, 0]
-            };
-            self.config = select_images_from_anchor(
-                &self.config,
-                &self.images,
-                selected,
-                &self.alignment_choices,
-                true,
-                true,
-                old_a_size,
-            );
+                let selected = if self.images.len() >= 2 {
+                    self.config.selected
+                } else {
+                    [0, 0]
+                };
+                self.config = select_images_from_anchor(
+                    &self.config,
+                    &self.images,
+                    selected,
+                    &self.alignment_choices,
+                    true,
+                    true,
+                    old_a_size,
+                );
+            }
         }
         self.dirty_session = true;
         Ok(())
@@ -408,14 +603,22 @@ impl ComparisonState {
             return None;
         }
         let old_a_size = self.active_image_a().map(ImageEntry::size);
-        let old_ids = [
+        let old_slot_count = MIN_SIDE_PANES + self.config.extra_selected.len();
+        let mut old_ids: Vec<Option<String>> = Vec::with_capacity(old_slot_count);
+        old_ids.push(
             self.images
                 .get(self.config.selected[0])
                 .map(|i| i.id.clone()),
+        );
+        old_ids.push(
             self.images
                 .get(self.config.selected[1])
                 .map(|i| i.id.clone()),
-        ];
+        );
+        for &slot_idx in &self.config.extra_selected {
+            old_ids.push(self.images.get(slot_idx).map(|i| i.id.clone()));
+        }
+
         let removed = self.images.remove(index);
         self.alignment_choices = retain_choices(&self.alignment_choices, &self.images);
 
@@ -424,6 +627,8 @@ impl ComparisonState {
             self.metadata = ComparisonMetadata::default();
             self.alignment_choices.clear();
         } else if self.images.len() == 1 {
+            self.config.side_panes = MIN_SIDE_PANES;
+            self.config.extra_selected.clear();
             self.config = select_images_from_anchor(
                 &self.config,
                 &self.images,
@@ -438,19 +643,64 @@ impl ComparisonState {
                 let target = opt.as_ref()?;
                 self.images.iter().position(|img| &img.id == target)
             };
-            let a_surv = find_id(&old_ids[0]);
-            let b_surv = find_id(&old_ids[1]);
-            let a = a_surv.unwrap_or(if b_surv == Some(0) { 1 } else { 0 });
-            let b = b_surv.unwrap_or(if a == 0 { 1 } else { 0 });
-            self.config = select_images_from_anchor(
-                &self.config,
-                &self.images,
-                [a, b],
-                &self.alignment_choices,
-                true,
-                false,
-                old_a_size,
-            );
+            let target_panes = self
+                .config
+                .side_panes
+                .clamp(MIN_SIDE_PANES, self.images.len().min(MAX_SIDE_PANES));
+
+            if target_panes <= MIN_SIDE_PANES {
+                let a_surv = find_id(&old_ids[0]);
+                let b_surv = find_id(&old_ids[1]);
+                let a = a_surv.unwrap_or(if b_surv == Some(0) { 1 } else { 0 });
+                let b = b_surv.unwrap_or(if a == 0 { 1 } else { 0 });
+                self.config.side_panes = MIN_SIDE_PANES;
+                self.config.extra_selected.clear();
+                self.config = select_images_from_anchor(
+                    &self.config,
+                    &self.images,
+                    [a, b],
+                    &self.alignment_choices,
+                    true,
+                    false,
+                    old_a_size,
+                );
+            } else {
+                let mut resolved: Vec<Option<usize>> = (0..target_panes)
+                    .map(|s| old_ids.get(s).and_then(find_id))
+                    .collect();
+                let mut used: Vec<usize> = resolved.iter().copied().flatten().collect();
+                for slot_opt in &mut resolved {
+                    if slot_opt.is_none() {
+                        let fill = next_unused_image_index(self.images.len(), &used);
+                        *slot_opt = Some(fill);
+                        used.push(fill);
+                    }
+                }
+                let final_slots: Vec<usize> =
+                    resolved.into_iter().map(|v| v.unwrap_or(0)).collect();
+                self.config.selected = [final_slots[0], final_slots[1]];
+                self.config.extra_selected = final_slots[MIN_SIDE_PANES..].to_vec();
+                self.config.side_panes = target_panes;
+
+                if self.config.view.zoom.is_some() {
+                    if let (Some(old_a), Some(new_a)) =
+                        (old_a_size, self.active_image_a().map(ImageEntry::size))
+                    {
+                        self.config.view = preserve_view_for_anchor_change(
+                            self.config.view,
+                            old_a,
+                            new_a,
+                            self.active_alignment(),
+                            false,
+                        );
+                    }
+                } else if let Some(geom) = self.active_geometry() {
+                    self.config.view = View {
+                        zoom: None,
+                        center: center_of(geom.bounds),
+                    };
+                }
+            }
         }
         self.dirty_session = true;
         Some(removed)
@@ -464,27 +714,135 @@ impl ComparisonState {
         self.dirty_session = true;
     }
 
+    /// Sets the desired Side-by-Side pane count (`2..=images.len().min(10)`).
+    /// Increasing preserves all existing slot assignments and auto-populates new slots with
+    /// distinct undisplayed loaded images in loaded order.
+    pub fn set_side_panes(&mut self, count: usize) {
+        if !self.can_compare() {
+            return;
+        }
+        let max_panes = self.images.len().min(MAX_SIDE_PANES);
+        let target = count.clamp(MIN_SIDE_PANES, max_panes);
+        let needed_extra = target.saturating_sub(MIN_SIDE_PANES);
+        if self.config.side_panes == target && self.config.extra_selected.len() == needed_extra {
+            return;
+        }
+
+        let old_bounds = self.active_geometry().map(|g| g.bounds);
+        let was_centered = old_bounds.is_some_and(|b| is_centered_on(self.config.view, b));
+
+        self.config.side_panes = target;
+        if self.config.extra_selected.len() > needed_extra {
+            self.config.extra_selected.truncate(needed_extra);
+        } else {
+            let mut used = vec![self.config.selected[0], self.config.selected[1]];
+            used.extend(self.config.extra_selected.iter().copied());
+            while self.config.extra_selected.len() < needed_extra {
+                let next = next_unused_image_index(self.images.len(), &used);
+                self.config.extra_selected.push(next);
+                used.push(next);
+            }
+        }
+
+        // If shrinking back to 2 panes while A and B were assigned the same image, restore
+        // distinct A/B pair cleanly so 2-pane interactions stay well-behaved.
+        if target == MIN_SIDE_PANES && self.config.selected[0] == self.config.selected[1] {
+            let used = [self.config.selected[0]];
+            self.config.selected[1] = next_unused_image_index(self.images.len(), &used);
+        }
+
+        if self.config.view.zoom.is_none() && was_centered {
+            if let Some(geom) = self.active_geometry() {
+                self.config.view = View {
+                    zoom: None,
+                    center: center_of(geom.bounds),
+                };
+            }
+        }
+
+        self.dirty_session = true;
+    }
+
     pub fn select_slot(&mut self, slot: usize, target_index: usize) {
-        if !self.can_compare() || slot > 1 || target_index >= self.images.len() {
+        if !self.can_compare() || target_index >= self.images.len() {
             return;
         }
-        if self.config.selected[slot] == target_index {
+        if !self.is_multi_pane_side() {
+            if slot > 1 {
+                return;
+            }
+            if self.config.selected[slot] == target_index {
+                return;
+            }
+            let mut selected = self.config.selected;
+            let other = 1 - slot;
+            if selected[other] == target_index {
+                selected[other] = selected[slot];
+            }
+            selected[slot] = target_index;
+            self.config = select_images(
+                &self.config,
+                &self.images,
+                selected,
+                &self.alignment_choices,
+                true,
+                true,
+            );
+            self.dirty_session = true;
             return;
         }
-        let mut selected = self.config.selected;
-        let other = 1 - slot;
-        if selected[other] == target_index {
-            selected[other] = selected[slot];
+
+        let active_count = self.active_pane_count();
+        if slot >= active_count {
+            return;
         }
-        selected[slot] = target_index;
-        self.config = select_images(
-            &self.config,
-            &self.images,
-            selected,
-            &self.alignment_choices,
-            true,
-            true,
-        );
+        if self.slot_image_index(slot) == Some(target_index) {
+            return;
+        }
+
+        let old_a_size = self.active_image_a().map(ImageEntry::size);
+        let old_bounds = self.active_geometry().map(|g| g.bounds);
+        let was_centered = old_bounds.is_some_and(|b| is_centered_on(self.config.view, b));
+
+        match slot {
+            0 => self.config.selected[0] = target_index,
+            1 => self.config.selected[1] = target_index,
+            s => {
+                let extra_idx = s - MIN_SIDE_PANES;
+                if extra_idx < self.config.extra_selected.len() {
+                    self.config.extra_selected[extra_idx] = target_index;
+                }
+            }
+        }
+
+        if slot == 0 {
+            let mode = self.active_alignment();
+            let new_a_size = self.images[target_index].size();
+            if self.config.view.zoom.is_some() {
+                if let Some(old_a) = old_a_size {
+                    self.config.view = preserve_view_for_anchor_change(
+                        self.config.view,
+                        old_a,
+                        new_a_size,
+                        mode,
+                        false,
+                    );
+                }
+            } else if let Some(geom) = self.active_geometry() {
+                self.config.view = View {
+                    zoom: None,
+                    center: center_of(geom.bounds),
+                };
+            }
+        } else if self.config.view.zoom.is_none() && was_centered {
+            if let Some(geom) = self.active_geometry() {
+                self.config.view = View {
+                    zoom: None,
+                    center: center_of(geom.bounds),
+                };
+            }
+        }
+
         self.dirty_session = true;
     }
 
@@ -499,6 +857,30 @@ impl ComparisonState {
         } else {
             (current + len - 1) % len
         };
+        if self.is_multi_pane_side() {
+            let old_a_size = self.active_image_a().map(ImageEntry::size);
+            self.config.selected[0] = next;
+            let mode = self.active_alignment();
+            let new_a_size = self.images[next].size();
+            if let Some(old_a) = old_a_size {
+                if self.config.view.zoom.is_some() || mode == AlignmentMode::Original {
+                    self.config.view = preserve_view_for_anchor_change(
+                        self.config.view,
+                        old_a,
+                        new_a_size,
+                        mode,
+                        false,
+                    );
+                } else if let Some(geom) = self.active_geometry() {
+                    self.config.view = View {
+                        zoom: None,
+                        center: center_of(geom.bounds),
+                    };
+                }
+            }
+            self.dirty_session = true;
+            return;
+        }
         let mut selected = self.config.selected;
         if selected[1] == next {
             selected[1] = selected[0];
@@ -533,7 +915,20 @@ impl ComparisonState {
 
     pub fn set_mode(&mut self, mode: CompareMode) {
         if self.config.mode != mode {
+            let old_bounds = self.active_geometry().map(|g| g.bounds);
+            let was_centered = old_bounds.is_some_and(|b| is_centered_on(self.config.view, b));
             self.config.mode = mode;
+            if mode == CompareMode::Side && self.can_compare() {
+                normalize_side_slots(&mut self.config, self.images.len());
+            }
+            if self.config.view.zoom.is_none() && was_centered {
+                if let Some(geom) = self.active_geometry() {
+                    self.config.view = View {
+                        zoom: None,
+                        center: center_of(geom.bounds),
+                    };
+                }
+            }
             self.dirty_session = true;
         }
     }
@@ -630,13 +1025,42 @@ impl ComparisonState {
     }
 
     pub fn set_alignment(&mut self, mode: AlignmentMode) {
-        let Some(pair) = self.active_pair_ids() else {
+        if !self.can_compare() {
             return;
-        };
-        let Some((a, b)) = self.active_pair() else {
+        }
+        let pair = self
+            .active_pair_ids()
+            .or_else(|| {
+                let slots = self.active_slots();
+                let a = self.images.get(*slots.first()?)?;
+                slots
+                    .iter()
+                    .skip(1)
+                    .find_map(|&idx| sorted_id_pair(a, self.images.get(idx)?))
+            })
+            .or_else(|| sorted_id_pair(self.images.first()?, self.images.get(1)?));
+        let Some(pair) = pair else {
             return;
         };
         let current = self.active_alignment();
+        if self.is_multi_pane_side() {
+            let old_bounds = self.active_geometry().map(|g| g.bounds);
+            let was_centered = old_bounds.is_some_and(|b| is_centered_on(self.config.view, b));
+            self.alignment_choices = vec![AlignmentChoice { pair, mode }];
+            if current != mode && self.config.view.zoom.is_none() && was_centered {
+                if let Some(geom) = self.active_geometry() {
+                    self.config.view = View {
+                        zoom: None,
+                        center: center_of(geom.bounds),
+                    };
+                }
+            }
+            self.dirty_session = true;
+            return;
+        }
+        let Some((a, b)) = self.active_pair() else {
+            return;
+        };
         let a_clone = a.clone();
         let b_clone = b.clone();
         self.config = change_alignment(&self.config, &a_clone, &b_clone, current, mode);

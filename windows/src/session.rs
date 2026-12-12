@@ -50,14 +50,7 @@ pub fn load_session_from(path: &Path) -> Result<Option<SavedSession>, String> {
     if session.images.len() > MAX_IMAGES {
         session.images.truncate(MAX_IMAGES);
     }
-    if session.images.len() == 1 {
-        session.config.selected = [0, 0];
-    } else if session.config.selected[0] >= session.images.len()
-        || session.config.selected[1] >= session.images.len()
-        || session.config.selected[0] == session.config.selected[1]
-    {
-        session.config.selected = [0, 1];
-    }
+    crate::state::normalize_side_slots(&mut session.config, session.images.len());
     session.config.divider = session.config.divider.clamp(0.0, 1.0);
     Ok(Some(session))
 }

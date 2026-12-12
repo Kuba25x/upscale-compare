@@ -2,6 +2,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
 pub const MAX_IMAGES: usize = 10;
+pub const MIN_SIDE_PANES: usize = 2;
+pub const MAX_SIDE_PANES: usize = MAX_IMAGES;
+pub const SLOT_LABELS: [&str; MAX_IMAGES] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
 pub const MAX_DIMENSION: u32 = 16_384;
 pub const MAX_PIXELS: u64 = 64_000_000;
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
@@ -9,6 +12,10 @@ pub const MIN_ZOOM: f64 = 0.025;
 pub const MAX_ZOOM: f64 = 16.0;
 pub const ZOOM_PRESETS: [f64; 3] = [1.0, 2.0, 4.0];
 pub const MAX_LABEL_CHARS: usize = 120;
+
+pub fn slot_label(slot: usize) -> &'static str {
+    SLOT_LABELS.get(slot).copied().unwrap_or("?")
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -45,8 +52,8 @@ impl AlignmentMode {
     pub fn description(self) -> &'static str {
         match self {
             AlignmentMode::Original => "Keep each image at its original relative pixel size.",
-            AlignmentMode::Width => "Scale image B proportionally to match the width of A.",
-            AlignmentMode::Height => "Scale image B proportionally to match the height of A.",
+            AlignmentMode::Width => "Scale other images proportionally to match the width of A.",
+            AlignmentMode::Height => "Scale other images proportionally to match the height of A.",
         }
     }
 }
@@ -102,10 +109,18 @@ impl Default for View {
     }
 }
 
+fn default_side_panes() -> usize {
+    MIN_SIDE_PANES
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComparisonConfig {
     pub mode: CompareMode,
     pub selected: [usize; 2],
+    #[serde(default = "default_side_panes")]
+    pub side_panes: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub extra_selected: Vec<usize>,
     pub divider: f64,
     pub view: View,
 }
@@ -115,6 +130,8 @@ impl Default for ComparisonConfig {
         Self {
             mode: CompareMode::Split,
             selected: [0, 1],
+            side_panes: MIN_SIDE_PANES,
+            extra_selected: Vec::new(),
             divider: 0.5,
             view: View::default(),
         }
