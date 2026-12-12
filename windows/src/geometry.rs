@@ -1,9 +1,20 @@
-use crate::model::{AlignmentMode, CompareMode, Point, Size, View, MAX_ZOOM, MIN_ZOOM};
+use crate::model::{
+    AlignmentMode, CompareMode, Point, Size, View, MAX_SIDE_PANES, MAX_ZOOM, MIN_SIDE_PANES,
+    MIN_ZOOM,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ComparisonGeometry {
     pub relative_scale: f64,
     pub aligned_b: Size,
+    pub bounds: Size,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct MultiComparisonGeometry {
+    /// Per-pane relative scale against Slot A (`relative_scales[0] == 1.0`).
+    pub relative_scales: Vec<f64>,
+    /// Union bounding box across all active panes in Slot A's coordinate space.
     pub bounds: Size,
 }
 
@@ -25,36 +36,42 @@ pub fn is_integer_zoom(zoom: f64) -> bool {
     zoom.is_finite() && (zoom - zoom.round()).abs() < 1e-9
 }
 
-pub fn comparison_geometry(a: Size, b: Size, mode: AlignmentMode) -> ComparisonGeometry {
+/// Computes `(relative_scale, aligned_size)` for `other` relative to reference image `a`.
+pub fn aligned_size_for(a: Size, other: Size, mode: AlignmentMode) -> (f64, Size) {
     let relative_scale = match mode {
         AlignmentMode::Original => 1.0,
         AlignmentMode::Width => {
-            if b.width > 0.0 {
-                a.width / b.width
+            if other.width > 0.0 {
+                a.width / other.width
             } else {
                 1.0
             }
         }
         AlignmentMode::Height => {
-            if b.height > 0.0 {
-                a.height / b.height
+            if other.height > 0.0 {
+                a.height / other.height
             } else {
                 1.0
             }
         }
     };
-    let aligned_b = Size {
+    let aligned = Size {
         width: if mode == AlignmentMode::Width {
             a.width
         } else {
-            b.width * relative_scale
+            other.width * relative_scale
         },
         height: if mode == AlignmentMode::Height {
             a.height
         } else {
-            b.height * relative_scale
+            other.height * relative_scale
         },
     };
+    (relative_scale, aligned)
+}
+
+pub fn comparison_geometry(a: Size, b: Size, mode: AlignmentMode) -> ComparisonGeometry {
+    let (relative_scale, aligned_b) = aligned_size_for(a, b, mode);
     ComparisonGeometry {
         relative_scale,
         aligned_b,
@@ -65,6 +82,25 @@ pub fn comparison_geometry(a: Size, b: Size, mode: AlignmentMode) -> ComparisonG
     }
 }
 
+/// Computes relative scales and shared union bounds for 1..=10 active panes, using Slot A
+/// (`sizes[0]`) as the reference baseline for `Match Width` and `Match Height`.
+pub fn multi_pane_geometry(sizes: &[Size], mode: AlignmentMode) -> Option<MultiComparisonGeometry> {
+    let &a = sizes.first()?;
+    let mut relative_scales = Vec::with_capacity(sizes.len());
+    relative_scales.push(1.0);
+    let mut bounds = a;
+    for &other in &sizes[1..] {
+        let (rel, aligned) = aligned_size_for(a, other, mode);
+        relative_scales.push(rel);
+        bounds.width = bounds.width.max(aligned.width);
+        bounds.height = bounds.height.max(aligned.height);
+    }
+    Some(MultiComparisonGeometry {
+        relative_scales,
+        bounds,
+    })
+}
+
 pub fn center_of(bounds: Size) -> Point {
     Point {
         x: bounds.width / 2.0,
@@ -72,17 +108,59 @@ pub fn center_of(bounds: Size) -> Point {
     }
 }
 
-/// Panel size inside the stage in logical points.
+/// Panel size inside the stage in logical points for 2-pane comparisons (`Split` or 2-pane `Side`).
 pub fn panel_size_for(stage: Size, mode: CompareMode) -> Size {
+    panel_size_for_panes(stage, mode, MIN_SIDE_PANES)
+}
+
+/// Panel size inside the stage in logical points for `Split` or `2..=10` single-row `Side` panes,
+/// accounting for `pane_count - 1` 1px vertical seams between adjacent panes.
+pub fn panel_size_for_panes(stage: Size, mode: CompareMode, side_panes: usize) -> Size {
     match mode {
         CompareMode::Split => Size {
             width: stage.width.max(1.0),
             height: stage.height.max(1.0),
         },
-        CompareMode::Side => Size {
-            width: ((stage.width - 1.0) / 2.0).max(1.0),
-            height: stage.height.max(1.0),
-        },
+        CompareMode::Side => {
+            let count = side_panes.clamp(MIN_SIDE_PANES, MAX_SIDE_PANES);
+            let seams = (count - 1) as f64;
+            Size {
+                width: ((stage.width - seams) / count as f64).max(1.0),
+                height: stage.height.max(1.0),
+            }
+        }
+    }
+}
+
+/// Returns `(left, right)` logical X bounds for pane `pane_index` in a single-row `pane_count`
+/// Side-by-Side stage spanning `[stage_left, stage_left + stage_width]`.
+pub fn side_pane_bounds_x(
+    stage_left: f64,
+    stage_width: f64,
+    pane_count: usize,
+    pane_index: usize,
+) -> (f64, f64) {
+    let count = pane_count.clamp(MIN_SIDE_PANES, MAX_SIDE_PANES);
+    let idx = pane_index.min(count - 1);
+    let panel_w = ((stage_width - (count - 1) as f64) / count as f64).max(1.0);
+    let start = stage_left + idx as f64 * (panel_w + 1.0);
+    let end = if idx + 1 == count {
+        stage_left + stage_width
+    } else {
+        start + panel_w
+    };
+    (start, end)
+}
+
+/// Maps a stage-relative horizontal coordinate `local_x` to the owning Side-by-Side pane index.
+pub fn side_pane_index_at_x(local_x: f64, panel_width: f64, pane_count: usize) -> usize {
+    let count = pane_count.clamp(MIN_SIDE_PANES, MAX_SIDE_PANES);
+    let stride = panel_width.max(1.0) + 1.0;
+    let raw = (local_x / stride).floor();
+    if !raw.is_finite() || raw <= 0.0 {
+        0
+    } else {
+        (raw as usize).min(count - 1)
     }
 }
 

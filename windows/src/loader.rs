@@ -15,9 +15,33 @@ use std::sync::mpsc::{self, Receiver, Sender};
 
 static NEXT_IMAGE_ID: AtomicU64 = AtomicU64::new(1);
 
+/// Ensures future `generate_image_id()` calls strictly exceed any `"img-<N>"` ID already present
+/// in a restored session so newly added/replaced images can never overwrite an existing GPU texture.
+pub fn advance_image_id_past(id: &str) {
+    if let Some(num_str) = id.strip_prefix("img-") {
+        if let Ok(n) = num_str.parse::<u64>() {
+            NEXT_IMAGE_ID.fetch_max(n.saturating_add(1), Ordering::Relaxed);
+        }
+    }
+}
+
 pub fn generate_image_id() -> String {
     let n = NEXT_IMAGE_ID.fetch_add(1, Ordering::Relaxed);
     format!("img-{n:06}")
+}
+
+/// Generates a fresh image ID guaranteed not to collide with any ID in `existing`.
+pub fn generate_unique_image_id<'a>(existing: impl IntoIterator<Item = &'a str>) -> String {
+    let used: std::collections::HashSet<&str> = existing.into_iter().collect();
+    for &id in &used {
+        advance_image_id_past(id);
+    }
+    loop {
+        let candidate = generate_image_id();
+        if !used.contains(candidate.as_str()) {
+            return candidate;
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -204,8 +228,14 @@ pub fn decode_image_from_path(
     let thumbnail = build_thumbnail(&rgba, dec_w, dec_h, 120, 72);
 
     let entry = if let Some(prev) = preserved {
+        let id = if prev.id.trim().is_empty() {
+            generate_image_id()
+        } else {
+            advance_image_id_past(&prev.id);
+            prev.id.clone()
+        };
         ImageEntry {
-            id: prev.id.clone(),
+            id,
             path: path.to_path_buf(),
             name: file_name,
             label: prev.label.clone(),
