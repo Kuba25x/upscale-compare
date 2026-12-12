@@ -205,7 +205,7 @@ exact source SHA; compilation alone is not an instrumentation pass.
 
 ## Owner-signed release preparation
 
-Version 1.1.0 (versionCode 6) follows v1.0.0 (versionCode 5).
+Version 1.1.1 (versionCode 7) follows v1.1.0 (versionCode 6).
 See [android/release.properties](../android/release.properties).
 A separate read-only release workflow produces an unsigned candidate, source/dependency
 archive, notices, manifest and SHA-256 checksums. It neither tags nor publishes.

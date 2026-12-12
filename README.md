@@ -7,11 +7,12 @@
 **See the difference between your game screenshots.**
 
 Compare DLSS, FSR, XeSS, other anti-aliasing methods or any two images with synchronized
-zoom and precise pixel inspection. Open two to four screenshots, choose your A/B
+zoom and precise pixel inspection. Open up to ten screenshots, choose your A/B
 pair, and inspect the originals locally.
 
 **[Open the web app](https://kuba25x.github.io/upscale-compare/) ·
-[Windows & Android downloads](https://github.com/Kuba25x/upscale-compare/releases) ·
+[Download for Windows](https://github.com/Kuba25x/upscale-compare/releases?q=Windows) ·
+[Download for Android](https://github.com/Kuba25x/upscale-compare/releases?q=Android) ·
 [Report an issue](https://github.com/Kuba25x/upscale-compare/issues)**
 
 ## Made for close inspection
@@ -20,7 +21,7 @@ pair, and inspect the originals locally.
 - **Fit, 100%, 200% and 400%** zoom. At 100%, one source pixel maps to one physical
   display pixel, including on high-density screens.
 - Mouse-wheel zoom, drag-to-pan, one-finger pan and two-finger pinch.
-- Two to four PNG, JPEG or static WebP originals (plus BMP, AVIF, JXL and JXR with HDR-to-SDR tone mapping on Windows), editable labels and quick A/B swapping.
+- Up to ten PNG, JPEG or static WebP originals (plus BMP, AVIF, JXL and JXR with HDR-to-SDR tone mapping on Windows), editable labels and quick A/B swapping.
 - Correct aspect ratios and common pixel scale for images with different dimensions.
 - Minimalist comparison mode on Android and mobile web; native fullscreen on Windows and desktop browsers.
 - A compact Android landscape interface with expandable image controls.
@@ -57,7 +58,7 @@ Compare bilinear and Lanczos upscaling on a photograph of the Galactic Center.
 | Image bounds            | 36 million pixels; 16,384 pixels per side              | 64 million pixels; 16,384 pixels per side                       | Same pixel/dimension bounds                           |
 | Public Share Comparison | Unavailable                                            | Unavailable                                                     | Unavailable                                           |
 
-All three versions accept two to four images and share the comparison geometry.
+All three versions accept one to ten images and share the comparison geometry.
 A file passing the Android size ceiling is not guaranteed to decode successfully.
 4K/8K memory use depends on the device and WebView; Xiaomi 15T / Android 16
 qualification is still pending.
@@ -71,7 +72,7 @@ either version can import them offline.
 ## Use the web app or install the PWA
 
 1. [Open Upscale Compare](https://kuba25x.github.io/upscale-compare/) online and choose
-   two to four local PNG, JPEG or static WebP screenshots. Compare in Split Screen
+   up to ten local PNG, JPEG or static WebP screenshots. Compare in Split Screen
    or Side-by-Side; your originals are never recompressed or uploaded.
 2. For offline use, open **Help & About** on a phone or **Keyboard shortcuts (?)**
    on a computer. Under **Installation and offline**, wait for **App resources are
@@ -86,8 +87,8 @@ open offline. Updates wait until all existing tabs and app windows close.
 On the web, installed PWAs, and Android, open **Manage Images** to add, replace,
 or remove screenshots. **Image Alignment** can keep original pixel sizes or
 scale B proportionally to match the width or height of A. **Clear comparison**
-removes the saved session and its local copies. Closing the dialog returns to the comparison
-with two to four images, or to **Upload Images** with fewer than two.
+removes the saved session and its local copies. Closing the dialog returns to the viewer
+with one to ten images, or to **Upload Images** when no images remain.
 On phones, edit any screenshot label in **Manage Images** in either orientation.
 The landscape **Images** panel provides quick A/B selection and swapping. Both
 orientations show the current zoom in the compact zoom selector. **Help & About**
@@ -101,8 +102,7 @@ is available in **Manage Images** and on the phone landing screen.
 Requires **64-bit Windows 10 or Windows 11**. Pure native Rust executable with no
 browser engine, no WebView/WebView2, and no installation step.
 
-1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare for Windows v1.2.0** (`windows-v1.2.0`).
-   Download `upscale-compare.exe` under **Assets**.
+1. Open [**Upscale Compare for Windows v1.2.0**](https://github.com/Kuba25x/upscale-compare/releases/tag/windows-v1.2.0) (or browse [all Windows releases](https://github.com/Kuba25x/upscale-compare/releases?q=Windows)) and download `upscale-compare.exe` under **Assets**.
 2. Run `upscale-compare.exe` and open up to ten PNG, JPEG, static WebP, BMP,
    AVIF, JXL or JXR screenshots via the file picker, drag-and-drop, or
    command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
@@ -125,11 +125,10 @@ file paths, labels, alignment and view state.
 Requires **Android 7.0 or later** and an up-to-date Android System WebView.
 No computer or developer tools are needed.
 
-1. Open [GitHub Releases](https://github.com/Kuba25x/upscale-compare/releases) and select **Upscale Compare v1.1.0** when available.
-   Download `upscale-compare-1.1.0.apk` under **Assets**.
+1. Open [**Upscale Compare for Android v1.1.1**](https://github.com/Kuba25x/upscale-compare/releases/tag/v1.1.1) (or browse [all Android releases](https://github.com/Kuba25x/upscale-compare/releases?q=Android)) and download `upscale-compare-1.1.1.apk` under **Assets**.
 2. Open the downloaded file. If prompted, allow **Install unknown apps** for
    your browser or file manager, then return to the installer.
-3. Tap **Install**, open Upscale Compare and select two to four screenshots.
+3. Tap **Install**, open Upscale Compare and select up to ten screenshots.
 
 **Moving from a debug Preview:** keep your original screenshots outside the app and
 record any labels or alignment settings you need. Uninstall the Preview before
