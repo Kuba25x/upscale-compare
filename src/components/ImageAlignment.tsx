@@ -51,12 +51,14 @@ export function AlignmentOptions({
 export function AlignmentDialog({
   a,
   b,
+  otherLabel = 'B',
   mode,
   onApply,
   onClose,
 }: {
   a: Size;
   b: Size;
+  otherLabel?: string;
   mode: AlignmentMode;
   onApply: (mode: AlignmentMode) => void;
   onClose: () => void;
@@ -83,7 +85,7 @@ export function AlignmentDialog({
           </b>
         </span>
         <span>
-          Image B{' '}
+          Image {otherLabel}{' '}
           <b>
             {b.width} × {b.height}
           </b>

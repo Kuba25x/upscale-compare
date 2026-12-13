@@ -6,13 +6,20 @@ import { cloneElement } from 'react';
 import { Minimize2 } from 'lucide-react';
 
 export default function WebApp() {
-  const { presentation, mobile, desktop, installedLandscape, installedFullscreen } =
-    useWebViewport();
+  const {
+    presentation,
+    mobile,
+    desktop,
+    desktopMultiPane,
+    installedLandscape,
+    installedFullscreen,
+  } = useWebViewport();
   const { minimalist, setMinimalist, withControls, pending, error, enterWithControls, leave } =
     useMobileFullscreen(mobile || installedLandscape || installedFullscreen, installedLandscape);
   return (
     <App
       desktopImageControls={desktop}
+      desktopMultiPane={desktopMultiPane}
       className={installedFullscreen ? 'installed-fullscreen' : ''}
       installedAndroidFullscreen={installedFullscreen && /\bAndroid\b/i.test(navigator.userAgent)}
       minimalistExitLabel={installedFullscreen ? 'Show controls' : undefined}

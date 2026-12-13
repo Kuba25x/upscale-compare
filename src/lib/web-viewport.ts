@@ -30,8 +30,14 @@ export function compactWebLayout(
   return coarseWithoutHover && landscape && width <= 1120 && height <= 620;
 }
 
+export const DESKTOP_MULTI_PANE_MIN_WIDTH = 621;
+
 export function mobileWebControls(coarseWithoutHover: boolean, width: number): boolean {
   return coarseWithoutHover && width <= 1120;
+}
+
+export function desktopMultiPaneLayout(desktop: boolean, width: number): boolean {
+  return desktop && width >= DESKTOP_MULTI_PANE_MIN_WIDTH;
 }
 
 export function useWebViewport() {
@@ -39,6 +45,7 @@ export function useWebViewport() {
     presentation: WEB_PRESENTATION,
     mobile: false,
     desktop: false,
+    desktopMultiPane: false,
     installedLandscape: false,
     installedFullscreen: false,
   });
@@ -120,10 +127,12 @@ export function useWebViewport() {
         '--web-visual-bottom': Math.max(0, height - visual.height - visual.top),
       }))
         root.style.setProperty(name, `${value}px`);
+      const desktop = desktopInput.matches && !input.matches;
       const nextState = {
         presentation: next,
         mobile: mobileWebControls(input.matches, width),
-        desktop: desktopInput.matches && !input.matches,
+        desktop,
+        desktopMultiPane: desktopMultiPaneLayout(desktop, width),
         installedLandscape: installed && input.matches && landscape,
         installedFullscreen,
       };
