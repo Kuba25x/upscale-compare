@@ -60,8 +60,7 @@ Compare bilinear and Lanczos upscaling on a photograph of the Galactic Center.
 
 All three versions accept one to ten images and share the comparison geometry.
 A file passing the Android size ceiling is not guaranteed to decode successfully.
-4K/8K memory use depends on the device and WebView; Xiaomi 15T / Android 16
-qualification is still pending.
+4K/8K memory use depends on the device and WebView.
 
 The PWA uses the same comparison interface as the browser page. Its cache contains
 app resources, never your screenshots or metadata. Installation does not guarantee
