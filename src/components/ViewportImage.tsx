@@ -13,6 +13,7 @@ export function ViewportImage({
   pixelated,
   decodedImage,
   onError,
+  slotLabel = 'B',
 }: {
   image: LocalImage;
   origin: Point;
@@ -23,6 +24,7 @@ export function ViewportImage({
   pixelated: boolean;
   decodedImage?: HTMLImageElement;
   onError?: () => void;
+  slotLabel?: string;
 }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const source = useRef<HTMLImageElement>(null);
@@ -68,7 +70,7 @@ export function ViewportImage({
       <img
         key={image.url}
         ref={source}
-        data-testid="image-B"
+        data-testid={`image-${slotLabel}`}
         src={image.url}
         decoding="sync"
         onLoad={draw}
@@ -79,7 +81,7 @@ export function ViewportImage({
       />
       <canvas
         ref={canvas}
-        data-testid="viewport-image-B"
+        data-testid={`viewport-image-${slotLabel}`}
         aria-hidden="true"
         className="comparison-image"
         width={Math.max(1, Math.round(panel.width * dpr))}

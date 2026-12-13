@@ -6,10 +6,11 @@ import {
   localConfigSchema,
   metadataSchema,
   type AlignmentChoices,
-  type Config,
+  type LocalConfig,
   type LocalImage,
   type Metadata,
 } from '../../shared/model';
+import { normalizeSideSlots } from './alignment';
 
 const sessionSchema = z
   .object({
@@ -45,7 +46,7 @@ type Record = { revision: number; session?: StoredSession };
 type StoredOriginal = { bytes: ArrayBuffer; lastModified: number };
 export type LocalSession = {
   images: LocalImage[];
-  config: Config;
+  config: LocalConfig;
   metadata: Metadata;
   alignmentChoices?: AlignmentChoices;
 };
@@ -128,6 +129,7 @@ export function createWebSessionStore() {
     });
     return {
       ...session,
+      config: normalizeSideSlots(session.config, session.images.length),
       images: session.images.map((image, index) => {
         const file = selectedFiles[index];
         return { ...image, file, url: URL.createObjectURL(file) };

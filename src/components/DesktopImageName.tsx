@@ -10,16 +10,19 @@ export function DesktopImageName({
   selected,
   onSelect,
   onRename,
+  compact = false,
 }: {
-  slot: 'A' | 'B';
+  slot: string;
   imageUrl: string;
   label: string;
   choices: { value: number; label: string }[];
   selected: number;
   onSelect: (index: number) => void;
   onRename?: (label: string) => void;
+  compact?: boolean;
 }) {
   const [draft, setDraft] = useState<{ url: string; label: string; width: number }>();
+  const container = useRef<HTMLDivElement>(null);
   const visibleLabel = useRef<HTMLSpanElement>(null);
   const editor = useRef<HTMLInputElement>(null);
   const pencil = useRef<HTMLButtonElement>(null);
@@ -39,16 +42,22 @@ export function DesktopImageName({
   function startEditing() {
     const name = visibleLabel.current!;
     const width = name.getBoundingClientRect().width;
+    const containerWidth = container.current?.getBoundingClientRect().width ?? width;
     setDraft({
       url: imageUrl,
       label,
-      // Only expand short labels that already fit without truncation.
-      width: name.scrollWidth > name.clientWidth ? width : Math.max(96, width),
+      // In narrow multi-pane columns, fill the available slot width stably without overflowing.
+      // In 2-pane mode, only expand short labels that already fit without truncation.
+      width: compact
+        ? Math.max(24, containerWidth)
+        : name.scrollWidth > name.clientWidth
+          ? width
+          : Math.max(96, width),
     });
   }
 
   return (
-    <div className="desktop-image-name">
+    <div ref={container} className="desktop-image-name">
       {editing ? (
         <input
           ref={editor}
@@ -57,7 +66,7 @@ export function DesktopImageName({
           placeholder="Screenshot label"
           maxLength={120}
           value={draft?.label ?? ''}
-          style={{ width: draft?.width }}
+          style={{ width: draft?.width, maxWidth: '100%' }}
           onChange={(event) => {
             const label = event.currentTarget.value;
             setDraft((current) => current && { ...current, label });

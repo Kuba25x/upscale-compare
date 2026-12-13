@@ -30,6 +30,24 @@ export function pendingImageUrls(
 }
 
 /**
+ * Multi-pane generalization of `pendingImageUrls` for 1..=10 active slots.
+ * Returns an array parallel to `target` where each entry is the URL that must be
+ * staged and decoded before committing, or `undefined` if already decoded/unchanged.
+ * If any previously committed URL was revoked (no longer in `availableUrls`),
+ * commits synchronously without holding a revoked blob URL in the DOM.
+ */
+export function pendingSlotUrls(
+  committed: readonly string[],
+  target: readonly string[],
+  availableUrls?: ReadonlySet<string>,
+): Array<string | undefined> {
+  if (availableUrls && committed.some((url) => !availableUrls.has(url))) {
+    return target.map(() => undefined);
+  }
+  return target.map((url, index) => (url !== committed[index] ? url : undefined));
+}
+
+/**
  * Waits until an HTMLImageElement has finished fetching and decoding its bitmap.
  * Resolves to `true` when decoded pixels are ready, or `false` if loading/decoding failed.
  */

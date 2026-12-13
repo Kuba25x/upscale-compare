@@ -25,8 +25,9 @@ import {
 import {
   MAX_ZOOM,
   MIN_ZOOM,
+  slotLabel,
   type AlignmentMode,
-  type Config,
+  type LocalConfig,
   type LocalImage,
   type View,
 } from '../../shared/model';
@@ -37,20 +38,20 @@ import {
   type DiagnosticData,
 } from '../lib/gesture-diagnostics';
 import { WEB_PRESENTATION, type ComparisonPresentation } from '../lib/comparison-presentation';
+import { activeSlotsFor } from '../lib/alignment';
 import {
   clamp,
-  comparisonGeometry,
+  multiPaneGeometry,
   originFor,
   panBy,
+  panelSizeForPanes,
   pinchAt,
   scaleFor,
+  sidePaneIndexAtX,
+  sidePaneOffsetX,
   zoomAt,
 } from '../lib/geometry';
-import {
-  pendingImageUrls,
-  waitForDecodedImage,
-  type CommittedImageUrls,
-} from '../lib/image-transition';
+import { pendingSlotUrls, waitForDecodedImage } from '../lib/image-transition';
 import { PhoneZoomMenu } from './PhoneZoomMenu';
 import { ViewportImage } from './ViewportImage';
 import type { PopoverChange } from './useAnchoredPopover';
@@ -65,9 +66,9 @@ const formatPhysicalZoom = (zoom: number) =>
 
 interface Props {
   images: LocalImage[];
-  config: Config;
+  config: LocalConfig;
   alignment: AlignmentMode;
-  onChange: (update: (previous: Config) => Config) => void;
+  onChange: (update: (previous: LocalConfig) => LocalConfig) => void;
   onSwap: () => void;
   onCycleImage: (direction: 'previous' | 'next') => void;
   onMetadata: () => void;
@@ -79,6 +80,7 @@ interface Props {
   renderFullscreenControl?: FullscreenControl;
   minimalistExitLabel?: string;
   presentation?: ComparisonPresentation;
+  multiPaneAllowed?: boolean;
 }
 export function Viewer({
   images,
@@ -96,6 +98,7 @@ export function Viewer({
   renderFullscreenControl,
   minimalistExitLabel = 'Exit fullscreen',
   presentation = WEB_PRESENTATION,
+  multiPaneAllowed = false,
 }: Props) {
   const comparisonFullscreen = presentation.minimalist;
   const compactZoom = presentation.compact || Boolean(presentation.phone);
@@ -110,12 +113,12 @@ export function Viewer({
   const pointers = useRef(new Map<number, { x: number; y: number; pointerType: string }>());
   const touchContacts = useRef(new Map<number, Point>());
   const nativeTouchSeen = useRef(false);
-  const pinchRightPanel = useRef<boolean | null>(null);
+  const pinchPaneIndex = useRef<number | null>(null);
   const touchPinch = useRef(false);
   const [panning, setPanning] = useState(false);
   const endPointer = useCallback((pointerId: number, reason = 'pointerup') => {
     pointers.current.delete(pointerId);
-    if (pointers.current.size < 2 && touchContacts.current.size < 2) pinchRightPanel.current = null;
+    if (pointers.current.size < 2 && touchContacts.current.size < 2) pinchPaneIndex.current = null;
     const element = stage.current;
     if (element?.hasPointerCapture(pointerId)) element.releasePointerCapture(pointerId);
     if (gestureDiagnostics?.recording)
@@ -142,7 +145,7 @@ export function Viewer({
     }
     pointers.current.clear();
     touchContacts.current.clear();
-    pinchRightPanel.current = null;
+    pinchPaneIndex.current = null;
     if (gestureDiagnostics?.recording) gestureDiagnostics.record('cancel-all', {});
     setPanning(false);
   }, []);
@@ -164,72 +167,78 @@ export function Viewer({
     };
   }, [cancelPanning]);
   const singleImage = images.length < 2;
-  const a = images[config.selected[0]] ?? images[0];
-  const b = singleImage ? undefined : images[config.selected[1]];
+  const activeSlots = activeSlotsFor(config, images.length, multiPaneAllowed);
+  const activeImages = activeSlots.map((index) => images[index]).filter(Boolean);
+  const a = activeImages[0] ?? images[0];
+  const b = singleImage ? undefined : activeImages[1];
   const effectiveSide = !singleImage && config.mode === 'side';
-  const { bounds, alignedB, relativeScale } = b
-    ? comparisonGeometry(a, b, alignment)
-    : {
-        bounds: { width: a.width, height: a.height },
-        alignedB: { width: a.width, height: a.height },
-        relativeScale: 1,
-      };
-  const panel = {
-    width: effectiveSide ? (size.width - 1) / 2 : size.width,
-    height: size.height,
-  };
+  const paneCount = effectiveSide ? activeImages.length : singleImage ? 1 : 2;
+  const multiGeom = multiPaneGeometry(activeImages, alignment);
+  const bounds = multiGeom.bounds;
+  const panel = panelSizeForPanes(size, effectiveSide, paneCount);
   const scale = scaleFor(config.view, panel, bounds, dpr);
 
-  const targetSnapshot = { a, b, config, alignment, singleImage };
-  const [committedUrls, setCommittedUrls] = useState<CommittedImageUrls>(() => ({
-    a: a.url,
-    b: b?.url,
-  }));
+  const targetUrls = activeImages.map((image) => image.url);
+  const targetSnapshot = {
+    activeImages,
+    a,
+    b,
+    config,
+    alignment,
+    singleImage,
+    effectiveSide,
+    paneCount,
+  };
+  const [committedUrls, setCommittedUrls] = useState<string[]>(() => targetUrls);
   const committedSnapshot = useRef(targetSnapshot);
-  const stagingA = useRef<HTMLImageElement | null>(null);
-  const stagingB = useRef<HTMLImageElement | null>(null);
+  const stagingRefs = useRef<Array<HTMLImageElement | null>>([]);
   const decodedImages = useRef(new Map<string, HTMLImageElement>());
   const onImageErrorRef = useRef(onImageError);
   onImageErrorRef.current = onImageError;
 
   const availableUrls = new Set(images.map((image) => image.url));
-  const pendingUrls = pendingImageUrls(committedUrls, { a: a.url, b: b?.url }, availableUrls);
-  const pendingA = pendingUrls.a ? a : undefined;
-  const pendingB = pendingUrls.b ? b : undefined;
-  const isTransitioning = Boolean(pendingA || pendingB);
+  const pendingUrls = pendingSlotUrls(committedUrls, targetUrls, availableUrls);
+  const isTransitioning = pendingUrls.some(Boolean);
 
   const displayed = isTransitioning ? committedSnapshot.current : targetSnapshot;
+  const displayImages = displayed.activeImages;
   const displayA = displayed.a;
   const displayB = displayed.b;
   const displayConfig = displayed.config;
   const displayAlignment = displayed.alignment;
   const displaySingleImage = displayed.singleImage;
-  const displayEffectiveSide = !displaySingleImage && displayConfig.mode === 'side';
-  const {
-    bounds: displayBounds,
-    alignedB: displayAlignedB,
-    relativeScale: displayRelativeScale,
-  } = displayB
-    ? comparisonGeometry(displayA, displayB, displayAlignment)
-    : {
-        bounds: { width: displayA.width, height: displayA.height },
-        alignedB: { width: displayA.width, height: displayA.height },
-        relativeScale: 1,
-      };
-  const displayPanel = {
-    width: displayEffectiveSide ? (size.width - 1) / 2 : size.width,
-    height: size.height,
-  };
+  const displayEffectiveSide = displayed.effectiveSide;
+  const displayPaneCount = displayed.paneCount;
+  const isDisplayMultiPane = displayEffectiveSide && displayPaneCount >= 3;
+  const displayMultiGeom = multiPaneGeometry(displayImages, displayAlignment);
+  const displayBounds = displayMultiGeom.bounds;
+  const displayPanel = panelSizeForPanes(size, displayEffectiveSide, displayPaneCount);
   const displayScale = scaleFor(displayConfig.view, displayPanel, displayBounds, dpr);
+  const hasRelativeScaling = displayMultiGeom.relativeScales.some(
+    (rel, idx) => idx > 0 && Math.abs(rel - 1) > 1e-6,
+  );
   const scaledZoom = (zoom: number) =>
-    `Image A: ${formatPhysicalZoom(zoom)}. Image B: ${formatPhysicalZoom(zoom * displayRelativeScale)}.`;
-  const zoomDescription = displayRelativeScale === 1 ? undefined : scaledZoom(displayScale * dpr);
+    displayImages.length <= 2
+      ? `Image A: ${formatPhysicalZoom(zoom)}. Image B: ${formatPhysicalZoom(zoom * (displayMultiGeom.relativeScales[1] ?? 1))}.`
+      : displayImages
+          .map(
+            (_, idx) =>
+              `Image ${slotLabel(idx)}: ${formatPhysicalZoom(zoom * (displayMultiGeom.relativeScales[idx] ?? 1))}`,
+          )
+          .join('. ') + '.';
+  const zoomDescription = !hasRelativeScaling ? undefined : scaledZoom(displayScale * dpr);
+
+  const targetUrlKey = targetUrls.join('\0');
+  const pendingUrlKey = pendingUrls.map((u) => u ?? '').join('\0');
 
   useLayoutEffect(() => {
     if (isTransitioning) return;
     committedSnapshot.current = targetSnapshot;
-    if (committedUrls.a !== a.url || committedUrls.b !== b?.url) {
-      setCommittedUrls({ a: a.url, b: b?.url });
+    if (
+      committedUrls.length !== targetUrls.length ||
+      committedUrls.some((url, idx) => url !== targetUrls[idx])
+    ) {
+      setCommittedUrls(targetUrls);
     }
   });
 
@@ -237,12 +246,13 @@ export function Viewer({
     if (!isTransitioning) return;
     let cancelled = false;
     const entries: Array<{ url: string; element: HTMLImageElement }> = [];
-    if (pendingA && stagingA.current)
-      entries.push({ url: pendingA.url, element: stagingA.current });
-    if (pendingB && stagingB.current)
-      entries.push({ url: pendingB.url, element: stagingB.current });
+    for (let i = 0; i < pendingUrls.length; i++) {
+      const url = pendingUrls[i];
+      const element = stagingRefs.current[i];
+      if (url && element) entries.push({ url, element });
+    }
     if (entries.length === 0) {
-      setCommittedUrls({ a: a.url, b: b?.url });
+      setCommittedUrls(targetUrls);
       return;
     }
     void Promise.all(entries.map(({ element }) => waitForDecodedImage(element))).then((results) => {
@@ -250,21 +260,21 @@ export function Viewer({
       for (let i = 0; i < entries.length; i++) {
         if (results[i]) decodedImages.current.set(entries[i].url, entries[i].element);
       }
-      const activeUrls = new Set([a.url, b?.url].filter(Boolean));
+      const activeUrlSet = new Set(targetUrls);
       for (const url of decodedImages.current.keys()) {
-        if (!activeUrls.has(url)) decodedImages.current.delete(url);
+        if (!activeUrlSet.has(url)) decodedImages.current.delete(url);
       }
       const failed = results.some((ok) => !ok);
-      setCommittedUrls({ a: a.url, b: b?.url });
+      setCommittedUrls(targetUrls);
       if (failed) onImageErrorRef.current?.();
     });
     return () => {
       cancelled = true;
     };
-  }, [isTransitioning, pendingA?.url, pendingB?.url, a.url, b?.url, displayEffectiveSide]);
+  }, [isTransitioning, pendingUrlKey, targetUrlKey, displayEffectiveSide]);
 
-  const latest = useRef({ config, panel, bounds, dpr, singleImage, effectiveSide });
-  latest.current = { config, panel, bounds, dpr, singleImage, effectiveSide };
+  const latest = useRef({ config, panel, bounds, dpr, singleImage, effectiveSide, paneCount });
+  latest.current = { config, panel, bounds, dpr, singleImage, effectiveSide, paneCount };
   const diagnosticFrame = useRef<DiagnosticData>({});
   const diagnosticCommit = useRef(0);
   const diagnosticPointers = useCallback(() => {
@@ -295,7 +305,7 @@ export function Viewer({
               activePointers[1].x - activePointers[0].x,
               activePointers[1].y - activePointers[0].y,
             ),
-      lockedRightPanel: pinchRightPanel.current,
+      lockedRightPanel: pinchPaneIndex.current === null ? null : pinchPaneIndex.current > 0,
       touchPinch: touchPinch.current,
     };
   }, []);
@@ -326,14 +336,14 @@ export function Viewer({
       stage: { ...size },
       panel: { ...displayPanel },
       bounds: { ...displayBounds },
-      imageDimensions: (displayB ? [displayA, displayB] : [displayA]).map((image) => ({
+      imageDimensions: displayImages.map((image) => ({
         width: image.width,
         height: image.height,
       })),
       renderedStyles: [
         ...stage.current!.querySelectorAll<HTMLImageElement>('.comparison-image'),
       ].map((image, index) => ({
-        side: index === 0 ? 'A' : 'B',
+        side: slotLabel(index),
         width: image.style.width,
         height: image.style.height,
         transform: image.style.transform,
@@ -454,11 +464,15 @@ export function Viewer({
         bounds: currentBounds,
         dpr: ratio,
         effectiveSide: currentSide,
+        paneCount: currentPaneCount,
       } = latest.current;
       const rect = stage.current!.getBoundingClientRect();
-      let x = event.clientX - rect.left;
-      const rightPanel = currentSide && x > currentPanel.width;
-      if (rightPanel) x -= currentPanel.width + 1;
+      const localX = event.clientX - rect.left;
+      const paneIndex = currentSide
+        ? sidePaneIndexAtX(localX, currentPanel.width, currentPaneCount)
+        : 0;
+      const panelOffset = currentSide ? sidePaneOffsetX(paneIndex, currentPanel.width) : 0;
+      const x = localX - panelOffset;
       const offset = {
         x: x - currentPanel.width / 2,
         y: event.clientY - rect.top - currentPanel.height / 2,
@@ -472,7 +486,7 @@ export function Viewer({
           offset,
           ratio,
           currentPanel,
-          { x: rect.left + (rightPanel ? currentPanel.width + 1 : 0), y: rect.top },
+          { x: rect.left + panelOffset, y: rect.top },
         );
         if (gestureDiagnostics?.recording)
           gestureDiagnostics.record('calculation', {
@@ -614,7 +628,10 @@ export function Viewer({
       };
       const rect = stage.current!.getBoundingClientRect();
       // Keep the panel selected when the second contact joined, even across the seam.
-      const panelOffset = effectiveSide && pinchRightPanel.current ? panel.width + 1 : 0;
+      const panelOffset =
+        effectiveSide && pinchPaneIndex.current !== null
+          ? sidePaneOffsetX(pinchPaneIndex.current, panel.width)
+          : 0;
       const localX = midpoint.x - rect.left - panelOffset;
       updateView((view) => {
         const oldScale = scaleFor(view, panel, bounds, dpr);
@@ -710,14 +727,15 @@ export function Viewer({
       previousPair.length !== nextPair.length ||
       previousPair.some((id, index) => id !== nextPair[index]);
     touchContacts.current = next;
-    if (next.size < 2) pinchRightPanel.current = null;
+    if (next.size < 2) pinchPaneIndex.current = null;
     else {
       touchPinch.current = true;
       if (pairChanged) {
         const [first, second] = [...next.values()];
         const rect = event.currentTarget.getBoundingClientRect();
-        pinchRightPanel.current =
-          effectiveSide && (first.x + second.x) / 2 - rect.left > panel.width;
+        pinchPaneIndex.current = effectiveSide
+          ? sidePaneIndexAtX((first.x + second.x) / 2 - rect.left, panel.width, paneCount)
+          : 0;
       }
     }
     const diagnosticEvent = gestureDiagnostics?.eventId(event.nativeEvent);
@@ -746,34 +764,38 @@ export function Viewer({
         [...pointers.current.values()].some((point) => point.pointerType !== 'touch'),
     );
   };
-  const layer = (side: 'A' | 'B') => {
-    const displayImage = side === 'A' ? displayA : displayB;
-    const pendingImage = side === 'A' ? pendingA : pendingB;
+  const renderSlotLayer = (slot: number) => {
+    const displayImage = displayImages[slot];
+    const pendingUrl = pendingUrls[slot];
+    const pendingImage = pendingUrl ? activeImages[slot] : undefined;
     const nodes: ReactNode[] = [];
 
     if (displayImage) {
-      const panelOffset = displayEffectiveSide && side === 'B' ? displayPanel.width + 1 : 0;
+      const label = slotLabel(slot);
+      const panelOffset = displayEffectiveSide ? sidePaneOffsetX(slot, displayPanel.width) : 0;
       const origin = originFor(displayConfig.view, displayPanel, displayScale, dpr, {
         x: size.x + panelOffset,
         y: size.y,
       });
-      const rendered = side === 'A' ? displayA : displayAlignedB;
+      const rendered = displayMultiGeom.alignedSizes[slot] ?? displayImage;
+      const relScale = displayMultiGeom.relativeScales[slot] ?? 1;
       const width = rendered.width * displayScale;
       const height = rendered.height * displayScale;
       const pixelated = displayConfig.view.zoom !== null && displayConfig.view.zoom >= 1;
-      if (side === 'B' && displayRelativeScale !== 1 && Math.max(width, height) > 1_000_000) {
+      if (slot > 0 && relScale !== 1 && Math.max(width, height) > 1_000_000) {
         nodes.push(
           <ViewportImage
             key={`viewport:${displayImage.url}`}
             image={displayImage}
             origin={origin}
-            scale={displayScale * displayRelativeScale}
+            scale={displayScale * relScale}
             panel={displayPanel}
             panelOffset={panelOffset}
             dpr={dpr}
             pixelated={pixelated}
             decodedImage={decodedImages.current.get(displayImage.url)}
             onError={onImageError}
+            slotLabel={label}
           />,
         );
       } else {
@@ -781,7 +803,7 @@ export function Viewer({
           <img
             key={displayImage.url}
             className="comparison-image"
-            data-testid={`image-${side}`}
+            data-testid={`image-${label}`}
             src={displayImage.url}
             decoding="sync"
             onError={onImageError}
@@ -803,20 +825,23 @@ export function Viewer({
     }
 
     if (pendingImage) {
-      const panelOffset = effectiveSide && side === 'B' ? panel.width + 1 : 0;
+      const panelOffset = effectiveSide ? sidePaneOffsetX(slot, panel.width) : 0;
       const origin = originFor(config.view, panel, scale, dpr, {
         x: size.x + panelOffset,
         y: size.y,
       });
-      const rendered = side === 'A' ? a : alignedB;
+      const rendered = multiGeom.alignedSizes[slot] ?? pendingImage;
+      const relScale = multiGeom.relativeScales[slot] ?? 1;
       const width = rendered.width * scale;
       const height = rendered.height * scale;
       const pixelated = config.view.zoom !== null && config.view.zoom >= 1;
-      const oversized = side === 'B' && relativeScale !== 1 && Math.max(width, height) > 1_000_000;
+      const oversized = slot > 0 && relScale !== 1 && Math.max(width, height) > 1_000_000;
       nodes.push(
         <img
           key={pendingImage.url}
-          ref={side === 'A' ? stagingA : stagingB}
+          ref={(element) => {
+            stagingRefs.current[slot] = element;
+          }}
           className="comparison-image-staging"
           aria-hidden="true"
           src={pendingImage.url}
@@ -905,8 +930,9 @@ export function Viewer({
             touchPinch.current = true;
             const [first, second] = [...pointers.current.values()];
             const rect = event.currentTarget.getBoundingClientRect();
-            pinchRightPanel.current =
-              effectiveSide && (first.x + second.x) / 2 - rect.left > panel.width;
+            pinchPaneIndex.current = effectiveSide
+              ? sidePaneIndexAtX((first.x + second.x) / 2 - rect.left, panel.width, paneCount)
+              : 0;
           }
           if (gestureDiagnostics?.recording)
             gestureDiagnostics.record('pointer-down-handler', {
@@ -986,9 +1012,9 @@ export function Viewer({
                   : undefined
               }
             >
-              {layer('A')}
+              {renderSlotLayer(0)}
             </div>
-            {(displayB || pendingB) && (
+            {(displayB || pendingUrls[1]) && (
               <div
                 className="image-panel split-layer"
                 style={
@@ -997,7 +1023,7 @@ export function Viewer({
                     : { visibility: 'hidden', pointerEvents: 'none' }
                 }
               >
-                {layer('B')}
+                {renderSlotLayer(1)}
               </div>
             )}
             {displayB && (
@@ -1094,36 +1120,78 @@ export function Viewer({
             )}
           </>
         ) : (
-          <div className="side-panels">
-            <div
-              className="image-panel side-layer"
-              style={{ clipPath: `inset(0 ${((displayPanel.width + 1) / size.width) * 100}% 0 0)` }}
-            >
-              {layer('A')}
-            </div>
-            <div
-              className="image-panel side-layer"
-              style={{ clipPath: `inset(0 0 0 ${((displayPanel.width + 1) / size.width) * 100}%)` }}
-            >
-              {layer('B')}
-            </div>
+          <div className="side-panels" data-pane-count={displayPaneCount}>
+            {Array.from(
+              { length: Math.max(displayImages.length, activeImages.length) },
+              (_, slot) => {
+                const isDisplayed = slot < displayImages.length;
+                if (!isDisplayed && !pendingUrls[slot]) return null;
+                const leftPx = sidePaneOffsetX(slot, displayPanel.width);
+                const rightPx =
+                  slot + 1 === displayPaneCount ? size.width : leftPx + displayPanel.width;
+                const leftPct = size.width > 0 ? (leftPx / size.width) * 100 : 0;
+                const rightInsetPct =
+                  size.width > 0 ? Math.max(0, ((size.width - rightPx) / size.width) * 100) : 0;
+                return (
+                  <div
+                    key={slot}
+                    className="image-panel side-layer"
+                    data-pane-index={slot}
+                    style={
+                      isDisplayed
+                        ? { clipPath: `inset(0 ${rightInsetPct}% 0 ${leftPct}%)` }
+                        : { visibility: 'hidden', pointerEvents: 'none' }
+                    }
+                  >
+                    {renderSlotLayer(slot)}
+                  </div>
+                );
+              },
+            )}
           </div>
         )}
-        <span className="image-badge badge-a">
-          <b>A</b>
-          {displayA.label}
-        </span>
-        {displayB && (
-          <span className="image-badge badge-b">
-            <b>B</b>
-            {displayB.label}
-          </span>
+        {!isDisplayMultiPane ? (
+          <>
+            <span className="image-badge badge-a">
+              <b>A</b>
+              {displayA.label}
+            </span>
+            {displayB && (
+              <span className="image-badge badge-b">
+                <b>B</b>
+                {displayB.label}
+              </span>
+            )}
+          </>
+        ) : (
+          displayImages.map((image, slot) => {
+            const leftPx = sidePaneOffsetX(slot, displayPanel.width);
+            const inset = displayPanel.width < 120 ? 6 : 10;
+            const maxWidth = Math.max(0, displayPanel.width - inset * 2);
+            return (
+              <span
+                key={slot}
+                className={`image-badge multi-pane-badge badge-slot-${slot}`}
+                data-pane-badge={slotLabel(slot)}
+                style={{ left: leftPx + inset, maxWidth }}
+              >
+                <b>{slotLabel(slot)}</b>
+                <span className="badge-label">{image.label}</span>
+              </span>
+            );
+          })
         )}
         <div className="inspection-toolbar" onDoubleClick={(event) => event.stopPropagation()}>
           <button
             className={displayConfig.view.zoom === null ? 'selected' : ''}
             onClick={() => setZoom(null)}
-            title={displaySingleImage ? 'Fit image (0)' : 'Fit both images (0)'}
+            title={
+              displaySingleImage
+                ? 'Fit image (0)'
+                : isDisplayMultiPane
+                  ? 'Fit all images (0)'
+                  : 'Fit both images (0)'
+            }
           >
             Fit
           </button>
@@ -1134,7 +1202,7 @@ export function Viewer({
                 className={displayConfig.view.zoom === zoom ? 'selected' : undefined}
                 onClick={() => setZoom(zoom)}
                 title={
-                  displayRelativeScale !== 1
+                  hasRelativeScaling
                     ? `${scaledZoom(zoom)} (${zoom})`
                     : zoom === 1
                       ? 'One source pixel per physical screen pixel (1)'
