@@ -766,100 +766,106 @@ export function Viewer({
   };
   const renderSlotLayer = (slot: number) => {
     const displayImage = displayImages[slot];
-    if (!displayImage) return null;
-    const label = slotLabel(slot);
-    const panelOffset = displayEffectiveSide ? sidePaneOffsetX(slot, displayPanel.width) : 0;
-    const origin = originFor(displayConfig.view, displayPanel, displayScale, dpr, {
-      x: size.x + panelOffset,
-      y: size.y,
-    });
-    const rendered = displayMultiGeom.alignedSizes[slot] ?? displayImage;
-    const relScale = displayMultiGeom.relativeScales[slot] ?? 1;
-    const width = rendered.width * displayScale;
-    const height = rendered.height * displayScale;
-    const pixelated = displayConfig.view.zoom !== null && displayConfig.view.zoom >= 1;
-    if (slot > 0 && relScale !== 1 && Math.max(width, height) > 1_000_000) {
-      return (
-        <ViewportImage
-          key={`viewport:${displayImage.url}`}
-          image={displayImage}
-          origin={origin}
-          scale={displayScale * relScale}
-          panel={displayPanel}
-          panelOffset={panelOffset}
-          dpr={dpr}
-          pixelated={pixelated}
-          decodedImage={decodedImages.current.get(displayImage.url)}
-          onError={onImageError}
-          slotLabel={label}
-        />
+    const pendingUrl = pendingUrls[slot];
+    const pendingImage = pendingUrl ? activeImages[slot] : undefined;
+    const nodes: ReactNode[] = [];
+
+    if (displayImage) {
+      const label = slotLabel(slot);
+      const panelOffset = displayEffectiveSide ? sidePaneOffsetX(slot, displayPanel.width) : 0;
+      const origin = originFor(displayConfig.view, displayPanel, displayScale, dpr, {
+        x: size.x + panelOffset,
+        y: size.y,
+      });
+      const rendered = displayMultiGeom.alignedSizes[slot] ?? displayImage;
+      const relScale = displayMultiGeom.relativeScales[slot] ?? 1;
+      const width = rendered.width * displayScale;
+      const height = rendered.height * displayScale;
+      const pixelated = displayConfig.view.zoom !== null && displayConfig.view.zoom >= 1;
+      if (slot > 0 && relScale !== 1 && Math.max(width, height) > 1_000_000) {
+        nodes.push(
+          <ViewportImage
+            key={`viewport:${displayImage.url}`}
+            image={displayImage}
+            origin={origin}
+            scale={displayScale * relScale}
+            panel={displayPanel}
+            panelOffset={panelOffset}
+            dpr={dpr}
+            pixelated={pixelated}
+            decodedImage={decodedImages.current.get(displayImage.url)}
+            onError={onImageError}
+            slotLabel={label}
+          />,
+        );
+      } else {
+        nodes.push(
+          <img
+            key={displayImage.url}
+            className="comparison-image"
+            data-testid={`image-${label}`}
+            src={displayImage.url}
+            decoding="sync"
+            onError={onImageError}
+            alt={displayImage.label}
+            draggable={false}
+            width={displayImage.width}
+            height={displayImage.height}
+            style={{
+              left: 0,
+              top: 0,
+              transform: `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
+              width,
+              height,
+              imageRendering: pixelated ? 'pixelated' : 'auto',
+            }}
+          />,
+        );
+      }
+    }
+
+    if (pendingImage) {
+      const panelOffset = effectiveSide ? sidePaneOffsetX(slot, panel.width) : 0;
+      const origin = originFor(config.view, panel, scale, dpr, {
+        x: size.x + panelOffset,
+        y: size.y,
+      });
+      const rendered = multiGeom.alignedSizes[slot] ?? pendingImage;
+      const relScale = multiGeom.relativeScales[slot] ?? 1;
+      const width = rendered.width * scale;
+      const height = rendered.height * scale;
+      const pixelated = config.view.zoom !== null && config.view.zoom >= 1;
+      const oversized = slot > 0 && relScale !== 1 && Math.max(width, height) > 1_000_000;
+      nodes.push(
+        <img
+          key={pendingImage.url}
+          ref={(element) => {
+            stagingRefs.current[slot] = element;
+          }}
+          className="comparison-image-staging"
+          aria-hidden="true"
+          src={pendingImage.url}
+          decoding="async"
+          alt=""
+          draggable={false}
+          width={pendingImage.width}
+          height={pendingImage.height}
+          style={{
+            left: 0,
+            top: 0,
+            transform: oversized
+              ? undefined
+              : `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
+            width: oversized ? pendingImage.width : width,
+            height: oversized ? pendingImage.height : height,
+            imageRendering: pixelated ? 'pixelated' : 'auto',
+          }}
+        />,
       );
     }
-    return (
-      <img
-        key={displayImage.url}
-        className="comparison-image"
-        data-testid={`image-${label}`}
-        src={displayImage.url}
-        decoding="sync"
-        onError={onImageError}
-        alt={displayImage.label}
-        draggable={false}
-        width={displayImage.width}
-        height={displayImage.height}
-        style={{
-          left: 0,
-          top: 0,
-          transform: `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
-          width,
-          height,
-          imageRendering: pixelated ? 'pixelated' : 'auto',
-        }}
-      />
-    );
+
+    return nodes;
   };
-  const stagingNodes = pendingUrls.map((url, slot) => {
-    if (!url) return null;
-    const pendingImage = activeImages[slot];
-    if (!pendingImage) return null;
-    const panelOffset = effectiveSide ? sidePaneOffsetX(slot, panel.width) : 0;
-    const origin = originFor(config.view, panel, scale, dpr, {
-      x: size.x + panelOffset,
-      y: size.y,
-    });
-    const rendered = multiGeom.alignedSizes[slot] ?? pendingImage;
-    const relScale = multiGeom.relativeScales[slot] ?? 1;
-    const width = rendered.width * scale;
-    const height = rendered.height * scale;
-    const pixelated = config.view.zoom !== null && config.view.zoom >= 1;
-    const oversized = slot > 0 && relScale !== 1 && Math.max(width, height) > 1_000_000;
-    return (
-      <img
-        key={`${slot}:${pendingImage.url}`}
-        ref={(element) => {
-          stagingRefs.current[slot] = element;
-        }}
-        className="comparison-image-staging"
-        aria-hidden="true"
-        src={pendingImage.url}
-        decoding="async"
-        alt=""
-        draggable={false}
-        width={pendingImage.width}
-        height={pendingImage.height}
-        style={{
-          left: 0,
-          top: 0,
-          transform: oversized
-            ? undefined
-            : `translate(${origin.x + panelOffset}px, ${origin.y}px)`,
-          width: oversized ? pendingImage.width : width,
-          height: oversized ? pendingImage.height : height,
-          imageRendering: pixelated ? 'pixelated' : 'auto',
-        }}
-      />
-    );
-  });
   // Remount the trigger when the edge-to-edge layout changes so fullscreen exit can restore focus.
   const defaultFullscreenButton = (
     <button
@@ -1008,10 +1014,14 @@ export function Viewer({
             >
               {renderSlotLayer(0)}
             </div>
-            {displayB && (
+            {(displayB || pendingUrls[1]) && (
               <div
                 className="image-panel split-layer"
-                style={{ clipPath: 'inset(0 0 0 var(--split-position))' }}
+                style={
+                  displayB
+                    ? { clipPath: 'inset(0 0 0 var(--split-position))' }
+                    : { visibility: 'hidden', pointerEvents: 'none' }
+                }
               >
                 {renderSlotLayer(1)}
               </div>
@@ -1111,27 +1121,35 @@ export function Viewer({
           </>
         ) : (
           <div className="side-panels" data-pane-count={displayPaneCount}>
-            {displayImages.map((_, slot) => {
-              const leftPx = sidePaneOffsetX(slot, displayPanel.width);
-              const rightPx =
-                slot + 1 === displayPaneCount ? size.width : leftPx + displayPanel.width;
-              const leftPct = size.width > 0 ? (leftPx / size.width) * 100 : 0;
-              const rightInsetPct =
-                size.width > 0 ? Math.max(0, ((size.width - rightPx) / size.width) * 100) : 0;
-              return (
-                <div
-                  key={slot}
-                  className="image-panel side-layer"
-                  data-pane-index={slot}
-                  style={{ clipPath: `inset(0 ${rightInsetPct}% 0 ${leftPct}%)` }}
-                >
-                  {renderSlotLayer(slot)}
-                </div>
-              );
-            })}
+            {Array.from(
+              { length: Math.max(displayImages.length, activeImages.length) },
+              (_, slot) => {
+                const isDisplayed = slot < displayImages.length;
+                if (!isDisplayed && !pendingUrls[slot]) return null;
+                const leftPx = sidePaneOffsetX(slot, displayPanel.width);
+                const rightPx =
+                  slot + 1 === displayPaneCount ? size.width : leftPx + displayPanel.width;
+                const leftPct = size.width > 0 ? (leftPx / size.width) * 100 : 0;
+                const rightInsetPct =
+                  size.width > 0 ? Math.max(0, ((size.width - rightPx) / size.width) * 100) : 0;
+                return (
+                  <div
+                    key={slot}
+                    className="image-panel side-layer"
+                    data-pane-index={slot}
+                    style={
+                      isDisplayed
+                        ? { clipPath: `inset(0 ${rightInsetPct}% 0 ${leftPct}%)` }
+                        : { visibility: 'hidden', pointerEvents: 'none' }
+                    }
+                  >
+                    {renderSlotLayer(slot)}
+                  </div>
+                );
+              },
+            )}
           </div>
         )}
-        {isTransitioning && stagingNodes}
         {!isDisplayMultiPane ? (
           <>
             <span className="image-badge badge-a">
