@@ -30,7 +30,8 @@ test('Help reports offline readiness only after the full cache and detects missi
     .toBe('installing');
   const dialog = await help(page);
   await expect(page.getByTestId('offline-readiness')).toContainText('not ready');
-  await expect(dialog).toContainText('Version 0.1.0+aaaaaaa1');
+  await expect(dialog).toContainText('Commit aaaaaaa1');
+  await expect(dialog).not.toContainText('0.1.0');
   await expect(page.getByRole('button', { name: /install/i })).toHaveCount(0);
   await serve(request);
   await expect(page.getByTestId('offline-readiness')).toHaveText(

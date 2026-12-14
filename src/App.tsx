@@ -38,6 +38,7 @@ import {
 import { API_URL, fetchComparison, publicImageUrl } from './lib/api';
 import { ANDROID_MODE, DEMO_MODE, SHARING_UNAVAILABLE_MESSAGE } from './lib/config';
 import { formatBytes, loadImage } from './lib/images';
+import { webCommitLabel } from './lib/release-label';
 import { Viewer, type FullscreenControl } from './components/Viewer';
 import { ChoiceMenu } from './components/ChoiceMenu';
 import { DesktopImageName } from './components/DesktopImageName';
@@ -1658,7 +1659,12 @@ export default function App({
               supported.
             </p>
             {__WEB_PWA__ && <InstallationHelp />}
-            {phone && !__WEB_PWA__ && <p className="muted small">Build {__APP_RELEASE__}</p>}
+            {!ANDROID_MODE && !__WEB_PWA__ && webCommitLabel(__APP_RELEASE__) && (
+              <p className="muted small">{webCommitLabel(__APP_RELEASE__)}</p>
+            )}
+            {ANDROID_MODE && phone && !__WEB_PWA__ && (
+              <p className="muted small">Build {__APP_RELEASE__}</p>
+            )}
             <p className="muted small">
               <a
                 href={`${import.meta.env.BASE_URL}third-party-licenses.txt`}

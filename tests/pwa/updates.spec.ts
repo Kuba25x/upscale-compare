@@ -77,7 +77,8 @@ for (const { count, from, to } of [
       await expect(view.getByTestId('offline-readiness')).toHaveText(
         'App resources are ready offline.',
       );
-      await expect(help).toContainText(`Version 0.1.0+${from === 'a' ? 'aaaaaaa1' : 'bbbbbbb2'}`);
+      await expect(help).toContainText(`Commit ${from === 'a' ? 'aaaaaaa1' : 'bbbbbbb2'}`);
+      await expect(help).not.toContainText('0.1.0');
       await help.getByRole('button', { name: 'Close dialog', exact: true }).click();
     }
     if (count === 2) {
