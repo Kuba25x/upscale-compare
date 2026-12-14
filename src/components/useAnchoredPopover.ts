@@ -57,8 +57,17 @@ export function useAnchoredPopover(
       const inset = (side: string) =>
         parseFloat(style.getPropertyValue(`--comparison-safe-${side}`)) || 0;
       const gap = 6;
+      const header =
+        placement === 'above' && !button.closest('.app-header')
+          ? app.querySelector<HTMLElement>('.app-header')
+          : null;
+      const headerRect = header?.getBoundingClientRect();
+      const headerBottom =
+        headerRect && headerRect.height > 0 && headerRect.bottom < anchor.top
+          ? headerRect.bottom
+          : 0;
       const left = Math.max(x, inset('left')) + gap;
-      const top = Math.max(y, inset('top')) + gap;
+      const top = Math.max(y, inset('top'), headerBottom) + gap;
       const right =
         Math.min(x + (viewport?.width ?? root.clientWidth), root.clientWidth - inset('right')) -
         gap;

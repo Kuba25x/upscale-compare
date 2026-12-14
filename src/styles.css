@@ -1817,7 +1817,7 @@ input[type='checkbox'] {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   width: max-content;
-  max-height: min(var(--popover-max-height, calc(100dvh - 12px)), 300px);
+  max-height: var(--popover-max-height, calc(100dvh - 12px));
   overflow-x: hidden;
   overflow-y: auto;
 }
@@ -2981,7 +2981,7 @@ input[type='checkbox'] {
   min-width: max-content;
   padding: 4px;
   overflow-x: hidden;
-  max-height: min(var(--popover-max-height, calc(100dvh - 12px)), 340px);
+  max-height: var(--popover-max-height, calc(100dvh - 12px));
 }
 .pane-count-menu button {
   min-height: 32px;
