@@ -263,10 +263,33 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
       right: rect.right,
     };
   });
-  expect(menuMetrics.scrollHeight).toBeGreaterThan(menuMetrics.clientHeight);
+  // On a tall desktop viewport (1440x900), all 10 images fit in the dropdown with no scrollbar.
+  expect(menuMetrics.scrollHeight).toBeLessThanOrEqual(menuMetrics.clientHeight);
   expect(menuMetrics.scrollWidth).toBe(menuMetrics.clientWidth);
-  expect(menuMetrics.top).toBeGreaterThanOrEqual(6);
+  expect(menuMetrics.top).toBeGreaterThanOrEqual(74);
   expect(menuMetrics.bottom).toBeLessThanOrEqual(894);
+  await expect(menuB.getByTestId('choice-menu-scrollbar')).toHaveCount(0);
+
+  // On a constrained short desktop viewport, the dropdown clamps below the header and activates the custom scrollbar.
+  await page.setViewportSize({ width: 1440, height: 380 });
+  const shortMetrics = await menuB.evaluate((el) => {
+    const list = el.querySelector<HTMLElement>('.choice-menu-list')!;
+    const rect = el.getBoundingClientRect();
+    const headerBottom = document.querySelector('.app-header')!.getBoundingClientRect().bottom;
+    return {
+      scrollHeight: list.scrollHeight,
+      clientHeight: list.clientHeight,
+      scrollWidth: el.scrollWidth,
+      clientWidth: el.clientWidth,
+      top: rect.top,
+      bottom: rect.bottom,
+      headerBottom,
+    };
+  });
+  expect(shortMetrics.scrollHeight).toBeGreaterThan(shortMetrics.clientHeight);
+  expect(shortMetrics.scrollWidth).toBe(shortMetrics.clientWidth);
+  expect(shortMetrics.top).toBeGreaterThanOrEqual(shortMetrics.headerBottom + 5);
+  expect(shortMetrics.bottom).toBeLessThanOrEqual(374);
   const menuScrollbar = menuB.getByTestId('choice-menu-scrollbar');
   const menuThumb = menuB.getByTestId('choice-menu-scrollbar-thumb');
   await expect(menuScrollbar).toBeVisible();
@@ -296,6 +319,7 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await expect(menuB.getByRole('menuitemradio').nth(9)).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(page.getByTestId('image-B')).toHaveAttribute('alt', 'Variant 10');
+  await page.setViewportSize({ width: 1440, height: 900 });
 
   // Desktop Help & About keeps keyboard shortcuts and hides custom scrollbar when content fits.
   await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
