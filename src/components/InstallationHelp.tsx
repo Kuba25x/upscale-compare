@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
+import { webCommitLabel } from '../lib/release-label';
 import { offlineStatus, type OfflineStatus } from '../pwa/offline-status';
 
 export function InstallationHelp() {
   const [status, setStatus] = useState<OfflineStatus>('checking');
+  const commitLabel = webCommitLabel(__APP_RELEASE__);
   useEffect(() => {
     let disposed = false;
     let check = 0;
@@ -51,7 +53,7 @@ export function InstallationHelp() {
         Updates wait for all existing tabs and app windows to close. Your comparison is never
         automatically reloaded.
       </p>
-      <p className="muted small">Version {__APP_RELEASE__}</p>
+      {commitLabel && <p className="muted small">{commitLabel}</p>}
     </section>
   );
 }

@@ -167,7 +167,8 @@ test('installed Linux Chromium window uses the manifest launch URL and reopens o
     await expect(offline.getByTestId('offline-readiness')).toHaveText(
       'App resources are ready offline.',
     );
-    await expect(offline.getByRole('dialog')).toContainText('Version 0.1.0+aaaaaaa1');
+    await expect(offline.getByRole('dialog')).toContainText('Commit aaaaaaa1');
+    await expect(offline.getByRole('dialog')).not.toContainText('0.1.0');
     await offline.screenshot({ path: testInfo.outputPath('installed-offline-help.png') });
   } finally {
     await browser?.close();

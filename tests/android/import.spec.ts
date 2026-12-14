@@ -425,6 +425,7 @@ test('Android Help & About omits shortcuts and scrollable modals pin header/foot
   await expect(help).toBeVisible();
   await expect(help.locator('.shortcuts')).toHaveCount(0);
   await expect(help).toContainText('Drag with one finger to pan');
+  await expect(help).toContainText(/Build \d+\.\d+\.\d+\+/);
   await expect(help).not.toContainText('Arrow keys');
   await expect(help.getByRole('button', { name: 'Close dialog' })).toBeInViewport();
   await expect(help.getByRole('button', { name: 'Got it' })).toBeInViewport();
