@@ -143,11 +143,16 @@ test('single-row 10-pane layout, clipped A–J badges, narrow bottom bar control
     expect(pencilBox.x + pencilBox.width).toBeLessThanOrEqual(slotBox.x + slotBox.width + 1);
   }
 
-  // Slot J dropdown stays inside viewport bounds, has custom scrollbar support, and wheel scrolling does not zoom stage.
+  // Slot J dropdown shows all 10 images without scrollbar on a tall desktop viewport, stays in bounds, and isolates wheel zoom.
   const zoomBefore = await page.getByTestId('stage').getAttribute('data-zoom');
   await page.getByRole('button', { name: 'Select image J' }).click();
   const menuJ = page.getByRole('menu', { name: 'Image J screenshots' });
   await expect(menuJ).toBeVisible();
+  await expect(menuJ.getByTestId('choice-menu-scrollbar')).toHaveCount(0);
+  const menuJOverflow = await menuJ
+    .locator('.choice-menu-list')
+    .evaluate((el) => el.scrollHeight > el.clientHeight);
+  expect(menuJOverflow).toBe(false);
   const menuBox = (await menuJ.boundingBox())!;
   expect(menuBox.x).toBeGreaterThanOrEqual(0);
   expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(1440);

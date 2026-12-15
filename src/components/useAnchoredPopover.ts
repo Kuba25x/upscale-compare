@@ -57,8 +57,17 @@ export function useAnchoredPopover(
       const inset = (side: string) =>
         parseFloat(style.getPropertyValue(`--comparison-safe-${side}`)) || 0;
       const gap = 6;
+      const header =
+        placement === 'above' && !button.closest('.app-header')
+          ? app.querySelector<HTMLElement>('.app-header')
+          : null;
+      const headerRect = header?.getBoundingClientRect();
+      const headerBottom =
+        headerRect && headerRect.height > 0 && headerRect.bottom < anchor.top
+          ? headerRect.bottom
+          : 0;
       const left = Math.max(x, inset('left')) + gap;
-      const top = Math.max(y, inset('top')) + gap;
+      const top = Math.max(y, inset('top'), headerBottom) + gap;
       const right =
         Math.min(x + (viewport?.width ?? root.clientWidth), root.clientWidth - inset('right')) -
         gap;
@@ -98,7 +107,9 @@ export function useAnchoredPopover(
           placement === 'above'
             ? above >= height || above >= below
             : below < height && above > below;
-        element.style.setProperty('--popover-max-height', `${opensUp ? above : below}px`);
+        const maxHeight = opensUp ? above : below;
+        element.style.setProperty('--popover-max-height', `${maxHeight}px`);
+        if (scroller) element.style.height = `${Math.min(height, maxHeight)}px`;
         const rect = element.getBoundingClientRect();
         element.style.left = `${clamp(anchor.left, left, Math.max(left, right - rect.width))}px`;
         element.style.top = `${opensUp ? aboveEnd - rect.height : belowStart}px`;
