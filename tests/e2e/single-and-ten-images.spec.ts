@@ -272,6 +272,11 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
 
   // On a constrained short desktop viewport, the dropdown clamps below the header and activates the custom scrollbar.
   await page.setViewportSize({ width: 1440, height: 380 });
+  await expect
+    .poll(() =>
+      menuB.locator('.choice-menu-list').evaluate((list) => list.scrollHeight - list.clientHeight),
+    )
+    .toBeGreaterThan(0);
   const shortMetrics = await menuB.evaluate((el) => {
     const list = el.querySelector<HTMLElement>('.choice-menu-list')!;
     const rect = el.getBoundingClientRect();
