@@ -107,7 +107,9 @@ export function useAnchoredPopover(
           placement === 'above'
             ? above >= height || above >= below
             : below < height && above > below;
-        element.style.setProperty('--popover-max-height', `${opensUp ? above : below}px`);
+        const maxHeight = opensUp ? above : below;
+        element.style.setProperty('--popover-max-height', `${maxHeight}px`);
+        if (scroller) element.style.height = `${Math.min(height, maxHeight)}px`;
         const rect = element.getBoundingClientRect();
         element.style.left = `${clamp(anchor.left, left, Math.max(left, right - rect.width))}px`;
         element.style.top = `${opensUp ? aboveEnd - rect.height : belowStart}px`;
