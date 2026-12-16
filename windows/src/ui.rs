@@ -1,3 +1,7 @@
+use crate::comparison_file::{
+    default_export_filename, format_import_all_failed_message, format_partial_import_warning,
+    is_comparison_json_path, load_comparison_file, save_comparison_file, ComparisonFile,
+};
 use crate::geometry::{
     interpolate_divider, panel_size_for_panes, physical_image_transform, scale_for,
     side_pane_bounds_x, side_pane_index_at_x,
@@ -400,6 +404,53 @@ pub fn compute_pane_selector_tier(available_width: f32) -> PaneSelectorTier {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HeaderRightButtonsLayout {
+    pub manage_rect: Rect,
+    pub export_rect: Rect,
+    pub export_show_label: bool,
+}
+
+/// Computes non-overlapping top-bar rects for the secondary `Export` button immediately to the
+/// left of the primary `Manage Images` button. Collapses `Export` to a compact 36×36 icon-only
+/// secondary button on very narrow viewports so it never collides with the centered brand.
+pub fn compute_header_right_buttons_layout(
+    header_rect: Rect,
+    brand_right_x: f32,
+    manage_w: f32,
+    export_full_w: f32,
+) -> HeaderRightButtonsLayout {
+    let btn_h = 36.0f32;
+    let gap = 8.0f32;
+    let top = header_rect.center().y - btn_h * 0.5;
+    let manage_rect = Rect::from_min_size(
+        Pos2::new(header_rect.right() - manage_w, top),
+        Vec2::new(manage_w, btn_h),
+    );
+    let min_left_x = brand_right_x + 12.0;
+    let full_export_left = manage_rect.left() - gap - export_full_w;
+    if full_export_left >= min_left_x {
+        HeaderRightButtonsLayout {
+            manage_rect,
+            export_rect: Rect::from_min_size(
+                Pos2::new(full_export_left, top),
+                Vec2::new(export_full_w, btn_h),
+            ),
+            export_show_label: true,
+        }
+    } else {
+        let icon_w = btn_h;
+        HeaderRightButtonsLayout {
+            manage_rect,
+            export_rect: Rect::from_min_size(
+                Pos2::new(manage_rect.left() - gap - icon_w, top),
+                Vec2::new(icon_w, btn_h),
+            ),
+            export_show_label: false,
+        }
+    }
+}
+
 /// Computes the anchored dropdown rectangle below the header pane-count trigger, matching the
 /// trigger's width snugly while guaranteeing the widest option label fits without clipping
 /// and staying clamped within `6px` of viewport edges.
@@ -643,9 +694,22 @@ struct MetadataDraft {
     error: String,
 }
 
-struct PickerResult {
-    action: LoadAction,
-    paths: Vec<PathBuf>,
+enum PickerResult {
+    LoadImages {
+        action: LoadAction,
+        paths: Vec<PathBuf>,
+    },
+    ExportComparison {
+        result: Result<Option<PathBuf>, String>,
+    },
+    ImportComparison {
+        path: Option<PathBuf>,
+    },
+}
+
+struct PendingImport {
+    file: ComparisonFile,
+    plan_entries: Vec<ImageEntry>,
 }
 
 pub struct UpscaleCompareApp {
@@ -655,6 +719,7 @@ pub struct UpscaleCompareApp {
     next_batch_id: u64,
     active_batch_id: Option<u64>,
     staged_entries: Vec<ImageEntry>,
+    staged_import_failures: Vec<(PathBuf, String)>,
     reloading_texture_ids: HashSet<String>,
     thumbnails: HashMap<String, TextureHandle>,
     picker_tx: Sender<PickerResult>,
@@ -662,6 +727,7 @@ pub struct UpscaleCompareApp {
     picker_open: bool,
     loading: bool,
     error_message: Option<String>,
+    notice_message: Option<(String, Instant)>,
     modal: Option<ActiveModal>,
     last_modal_key: Option<&'static str>,
     pending_backdrop_stage_layers: Option<Vec<ImageLayerDraw>>,
@@ -682,6 +748,7 @@ pub struct UpscaleCompareApp {
     session_writer: Option<BackgroundSessionWriter>,
     last_session_dirty: Option<Instant>,
     pending_restore_session: Option<SavedSession>,
+    pending_import: Option<PendingImport>,
 }
 
 impl UpscaleCompareApp {
@@ -710,6 +777,7 @@ impl UpscaleCompareApp {
             next_batch_id: 1,
             active_batch_id: None,
             staged_entries: Vec::new(),
+            staged_import_failures: Vec::new(),
             reloading_texture_ids: HashSet::new(),
             thumbnails: HashMap::new(),
             picker_tx,
@@ -717,6 +785,7 @@ impl UpscaleCompareApp {
             picker_open: false,
             loading: false,
             error_message: None,
+            notice_message: None,
             modal: None,
             last_modal_key: None,
             pending_backdrop_stage_layers: None,
@@ -737,10 +806,13 @@ impl UpscaleCompareApp {
             session_writer,
             last_session_dirty: None,
             pending_restore_session: None,
+            pending_import: None,
         };
 
         if !cli_paths.is_empty() {
-            if cli_paths.len() > MAX_IMAGES {
+            if cli_paths.len() == 1 && is_comparison_json_path(&cli_paths[0]) {
+                app.begin_import_comparison(cli_paths[0].clone());
+            } else if cli_paths.len() > MAX_IMAGES {
                 app.error_message = Some(format!("Select up to {MAX_IMAGES} images."));
             } else {
                 app.submit_batch(LoadAction::ReplaceAll, cli_paths);
@@ -772,6 +844,7 @@ impl UpscaleCompareApp {
         let batch_id = self.alloc_batch_id();
         self.active_batch_id = Some(batch_id);
         self.staged_entries.clear();
+        self.staged_import_failures.clear();
         self.loading = true;
         self.loader.submit(LoadRequest {
             batch_id,
@@ -803,10 +876,136 @@ impl UpscaleCompareApp {
                 } else {
                     dialog.pick_files().unwrap_or_default()
                 };
-                let _ = tx.send(PickerResult { action, paths });
+                let _ = tx.send(PickerResult::LoadImages { action, paths });
                 ctx_clone.request_repaint();
             })
             .ok();
+    }
+
+    fn request_export_dialog(&mut self, ctx: &egui::Context) {
+        if self.loading || self.picker_open || !self.state.has_images() {
+            return;
+        }
+        if let Some(rename) = self.inline_rename.take() {
+            self.state.rename_image(rename.image_index, &rename.draft);
+            self.save_session_now();
+        }
+        self.open_slot_menu = None;
+        self.open_pane_menu = false;
+        self.last_pane_menu_rect = None;
+
+        let comparison_file = match ComparisonFile::from_state(&self.state) {
+            Ok(file) => file,
+            Err(err) => {
+                self.error_message = Some(err);
+                self.notice_message = None;
+                return;
+            }
+        };
+        let default_name = default_export_filename(&self.state.metadata);
+        let initial_dir = self
+            .state
+            .images
+            .first()
+            .and_then(|entry| entry.path.parent())
+            .filter(|dir| dir.exists())
+            .map(PathBuf::from);
+
+        self.picker_open = true;
+        let tx = self.picker_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("export-picker".to_string())
+            .spawn(move || {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Export comparison")
+                    .set_file_name(&default_name)
+                    .add_filter("Upscale Compare JSON (*.json)", &["json"]);
+                if let Some(dir) = initial_dir {
+                    dialog = dialog.set_directory(dir);
+                }
+                let result = match dialog.save_file() {
+                    Some(mut path) => {
+                        if path.extension().is_none() {
+                            path.set_extension("json");
+                        }
+                        save_comparison_file(&path, &comparison_file).map(|()| Some(path))
+                    }
+                    None => Ok(None),
+                };
+                let _ = tx.send(PickerResult::ExportComparison { result });
+                ctx_clone.request_repaint();
+            })
+            .ok();
+    }
+
+    fn request_import_dialog(&mut self, ctx: &egui::Context) {
+        if self.loading || self.picker_open {
+            return;
+        }
+        self.open_slot_menu = None;
+        self.open_pane_menu = false;
+        self.last_pane_menu_rect = None;
+
+        let initial_dir = self
+            .state
+            .images
+            .first()
+            .and_then(|entry| entry.path.parent())
+            .filter(|dir| dir.exists())
+            .map(PathBuf::from);
+
+        self.picker_open = true;
+        let tx = self.picker_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("import-picker".to_string())
+            .spawn(move || {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Import comparison")
+                    .add_filter("Upscale Compare JSON (*.json)", &["json"]);
+                if let Some(dir) = initial_dir {
+                    dialog = dialog.set_directory(dir);
+                }
+                let path = dialog.pick_file();
+                let _ = tx.send(PickerResult::ImportComparison { path });
+                ctx_clone.request_repaint();
+            })
+            .ok();
+    }
+
+    fn begin_import_comparison(&mut self, path: PathBuf) {
+        if self.loading || self.picker_open {
+            return;
+        }
+        let file = match load_comparison_file(&path) {
+            Ok(file) => file,
+            Err(err) => {
+                self.error_message = Some(err);
+                self.notice_message = None;
+                return;
+            }
+        };
+
+        self.error_message = None;
+        self.notice_message = None;
+        let gpu_ids = GpuImageStore::all_image_ids(&self.render_state);
+        let plan_entries = file.build_import_plan(
+            self.state
+                .images
+                .iter()
+                .map(|e| e.id.as_str())
+                .chain(self.staged_entries.iter().map(|e| e.id.as_str()))
+                .chain(self.thumbnails.keys().map(String::as_str))
+                .chain(gpu_ids.iter().map(String::as_str)),
+        );
+        self.pending_import = Some(PendingImport {
+            file,
+            plan_entries: plan_entries.clone(),
+        });
+        self.submit_batch(LoadAction::ImportComparison(plan_entries), Vec::new());
     }
 
     fn enqueue_paths(&mut self, paths: Vec<PathBuf>, action: LoadAction) {
@@ -814,11 +1013,14 @@ impl UpscaleCompareApp {
             return;
         }
         self.error_message = None;
+        self.notice_message = None;
         let max_allowed = match action {
             LoadAction::ReplaceAll => MAX_IMAGES,
             LoadAction::ReplaceOne(_) => 1,
             LoadAction::Add => MAX_IMAGES.saturating_sub(self.state.images.len()),
-            LoadAction::RestoreSession(_) | LoadAction::ReloadTexture(_) => MAX_IMAGES,
+            LoadAction::RestoreSession(_)
+            | LoadAction::ImportComparison(_)
+            | LoadAction::ReloadTexture(_) => MAX_IMAGES,
         };
         if paths.len() > max_allowed {
             self.error_message = Some(match action {
@@ -836,7 +1038,9 @@ impl UpscaleCompareApp {
                         )
                     }
                 }
-                LoadAction::RestoreSession(_) | LoadAction::ReloadTexture(_) => String::new(),
+                LoadAction::RestoreSession(_)
+                | LoadAction::ImportComparison(_)
+                | LoadAction::ReloadTexture(_) => String::new(),
             });
             return;
         }
@@ -957,8 +1161,33 @@ impl UpscaleCompareApp {
     fn poll_async(&mut self, ctx: &egui::Context) {
         while let Ok(picked) = self.picker_rx.try_recv() {
             self.picker_open = false;
-            if !picked.paths.is_empty() {
-                self.enqueue_paths(picked.paths, picked.action);
+            match picked {
+                PickerResult::LoadImages { action, paths } => {
+                    if !paths.is_empty() {
+                        self.enqueue_paths(paths, action);
+                    }
+                }
+                PickerResult::ExportComparison { result } => match result {
+                    Ok(Some(path)) => {
+                        let name = path
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("comparison.json");
+                        self.error_message = None;
+                        self.notice_message =
+                            Some((format!("Exported comparison to {name}"), Instant::now()));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        self.error_message = Some(err);
+                        self.notice_message = None;
+                    }
+                },
+                PickerResult::ImportComparison { path } => {
+                    if let Some(path) = path {
+                        self.begin_import_comparison(path);
+                    }
+                }
             }
         }
 
@@ -1016,6 +1245,15 @@ impl UpscaleCompareApp {
                         uploads_this_frame += 1;
                     }
                 }
+                LoadEvent::ImageSkipped {
+                    batch_id,
+                    path,
+                    error,
+                } => {
+                    if self.active_batch_id == Some(batch_id) {
+                        self.staged_import_failures.push((path, error));
+                    }
+                }
                 LoadEvent::BatchFinished {
                     batch_id,
                     action,
@@ -1034,10 +1272,12 @@ impl UpscaleCompareApp {
                     self.active_batch_id = None;
                     self.loading = false;
                     let entries = std::mem::take(&mut self.staged_entries);
+                    let import_failures = std::mem::take(&mut self.staged_import_failures);
 
                     match result {
                         Err(err) => {
                             // Atomic rollback: drop any textures/thumbnails staged during the failed batch.
+                            self.pending_import = None;
                             self.sync_gpu_cache();
                             self.error_message = Some(err);
                         }
@@ -1069,6 +1309,58 @@ impl UpscaleCompareApp {
                                     if let Some(writer) = &self.session_writer {
                                         writer.clear();
                                     }
+                                }
+                            }
+                            LoadAction::ImportComparison(_) => {
+                                let pending = self.pending_import.take();
+                                if entries.is_empty() {
+                                    // Never corrupt or clear the current session when no imported images could be opened.
+                                    self.sync_gpu_cache();
+                                    self.error_message =
+                                        Some(format_import_all_failed_message(&import_failures));
+                                    self.notice_message = None;
+                                } else if let Some(pending) = pending {
+                                    let loaded_count = entries.len();
+                                    let total_count = pending.file.images.len();
+                                    if let Err(err) = self.state.apply_imported_comparison(
+                                        &pending.file,
+                                        &pending.plan_entries,
+                                        entries,
+                                    ) {
+                                        self.sync_gpu_cache();
+                                        self.error_message = Some(err);
+                                        self.notice_message = None;
+                                    } else {
+                                        self.inline_rename = None;
+                                        self.open_slot_menu = None;
+                                        self.open_pane_menu = false;
+                                        self.last_pane_menu_rect = None;
+                                        self.metadata_draft = None;
+                                        self.modal = None;
+                                        self.sync_gpu_cache();
+                                        self.save_session_now();
+                                        if !import_failures.is_empty() {
+                                            self.error_message =
+                                                Some(format_partial_import_warning(
+                                                    loaded_count,
+                                                    total_count,
+                                                    &import_failures,
+                                                ));
+                                            self.notice_message = None;
+                                        } else {
+                                            self.error_message = None;
+                                            let noun =
+                                                if loaded_count == 1 { "image" } else { "images" };
+                                            self.notice_message = Some((
+                                                format!(
+                                                    "Imported comparison ({loaded_count} {noun})"
+                                                ),
+                                                Instant::now(),
+                                            ));
+                                        }
+                                    }
+                                } else {
+                                    self.sync_gpu_cache();
                                 }
                             }
                             LoadAction::ReplaceAll => {
@@ -1341,6 +1633,12 @@ impl UpscaleCompareApp {
         if dropped.is_empty() {
             return;
         }
+        if dropped.len() == 1 && is_comparison_json_path(&dropped[0]) {
+            if let Some(path) = dropped.into_iter().next() {
+                self.begin_import_comparison(path);
+            }
+            return;
+        }
         let action =
             if self.state.has_images() || matches!(self.modal, Some(ActiveModal::ManageImages)) {
                 LoadAction::Add
@@ -1383,7 +1681,7 @@ impl UpscaleCompareApp {
                     Stroke::new(1.0_f32, BORDER_DEFAULT),
                 );
 
-                // Measure centered Brand mark + "Upscale Compare" first so left controls never collide.
+                // Measure centered Brand mark + "Upscale Compare" first so left/right controls never collide.
                 let brand_galley = ui.painter().layout_no_wrap(
                     "Upscale Compare".to_string(),
                     font_semibold(title_font_size),
@@ -1391,6 +1689,7 @@ impl UpscaleCompareApp {
                 );
                 let brand_total_w = 19.0 + 9.0 + brand_galley.size().x;
                 let brand_left = rect.center().x - brand_total_w * 0.5;
+                let brand_right = brand_left + brand_total_w;
 
                 // Left: MODE eyebrow + compact 38px-tall Segmented control + optional Side-by-Side pane count selector
                 if has_images {
@@ -1433,9 +1732,10 @@ impl UpscaleCompareApp {
                     TEXT_PRIMARY,
                 );
 
-                // Right: Primary "Manage Images" button (when images are loaded)
+                // Right: Secondary "Export" button + Primary "Manage Images" button (when images are loaded).
+                // Export remains enabled even when only 1 image is loaded.
                 if has_images {
-                    let btn_w = measure_icon_button_width(
+                    let manage_w = measure_icon_button_width(
                         ui.painter(),
                         "Manage Images",
                         font_semibold(btn_font_size),
@@ -1443,13 +1743,40 @@ impl UpscaleCompareApp {
                         8.0,
                         12.0,
                     );
-                    let btn_rect = Rect::from_min_size(
-                        Pos2::new(rect.right() - btn_w, rect.center().y - 18.0),
-                        Vec2::new(btn_w, 36.0),
+                    let export_w = measure_icon_button_width(
+                        ui.painter(),
+                        "Export",
+                        font_semibold(btn_font_size),
+                        15.0,
+                        7.0,
+                        12.0,
                     );
+                    let right_layout =
+                        compute_header_right_buttons_layout(rect, brand_right, manage_w, export_w);
+                    let export_enabled = !self.loading && !self.picker_open;
+                    let export_label = if right_layout.export_show_label {
+                        "Export"
+                    } else {
+                        ""
+                    };
+                    if paint_secondary_icon_button(
+                        ui,
+                        right_layout.export_rect,
+                        Icon::Download,
+                        15.0,
+                        export_label,
+                        btn_font_size,
+                        export_enabled,
+                    )
+                    .on_hover_text("Export comparison (.json)")
+                    .clicked()
+                    {
+                        self.request_export_dialog(ctx);
+                    }
+
                     if paint_primary_icon_button(
                         ui,
-                        btn_rect,
+                        right_layout.manage_rect,
                         Icon::ImagePlus,
                         17.0,
                         "Manage Images",
@@ -2115,6 +2442,85 @@ impl UpscaleCompareApp {
                 }
                 if link_resp.clicked() {
                     self.modal = Some(ActiveModal::SupportedFormats);
+                }
+
+                // Subtle, unobtrusive "Import comparison" button below the landing hint
+                let import_label = "Import comparison";
+                let import_font_size = 11.0;
+                let import_icon_size = 13.5;
+                let import_gap = 7.0;
+                let import_w = measure_icon_button_width(
+                    ui.painter(),
+                    import_label,
+                    font_semibold(import_font_size),
+                    import_icon_size,
+                    import_gap,
+                    12.0,
+                );
+                let import_h = 30.0;
+                let import_top = hint_top + link_h + 18.0;
+                let import_rect = Rect::from_min_size(
+                    Pos2::new(center.x - import_w * 0.5, import_top),
+                    Vec2::new(import_w, import_h),
+                );
+                let import_sense = if enabled {
+                    Sense::click()
+                } else {
+                    Sense::hover()
+                };
+                let import_resp = ui
+                    .allocate_rect(import_rect, import_sense)
+                    .on_hover_text("Load a saved comparison (.json)");
+                let (import_bg, import_border, import_fg) = if !enabled {
+                    (Color32::TRANSPARENT, BORDER_DEFAULT, TEXT_HINT)
+                } else if import_resp.hovered() {
+                    (BG_BUTTON, BORDER_HOVER, TEXT_PRIMARY)
+                } else {
+                    (
+                        BG_HEADER,
+                        BORDER_DEFAULT,
+                        Color32::from_rgb(0x9b, 0xa0, 0xaa),
+                    )
+                };
+                ui.painter().rect(
+                    import_rect,
+                    CornerRadius::same(6),
+                    import_bg,
+                    Stroke::new(1.0_f32, import_border),
+                    StrokeKind::Inside,
+                );
+                let import_galley = ui.painter().layout_no_wrap(
+                    import_label.to_string(),
+                    font_semibold(import_font_size),
+                    import_fg,
+                );
+                let import_content_w = import_icon_size + import_gap + import_galley.size().x;
+                let import_content_left = import_rect.center().x - import_content_w * 0.5;
+                draw_icon(
+                    ui.painter(),
+                    Rect::from_center_size(
+                        Pos2::new(
+                            import_content_left + import_icon_size * 0.5,
+                            import_rect.center().y,
+                        ),
+                        Vec2::splat(import_icon_size),
+                    ),
+                    Icon::FolderOpen,
+                    import_fg,
+                );
+                ui.painter().galley(
+                    Pos2::new(
+                        import_content_left + import_icon_size + import_gap,
+                        import_rect.center().y - import_galley.size().y * 0.5,
+                    ),
+                    import_galley,
+                    import_fg,
+                );
+                if enabled && import_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if enabled && import_resp.clicked() {
+                    self.request_import_dialog(ctx);
                 }
 
                 // Landing footer (bottom: 21px, right: 24px)
@@ -4246,8 +4652,13 @@ impl UpscaleCompareApp {
 
         if self.loading {
             ui.add_space(10.0);
+            let loading_label = if self.pending_import.is_some() {
+                "Importing comparison…"
+            } else {
+                "Updating images…"
+            };
             ui.label(
-                RichText::new("Updating images…")
+                RichText::new(loading_label)
                     .font(font_regular(12.0))
                     .color(ACCENT),
             );
@@ -4327,6 +4738,54 @@ impl UpscaleCompareApp {
                     self.save_session_now();
                     self.modal = None;
                 }
+            },
+        );
+
+        // Subtle divider + Import comparison row for reopening saved .json comparisons
+        ui.add_space(14.0);
+        let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
+        ui.painter().line_segment(
+            [
+                Pos2::new(sep_rect.left(), sep_rect.center().y),
+                Pos2::new(sep_rect.right(), sep_rect.center().y),
+            ],
+            Stroke::new(1.0_f32, BORDER_ITEM),
+        );
+        ui.add_space(12.0);
+        let import_w = measure_icon_button_width(
+            ui.painter(),
+            "Import comparison",
+            font_semibold(11.5),
+            14.0,
+            7.0,
+            12.0,
+        );
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 32.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                if inner_w >= import_w + 180.0 {
+                    ui.label(
+                        RichText::new("Load a saved comparison (.json)")
+                            .font(font_regular(11.0))
+                            .color(TEXT_MUTED),
+                    );
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_icon_button(
+                        ui,
+                        Icon::FolderOpen,
+                        14.0,
+                        "Import comparison",
+                        Vec2::new(import_w, 32.0),
+                        11.5,
+                        !busy,
+                    )
+                    .clicked()
+                    {
+                        self.request_import_dialog(ctx);
+                    }
+                });
             },
         );
     }
@@ -4882,6 +5341,11 @@ impl UpscaleCompareApp {
 
         // Loading indicator pill
         if self.loading && !managing {
+            let loading_label = if self.pending_import.is_some() {
+                "Importing comparison…"
+            } else {
+                "Loading original images…"
+            };
             egui::Area::new(Id::new("loading_pill"))
                 .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 78.0))
                 .order(Order::Foreground)
@@ -4897,7 +5361,7 @@ impl UpscaleCompareApp {
                                 ui.spacing_mut().item_spacing.x = 9.0;
                                 ui.spinner();
                                 ui.label(
-                                    RichText::new("Loading original images…")
+                                    RichText::new(loading_label)
                                         .font(font_regular(12.0))
                                         .color(LOADING_TEXT),
                                 );
@@ -4948,11 +5412,66 @@ impl UpscaleCompareApp {
                 if dismiss {
                     self.error_message = None;
                 }
+            } else if let Some((notice, shown_at)) = self.notice_message.clone() {
+                let notice_ttl = Duration::from_secs(4);
+                let elapsed = shown_at.elapsed();
+                if elapsed >= notice_ttl {
+                    self.notice_message = None;
+                } else {
+                    ctx.request_repaint_after(notice_ttl - elapsed);
+                    let mut dismiss = false;
+                    egui::Area::new(Id::new("notice_toast"))
+                        .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -96.0))
+                        .order(Order::Foreground)
+                        .fade_in(false)
+                        .show(ctx, |ui| {
+                            Frame::new()
+                                .fill(LOADING_BG)
+                                .stroke(Stroke::new(1.0_f32, LOADING_BORDER))
+                                .corner_radius(CornerRadius::same(8))
+                                .inner_margin(Margin {
+                                    left: 17,
+                                    right: 11,
+                                    top: 11,
+                                    bottom: 11,
+                                })
+                                .shadow(Shadow {
+                                    offset: [0, 6],
+                                    blur: 24,
+                                    spread: 0,
+                                    color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x55),
+                                })
+                                .show(ui, |ui| {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 14.0;
+                                        ui.label(
+                                            RichText::new(notice)
+                                                .font(font_regular(12.0))
+                                                .color(LOADING_TEXT),
+                                        );
+                                        if icon_close_button(ui, 16.0, true).clicked() {
+                                            dismiss = true;
+                                        }
+                                    });
+                                });
+                        });
+                    if dismiss {
+                        self.notice_message = None;
+                    }
+                }
             }
         }
 
         // Drag-and-drop overlay (`border: 2px dashed #a7d986; border-radius: 10px`)
-        let hovering_files = ctx.input(|i| !i.raw.hovered_files.is_empty());
+        let (hovering_files, hovering_single_json) = ctx.input(|i| {
+            let hovered = &i.raw.hovered_files;
+            let single_json = hovered.len() == 1
+                && hovered[0]
+                    .path
+                    .as_deref()
+                    .is_some_and(is_comparison_json_path);
+            (!hovered.is_empty(), single_json)
+        });
         if hovering_files {
             let screen = ctx.content_rect().shrink(10.0);
             egui::Area::new(Id::new("drop_overlay"))
@@ -4979,17 +5498,27 @@ impl UpscaleCompareApp {
                     draw_icon(
                         ui.painter(),
                         Rect::from_center_size(c - Vec2::new(0.0, 36.0), Vec2::splat(35.0)),
-                        Icon::Upload,
+                        if hovering_single_json {
+                            Icon::FolderOpen
+                        } else {
+                            Icon::Upload
+                        },
                         ACCENT,
                     );
                     ui.painter().text(
                         c + Vec2::new(0.0, 8.0),
                         egui::Align2::CENTER_CENTER,
-                        "Drop your screenshots",
+                        if hovering_single_json {
+                            "Drop comparison file"
+                        } else {
+                            "Drop your screenshots"
+                        },
                         font_semibold(23.0),
                         ACCENT,
                     );
-                    let subtitle = if self.state.has_images() || managing {
+                    let subtitle = if hovering_single_json {
+                        "Import saved comparison (.json)".to_string()
+                    } else if self.state.has_images() || managing {
                         format!("Add images to this comparison · Up to {MAX_IMAGES} total")
                     } else {
                         format!(
@@ -6516,6 +7045,78 @@ fn secondary_button_styled(
         ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
     }
     resp
+}
+
+fn paint_secondary_icon_button(
+    ui: &mut Ui,
+    rect: Rect,
+    icon: Icon,
+    icon_size: f32,
+    label: &str,
+    font_size: f32,
+    enabled: bool,
+) -> Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+    let resp = ui.allocate_rect(rect, sense);
+    let (bg, border, fg) = if !enabled {
+        (BG_BUTTON, BORDER_DEFAULT, TEXT_HINT)
+    } else if resp.hovered() {
+        (BG_BUTTON_HOVER, BORDER_HOVER, TEXT_PRIMARY)
+    } else {
+        (BG_BUTTON, BORDER_DEFAULT, TEXT_PRIMARY)
+    };
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        bg,
+        Stroke::new(1.0_f32, border),
+        StrokeKind::Inside,
+    );
+    if label.is_empty() {
+        let icon_rect = Rect::from_center_size(rect.center(), Vec2::splat(icon_size));
+        draw_icon(ui.painter(), icon_rect, icon, fg);
+    } else {
+        let galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_semibold(font_size), fg);
+        let gap = 7.0;
+        let content_w = icon_size + gap + galley.size().x;
+        let content_left = rect.center().x - content_w * 0.5;
+        let icon_rect = Rect::from_center_size(
+            Pos2::new(content_left + icon_size * 0.5, rect.center().y),
+            Vec2::splat(icon_size),
+        );
+        draw_icon(ui.painter(), icon_rect, icon, fg);
+        ui.painter().galley(
+            Pos2::new(
+                content_left + icon_size + gap,
+                rect.center().y - galley.size().y * 0.5,
+            ),
+            galley,
+            fg,
+        );
+    }
+    if enabled && resp.hovered() {
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    resp
+}
+
+fn secondary_icon_button(
+    ui: &mut Ui,
+    icon: Icon,
+    icon_size: f32,
+    label: &str,
+    size: Vec2,
+    font_size: f32,
+    enabled: bool,
+) -> Response {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    paint_secondary_icon_button(ui, rect, icon, icon_size, label, font_size, enabled)
 }
 
 fn icon_close_button(ui: &mut Ui, icon_size: f32, enabled: bool) -> Response {

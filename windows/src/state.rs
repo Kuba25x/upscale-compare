@@ -613,6 +613,94 @@ impl ComparisonState {
         Ok(())
     }
 
+    /// Atomically applies a validated exported comparison and its surviving decoded images,
+    /// restoring image order, custom labels, details, view mode, pane count, slot order (`A`..`J`),
+    /// alignment mode, and centered Fit framing. Never mutates `self` if `loaded_images` is empty.
+    pub fn apply_imported_comparison(
+        &mut self,
+        file: &crate::comparison_file::ComparisonFile,
+        plan_entries: &[ImageEntry],
+        mut loaded_images: Vec<ImageEntry>,
+    ) -> Result<(), String> {
+        if loaded_images.is_empty() || loaded_images.len() > MAX_IMAGES {
+            return Err(format!("Select up to {MAX_IMAGES} images."));
+        }
+        deduplicate_image_ids(&mut loaded_images);
+
+        let plan_count = plan_entries.len().max(loaded_images.len());
+        let mut config = ComparisonConfig {
+            mode: file.state.mode,
+            selected: [0, 1],
+            side_panes: file.state.pane_count,
+            extra_selected: Vec::new(),
+            divider: if file.state.divider.is_finite() {
+                clamp(file.state.divider, 0.0, 1.0)
+            } else {
+                0.5
+            },
+            view: View::default(),
+        };
+
+        if plan_count >= 2 {
+            let max_panes = plan_count.min(MAX_SIDE_PANES);
+            let requested_panes = if file.state.pane_count == 0 {
+                file.state.slots.len()
+            } else {
+                file.state.pane_count
+            };
+            let target_panes = requested_panes.clamp(MIN_SIDE_PANES, max_panes);
+            let mut resolved_slots: Vec<usize> = Vec::with_capacity(target_panes);
+            for &idx in &file.state.slots {
+                if idx < plan_count && !resolved_slots.contains(&idx) {
+                    resolved_slots.push(idx);
+                    if resolved_slots.len() >= target_panes {
+                        break;
+                    }
+                }
+            }
+            while resolved_slots.len() < target_panes {
+                let next = next_unused_image_index(plan_count, &resolved_slots);
+                resolved_slots.push(next);
+            }
+            config.side_panes = target_panes;
+            config.selected = [resolved_slots[0], resolved_slots[1]];
+            config.extra_selected = resolved_slots[MIN_SIDE_PANES..].to_vec();
+        }
+        normalize_side_slots(&mut config, plan_count);
+
+        if !plan_entries.is_empty() {
+            remap_config_slots_by_ids(&mut config, plan_entries, &loaded_images);
+        } else {
+            normalize_side_slots(&mut config, loaded_images.len());
+        }
+
+        let alignment_choices = if loaded_images.len() >= 2 {
+            image_pair(&loaded_images, config.selected)
+                .map(|pair| {
+                    vec![AlignmentChoice {
+                        pair,
+                        mode: file.state.alignment,
+                    }]
+                })
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+
+        self.images = loaded_images;
+        self.config = config;
+        self.metadata = file.details.clone().into_sanitized_metadata();
+        self.alignment_choices = alignment_choices;
+        if let Some(geom) = self.active_geometry() {
+            self.config.view = View {
+                zoom: None,
+                center: center_of(geom.bounds),
+            };
+        }
+        self.dirty_session = true;
+        Ok(())
+    }
+
     pub fn add_images(&mut self, mut added: Vec<ImageEntry>) -> Result<(), String> {
         if added.is_empty() {
             return Ok(());
