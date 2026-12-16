@@ -9,7 +9,7 @@ Contributions are welcome. Discuss substantial product or architecture changes i
 5. Keep original image bytes intact. Never silently normalize resolutions or encode new JPEG/WebP copies.
 6. Add meaningful regression tests for changed image coordinates, sharing behavior, security, or navigation.
 7. Run `npm run build`, `npm test`, and `npm run test:e2e`. Describe actual results and any unavailable checks in the PR.
-8. Update documentation and PROGRESS.md when behavior or continuation steps change.
+8. Update relevant documentation when behavior changes.
 
 Do not include screenshots containing private information in fixtures. Generated pixel patterns make alignment tests reproducible. Do not commit `.env`, `.dev.vars`, tokens, uploaded images, local R2/D1 data, generated builds, or private deletion keys.
 
