@@ -241,35 +241,111 @@ pub fn is_comparison_json_path(path: &Path) -> bool {
         .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
 }
 
-/// Builds a clean, cross-platform-safe default `.json` filename for the Save dialog.
-/// Uses the sanitized game title when available (e.g. `cyberpunk-2077-comparison.json`),
-/// falling back to `upscale-compare-comparison.json`.
-pub fn default_export_filename(metadata: &ComparisonMetadata) -> String {
-    let mut slug = String::new();
-    let mut prev_dash = false;
-    for ch in metadata.game.trim().chars() {
-        if ch.is_ascii_alphanumeric() {
-            slug.push(ch.to_ascii_lowercase());
-            prev_dash = false;
-        } else if (ch.is_whitespace() || matches!(ch, '-' | '_' | '.' | ':' | '/' | '\\'))
-            && !slug.is_empty()
-            && !prev_dash
-        {
-            slug.push('-');
-            prev_dash = true;
-        }
-        if slug.len() >= 48 {
-            break;
-        }
+/// Formats the default `.json` export filename as `uc-export-DD-MM-YY_SS-MM-HH.json`.
+pub fn format_export_filename(
+    day: u16,
+    month: u16,
+    year_full: u16,
+    second: u16,
+    minute: u16,
+    hour: u16,
+) -> String {
+    let year_2d = year_full % 100;
+    format!("uc-export-{day:02}-{month:02}-{year_2d:02}_{second:02}-{minute:02}-{hour:02}.json")
+}
+
+#[cfg(windows)]
+fn local_date_time_parts() -> (u16, u16, u16, u16, u16, u16) {
+    #[repr(C)]
+    struct SystemTime {
+        w_year: u16,
+        w_month: u16,
+        w_day_of_week: u16,
+        w_day: u16,
+        w_hour: u16,
+        w_minute: u16,
+        w_second: u16,
+        w_milliseconds: u16,
     }
-    while slug.ends_with('-') {
-        slug.pop();
+    extern "system" {
+        fn GetLocalTime(lp_system_time: *mut SystemTime);
     }
-    if slug.is_empty() {
-        DEFAULT_EXPORT_FILENAME.to_string()
-    } else {
-        format!("{slug}-comparison.json")
+    let mut st = SystemTime {
+        w_year: 0,
+        w_month: 0,
+        w_day_of_week: 0,
+        w_day: 0,
+        w_hour: 0,
+        w_minute: 0,
+        w_second: 0,
+        w_milliseconds: 0,
+    };
+    unsafe {
+        GetLocalTime(&mut st);
     }
+    (
+        st.w_day,
+        st.w_month,
+        st.w_year,
+        st.w_second,
+        st.w_minute,
+        st.w_hour,
+    )
+}
+
+#[cfg(not(windows))]
+fn local_date_time_parts() -> (u16, u16, u16, u16, u16, u16) {
+    #[repr(C)]
+    struct Tm {
+        tm_sec: i32,
+        tm_min: i32,
+        tm_hour: i32,
+        tm_mday: i32,
+        tm_mon: i32,
+        tm_year: i32,
+        tm_wday: i32,
+        tm_yday: i32,
+        tm_isdst: i32,
+        tm_gmtoff: i64,
+        tm_zone: *const i8,
+    }
+    extern "C" {
+        fn time(t: *mut i64) -> i64;
+        fn localtime_r(timep: *const i64, result: *mut Tm) -> *mut Tm;
+    }
+    let mut now = 0i64;
+    let mut tm = Tm {
+        tm_sec: 0,
+        tm_min: 0,
+        tm_hour: 0,
+        tm_mday: 1,
+        tm_mon: 0,
+        tm_year: 100,
+        tm_wday: 0,
+        tm_yday: 0,
+        tm_isdst: -1,
+        tm_gmtoff: 0,
+        tm_zone: std::ptr::null(),
+    };
+    unsafe {
+        time(&mut now);
+        localtime_r(&now, &mut tm);
+    }
+    (
+        tm.tm_mday.clamp(1, 31) as u16,
+        (tm.tm_mon + 1).clamp(1, 12) as u16,
+        (tm.tm_year + 1900).max(0) as u16,
+        tm.tm_sec.clamp(0, 59) as u16,
+        tm.tm_min.clamp(0, 59) as u16,
+        tm.tm_hour.clamp(0, 23) as u16,
+    )
+}
+
+/// Returns the default `.json` filename for the Save dialog: `uc-export-DD-MM-YY_SS-MM-HH.json`
+/// using the current local date and time.
+pub fn default_export_filename() -> String {
+    let (day, month, year, second, minute, hour) = local_date_time_parts();
+    format_export_filename(day, month, year, second, minute, hour)
 }
 
 /// Parses and validates an exported comparison JSON document.

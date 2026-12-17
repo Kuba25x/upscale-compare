@@ -902,7 +902,7 @@ impl UpscaleCompareApp {
                 return;
             }
         };
-        let default_name = default_export_filename(&self.state.metadata);
+        let default_name = default_export_filename();
         let initial_dir = self
             .state
             .images

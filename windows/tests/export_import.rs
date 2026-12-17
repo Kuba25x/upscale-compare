@@ -3,9 +3,10 @@ use image::{ImageFormat, Rgba, RgbaImage};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 use upscale_compare::comparison_file::{
-    default_export_filename, format_import_all_failed_message, format_partial_import_warning,
-    is_comparison_json_path, load_comparison_file, parse_comparison_file_str, save_comparison_file,
-    ComparisonFile, COMPARISON_FILE_FORMAT, COMPARISON_FILE_VERSION, DEFAULT_EXPORT_FILENAME,
+    default_export_filename, format_export_filename, format_import_all_failed_message,
+    format_partial_import_warning, is_comparison_json_path, load_comparison_file,
+    parse_comparison_file_str, save_comparison_file, ComparisonFile, COMPARISON_FILE_FORMAT,
+    COMPARISON_FILE_VERSION,
 };
 use upscale_compare::loader::{
     decode_image_from_path, BackgroundLoader, LoadAction, LoadEvent, LoadRequest,
@@ -187,11 +188,7 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
     assert_eq!(exported.state.slots, vec![2, 0, 3]);
     assert_eq!(exported.state.alignment, AlignmentMode::Width);
 
-    let json_path = dir.join(default_export_filename(&original.metadata));
-    assert_eq!(
-        json_path.file_name().unwrap().to_str().unwrap(),
-        "cyberpunk-2077-comparison.json"
-    );
+    let json_path = dir.join("cyberpunk-2077-comparison.json");
     save_comparison_file(&json_path, &exported).expect("save comparison JSON");
 
     // Ensure JSON is compact text referencing paths only (no embedded image bytes).
@@ -546,30 +543,37 @@ fn import_handles_missing_and_moved_images_gracefully_without_corrupting_session
 #[test]
 fn export_filename_bom_relative_paths_and_hand_edited_defaults_work_cleanly() {
     assert_eq!(
-        default_export_filename(&ComparisonMetadata::default()),
-        DEFAULT_EXPORT_FILENAME
+        format_export_filename(5, 3, 2026, 9, 4, 7),
+        "uc-export-05-03-26_09-04-07.json"
     );
     assert_eq!(
-        default_export_filename(&ComparisonMetadata {
-            game: "Cyberpunk 2077".to_string(),
-            ..Default::default()
-        }),
-        "cyberpunk-2077-comparison.json"
+        format_export_filename(17, 12, 2026, 59, 49, 23),
+        "uc-export-17-12-26_59-49-23.json"
     );
-    assert_eq!(
-        default_export_filename(&ComparisonMetadata {
-            game: "Witcher 3: Wild Hunt / Next-Gen?".to_string(),
-            ..Default::default()
-        }),
-        "witcher-3-wild-hunt-next-gen-comparison.json"
+
+    let generated = default_export_filename();
+    assert!(
+        generated.starts_with("uc-export-") && generated.ends_with(".json"),
+        "unexpected default filename: {generated}"
     );
-    assert_eq!(
-        default_export_filename(&ComparisonMetadata {
-            game: "   !!!   ".to_string(),
-            ..Default::default()
-        }),
-        DEFAULT_EXPORT_FILENAME
-    );
+    let stamp = generated
+        .strip_prefix("uc-export-")
+        .unwrap()
+        .strip_suffix(".json")
+        .unwrap();
+    // DD-MM-YY_SS-MM-HH (17 chars)
+    assert_eq!(stamp.len(), 17, "unexpected timestamp length: {generated}");
+    let bytes = stamp.as_bytes();
+    assert_eq!(bytes[2], b'-');
+    assert_eq!(bytes[5], b'-');
+    assert_eq!(bytes[8], b'_');
+    assert_eq!(bytes[11], b'-');
+    assert_eq!(bytes[14], b'-');
+    for (i, &b) in bytes.iter().enumerate() {
+        if !matches!(i, 2 | 5 | 8 | 11 | 14) {
+            assert!(b.is_ascii_digit(), "non-digit in timestamp: {generated}");
+        }
+    }
 
     assert!(is_comparison_json_path(Path::new("setup.json")));
     assert!(is_comparison_json_path(Path::new(
