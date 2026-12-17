@@ -101,7 +101,7 @@ is available in **Manage Images** and on the phone landing screen.
 Requires **64-bit Windows 10 or Windows 11**. Pure native Rust executable with no
 browser engine, no WebView/WebView2, and no installation step.
 
-1. Open [**Upscale Compare for Windows v1.3.0**](https://github.com/Kuba25x/upscale-compare/releases/tag/windows-v1.3.0) (or browse [all Windows releases](https://github.com/Kuba25x/upscale-compare/releases?q=Windows)) and download `upscale-compare.exe` under **Assets**.
+1. Open [**Upscale Compare for Windows v1.4.0**](https://github.com/Kuba25x/upscale-compare/releases/tag/windows-v1.4.0) (or browse [all Windows releases](https://github.com/Kuba25x/upscale-compare/releases?q=Windows)) and download `upscale-compare.exe` under **Assets**.
 2. Run `upscale-compare.exe` and open up to ten PNG, JPEG, static WebP, BMP,
    AVIF, JXL or JXR screenshots via the file picker, drag-and-drop, or
    command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
