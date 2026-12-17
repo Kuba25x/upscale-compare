@@ -168,6 +168,9 @@ pub enum ImageFormatKind {
     Avif,
     Jxl,
     Jxr,
+    Heic,
+    Heif,
+    Tiff,
 }
 
 impl ImageFormatKind {
@@ -180,6 +183,9 @@ impl ImageFormatKind {
             ImageFormatKind::Avif => "AVIF",
             ImageFormatKind::Jxl => "JXL",
             ImageFormatKind::Jxr => "JXR",
+            ImageFormatKind::Heic => "HEIC",
+            ImageFormatKind::Heif => "HEIF",
+            ImageFormatKind::Tiff => "TIFF",
         }
     }
 }

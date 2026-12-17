@@ -22,11 +22,11 @@ Built with zero browser engines, zero WebView/WebView2, and zero embedded HTML/C
 
 ## Features
 
-- **Formats**: PNG, JPEG, WebP, BMP (`image`), AVIF (`zenavif`), JXL (`jxl-oxide`), and JXR (`jxr`) — all pure-Rust decoders with zero external native DLLs. Full format details are available from the start screen's **Supported formats** dialog.
-- **HDR-to-SDR Tone Mapping (`src/hdr.rs`)**: High-dynamic-range and wide-gamut inputs (16-bit/32-bit float scRGB JXR game screenshots, 10/12-bit PQ/HLG AVIF and JXL, BT.2020 / Display P3) are converted on load with a deterministic, stateless Rec.709/sRGB tone mapper anchored to ITU-R BT.2408 diffuse white (`203 nits`), keeping highlights natural and compared screenshot pairs exposure-consistent on standard SDR displays.
+- **Formats**: PNG, JPEG, WebP, BMP (`image`), TIFF (`tiff`), AVIF (`zenavif`), HEIC/HEIF (`heic`), JXL (`jxl-oxide`), and JXR (`jxr`) — all pure-Rust decoders with zero external native DLLs. Full format details are available from the start screen's **Supported formats** dialog.
+- **HDR-to-SDR Tone Mapping (`src/hdr.rs`)**: High-dynamic-range and wide-gamut inputs (16-bit/32-bit float scRGB JXR game screenshots, floating-point HDR TIFF, 10/12-bit PQ/HLG AVIF, HEIC/HEIF, and JXL, BT.2020 / Display P3) are converted on load with a deterministic, stateless Rec.709/sRGB tone mapper anchored to ITU-R BT.2408 diffuse white (`203 nits`), keeping highlights natural and compared screenshot pairs exposure-consistent on standard SDR displays.
 - **Opening Images**: Native Windows file picker (`rfd`), drag-and-drop onto the window, or optional CLI file arguments:
   ```powershell
-  upscale-compare.exe shot_a.png shot_b.jxr [shot_c.avif shot_d.jxl]
+  upscale-compare.exe shot_a.png shot_b.jxr [shot_c.avif shot_d.heic shot_e.tiff]
   ```
 - **Comparison Modes**: Split Screen (precision draggable divider with off-center handle grab interpolation) and synchronized Side-by-Side.
 - **1–10 Images**: Dedicated single-image view with Slot B `+ Add image` quick-add, quick A/B slot selectors with overflow custom scrollbars, inline label renaming, A/B swap (`X`), cycle slot A (`[` / `]`), and full **Manage Images** modal.
@@ -38,7 +38,7 @@ Built with zero browser engines, zero WebView/WebView2, and zero embedded HTML/C
 
 ### On Windows (MSVC or GNU toolchain)
 
-Requires Rust 1.85+ (`rustup`):
+Requires Rust 1.89+ (`rustup`):
 
 ```powershell
 cd windows

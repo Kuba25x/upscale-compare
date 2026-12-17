@@ -1161,7 +1161,9 @@ fn format_chips_optically_center_glyph_ink_horizontally_and_vertically() {
             let cap_center_y = cap_galley.mesh_bounds.center().y;
 
             let mut baseline_y: Option<f32> = None;
-            for fmt in ["PNG", "JPEG", "WebP", "BMP", "AVIF", "JXL", "JXR"] {
+            for fmt in [
+                "PNG", "JPEG", "WebP", "BMP", "TIFF", "AVIF", "HEIC", "HEIF", "JXL", "JXR",
+            ] {
                 let galley =
                     ui.painter()
                         .layout_no_wrap(fmt.to_string(), font.clone(), Color32::WHITE);
