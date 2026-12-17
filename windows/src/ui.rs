@@ -5425,19 +5425,19 @@ impl UpscaleCompareApp {
                     ctx.request_repaint_after(notice_ttl - elapsed);
                     let mut dismiss = false;
                     egui::Area::new(Id::new("notice_toast"))
-                        .anchor(egui::Align2::CENTER_BOTTOM, Vec2::new(0.0, -96.0))
+                        .anchor(egui::Align2::CENTER_TOP, Vec2::new(0.0, 80.0))
                         .order(Order::Foreground)
                         .fade_in(false)
                         .show(ctx, |ui| {
                             Frame::new()
                                 .fill(LOADING_BG)
                                 .stroke(Stroke::new(1.0_f32, LOADING_BORDER))
-                                .corner_radius(CornerRadius::same(8))
+                                .corner_radius(CornerRadius::same(7))
                                 .inner_margin(Margin {
-                                    left: 17,
-                                    right: 11,
-                                    top: 11,
-                                    bottom: 11,
+                                    left: 14,
+                                    right: 8,
+                                    top: 6,
+                                    bottom: 6,
                                 })
                                 .shadow(Shadow {
                                     offset: [0, 6],
@@ -5446,14 +5446,35 @@ impl UpscaleCompareApp {
                                     color: Color32::from_rgba_unmultiplied(0, 0, 0, 0x55),
                                 })
                                 .show(ui, |ui| {
+                                    let row_h = 24.0f32;
+                                    let galley = ui.painter().layout_no_wrap(
+                                        notice.clone(),
+                                        font_regular(12.0),
+                                        LOADING_TEXT,
+                                    );
+                                    let text_size = galley.size();
                                     ui.horizontal(|ui| {
-                                        ui.spacing_mut().item_spacing.x = 14.0;
-                                        ui.label(
-                                            RichText::new(notice)
-                                                .font(font_regular(12.0))
-                                                .color(LOADING_TEXT),
+                                        ui.spacing_mut().item_spacing.x = 10.0;
+                                        let (text_rect, _) = ui.allocate_exact_size(
+                                            Vec2::new(text_size.x, row_h),
+                                            Sense::hover(),
                                         );
-                                        if icon_close_button(ui, 16.0, true).clicked() {
+                                        ui.painter().galley(
+                                            Pos2::new(
+                                                text_rect.left(),
+                                                text_rect.center().y - text_size.y * 0.5,
+                                            ),
+                                            galley,
+                                            LOADING_TEXT,
+                                        );
+                                        if icon_close_button_sized(
+                                            ui,
+                                            Vec2::splat(row_h),
+                                            14.0,
+                                            true,
+                                        )
+                                        .clicked()
+                                        {
                                             dismiss = true;
                                         }
                                     });
