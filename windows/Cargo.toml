@@ -18,12 +18,14 @@ path = "src/main.rs"
 bytemuck = { version = "1.22", features = ["derive"] }
 dirs = "6.0"
 eframe = { version = "0.33", default-features = false, features = ["wgpu", "default_fonts"] }
+heic = { version = "0.2.1", features = ["backend-rust", "parallel", "unci"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp"] }
 jxl-oxide = { version = "0.12.6", default-features = false, features = ["rayon", "moxcms"] }
 jxr = "0.5.2"
 rfd = { version = "0.15", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
+tiff = { version = "0.11.3", default-features = false, features = ["deflate", "fax", "jpeg", "lzw", "webp"] }
 zenavif = "0.1.6"
 
 [target.'cfg(windows)'.dependencies]
@@ -38,6 +40,7 @@ wgpu = { version = "27.0", default-features = false, features = ["std", "parking
 
 [dev-dependencies]
 almost-enough = "0.4"
+heifer = { version = "1.7.0", default-features = false, features = ["heic", "encoder"] }
 imgref = "1.12"
 jxl-encoder = { version = "0.3.4", default-features = false, features = ["std"] }
 naga = { version = "27.0", features = ["wgsl-in", "hlsl-out"] }

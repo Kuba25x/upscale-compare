@@ -1,11 +1,17 @@
 use std::ffi::OsString;
+use std::io::Cursor;
 use std::path::PathBuf;
+use upscale_compare::comparison_file::{
+    load_comparison_file, save_comparison_file, ComparisonFile,
+};
 use upscale_compare::hdr::{
     bt2020_to_rec709, compress_negative_gamut, display_p3_to_rec709, f16_to_f32, hlg_to_nits_rgb,
     linear_to_srgb_u8, pq_to_nits, scrgb_to_srgb_u8, tonemap_hdr_linear_to_srgb_u8,
     SCRGB_WHITE_NITS, SDR_REFERENCE_WHITE_NITS,
 };
-use upscale_compare::loader::{decode_image_from_path, detect_image_format};
+use upscale_compare::loader::{
+    apply_exif_orientation, decode_image_from_path, detect_image_format, parse_exif_orientation,
+};
 use upscale_compare::model::{ImageEntry, ImageFormatKind, ImageMetadata};
 use upscale_compare::parse_cli_paths;
 use upscale_compare::session::{load_session_from, save_session_to, SavedSession};
@@ -55,6 +61,38 @@ fn unique_temp_dir(label: &str) -> PathBuf {
     dir
 }
 
+/// Builds a minimal little-endian TIFF/EXIF payload with a single Orientation (`0x0112`) tag.
+fn build_minimal_exif_le(orientation: u16) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"II"); // little-endian
+    buf.extend_from_slice(&42u16.to_le_bytes()); // TIFF magic
+    buf.extend_from_slice(&8u32.to_le_bytes()); // IFD0 offset
+    buf.extend_from_slice(&1u16.to_le_bytes()); // 1 entry
+    buf.extend_from_slice(&0x0112u16.to_le_bytes()); // Tag::Orientation
+    buf.extend_from_slice(&3u16.to_le_bytes()); // SHORT
+    buf.extend_from_slice(&1u32.to_le_bytes()); // count = 1
+    buf.extend_from_slice(&orientation.to_le_bytes()); // value
+    buf.extend_from_slice(&0u16.to_le_bytes()); // padding
+    buf.extend_from_slice(&0u32.to_le_bytes()); // next IFD offset
+    buf
+}
+
+/// Builds a minimal big-endian TIFF/EXIF payload with a single Orientation (`0x0112`) tag.
+fn build_minimal_exif_be(orientation: u16) -> Vec<u8> {
+    let mut buf = Vec::new();
+    buf.extend_from_slice(b"MM"); // big-endian
+    buf.extend_from_slice(&42u16.to_be_bytes());
+    buf.extend_from_slice(&8u32.to_be_bytes());
+    buf.extend_from_slice(&1u16.to_be_bytes());
+    buf.extend_from_slice(&0x0112u16.to_be_bytes());
+    buf.extend_from_slice(&3u16.to_be_bytes());
+    buf.extend_from_slice(&1u32.to_be_bytes());
+    buf.extend_from_slice(&orientation.to_be_bytes());
+    buf.extend_from_slice(&0u16.to_be_bytes());
+    buf.extend_from_slice(&0u32.to_be_bytes());
+    buf
+}
+
 #[test]
 fn detects_avif_jxl_jxr_and_existing_formats_from_magic_bytes() {
     // AVIF: direct major brand `avif`, animated `avis`, and `mif1` with compatible brand `avif`.
@@ -69,6 +107,39 @@ fn detects_avif_jxl_jxr_and_existing_formats_from_magic_bytes() {
     );
     assert_eq!(detect_image_format(avif_seq), Some(ImageFormatKind::Avif));
     assert_eq!(detect_image_format(mp4_isom), None);
+
+    // HEIC / HEIF ISOBMFF containers.
+    let heic_major = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic";
+    let heic_heix = b"\x00\x00\x00\x18ftypheix\x00\x00\x00\x00mif1heix";
+    let heic_compat = b"\x00\x00\x00\x1cftypmif1\x00\x00\x00\x00miafheic";
+    let heif_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1miaf";
+    let heif_msf1 = b"\x00\x00\x00\x18ftypmsf1\x00\x00\x00\x00msf1miaf";
+    assert_eq!(detect_image_format(heic_major), Some(ImageFormatKind::Heic));
+    assert_eq!(detect_image_format(heic_heix), Some(ImageFormatKind::Heic));
+    assert_eq!(
+        detect_image_format(heic_compat),
+        Some(ImageFormatKind::Heic)
+    );
+    assert_eq!(detect_image_format(heif_mif1), Some(ImageFormatKind::Heif));
+    assert_eq!(detect_image_format(heif_msf1), Some(ImageFormatKind::Heif));
+
+    // TIFF: Classic little-endian / big-endian and BigTIFF little-endian / big-endian.
+    assert_eq!(
+        detect_image_format(&[0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00]),
+        Some(ImageFormatKind::Tiff)
+    );
+    assert_eq!(
+        detect_image_format(&[0x4D, 0x4D, 0x00, 0x2A, 0x00, 0x00, 0x00, 0x08]),
+        Some(ImageFormatKind::Tiff)
+    );
+    assert_eq!(
+        detect_image_format(&[0x49, 0x49, 0x2B, 0x00, 0x08, 0x00, 0x00, 0x00]),
+        Some(ImageFormatKind::Tiff)
+    );
+    assert_eq!(
+        detect_image_format(&[0x4D, 0x4D, 0x00, 0x2B, 0x00, 0x08, 0x00, 0x00]),
+        Some(ImageFormatKind::Tiff)
+    );
 
     // JXL: naked codestream and ISOBMFF container.
     let jxl_naked = &[0xFF, 0x0A, 0x00, 0x00];
@@ -118,6 +189,9 @@ fn detects_avif_jxl_jxr_and_existing_formats_from_magic_bytes() {
 
     // Format badge strings.
     assert_eq!(ImageFormatKind::Avif.badge_name(), "AVIF");
+    assert_eq!(ImageFormatKind::Heic.badge_name(), "HEIC");
+    assert_eq!(ImageFormatKind::Heif.badge_name(), "HEIF");
+    assert_eq!(ImageFormatKind::Tiff.badge_name(), "TIFF");
     assert_eq!(ImageFormatKind::Jxl.badge_name(), "JXL");
     assert_eq!(ImageFormatKind::Jxr.badge_name(), "JXR");
 }
@@ -550,13 +624,467 @@ fn decodes_sdr_and_hdr_scrgb_jxr_without_altering_source_bytes() {
 }
 
 #[test]
+fn exif_orientation_parser_and_transforms_cover_all_8_orientations() {
+    // Little-endian & big-endian raw TIFF headers.
+    for orientation in 1u16..=8 {
+        let le = build_minimal_exif_le(orientation);
+        let be = build_minimal_exif_be(orientation);
+        assert_eq!(parse_exif_orientation(&le), Some(orientation));
+        assert_eq!(parse_exif_orientation(&be), Some(orientation));
+
+        // With `Exif\0\0` prefix.
+        let mut with_prefix = b"Exif\0\0".to_vec();
+        with_prefix.extend_from_slice(&le);
+        assert_eq!(parse_exif_orientation(&with_prefix), Some(orientation));
+
+        // With ISO/IEC 23008-12 4-byte `exif_tiff_header_offset` prefix.
+        let mut with_heif_offset = 6u32.to_be_bytes().to_vec();
+        with_heif_offset.extend_from_slice(b"Exif\0\0");
+        with_heif_offset.extend_from_slice(&be);
+        assert_eq!(parse_exif_orientation(&with_heif_offset), Some(orientation));
+    }
+
+    // Out-of-range and malformed EXIF inputs fail safely without panicking.
+    assert_eq!(parse_exif_orientation(&build_minimal_exif_le(0)), None);
+    assert_eq!(parse_exif_orientation(&build_minimal_exif_le(9)), None);
+    assert_eq!(parse_exif_orientation(b""), None);
+    assert_eq!(parse_exif_orientation(b"II\x2A\x00"), None);
+    assert_eq!(parse_exif_orientation(b"not exif data"), None);
+
+    // Asymmetric 3x2 image with uniquely tagged pixels: (x, y) -> [x, y, 100, 255].
+    let src_w = 3u32;
+    let src_h = 2u32;
+    let mut src = Vec::with_capacity((src_w * src_h * 4) as usize);
+    for y in 0..src_h {
+        for x in 0..src_w {
+            src.extend_from_slice(&[x as u8, y as u8, 100, 255]);
+        }
+    }
+    let pixel_at = |w: u32, buf: &[u8], x: u32, y: u32| -> (u8, u8) {
+        let i = ((y * w + x) * 4) as usize;
+        (buf[i], buf[i + 1])
+    };
+
+    // 1: Normal -> (0,0) stays (0,0), (2,0) stays (2,0), (0,1) stays (0,1)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 1);
+    assert_eq!((w, h), (3, 2));
+    assert_eq!(pixel_at(w, &b, 0, 0), (0, 0));
+    assert_eq!(pixel_at(w, &b, 2, 1), (2, 1));
+
+    // 2: Flip horizontal -> top-left gets old top-right (2,0)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 2);
+    assert_eq!((w, h), (3, 2));
+    assert_eq!(pixel_at(w, &b, 0, 0), (2, 0));
+    assert_eq!(pixel_at(w, &b, 2, 1), (0, 1));
+
+    // 3: Rotate 180 -> top-left gets old bottom-right (2,1)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 3);
+    assert_eq!((w, h), (3, 2));
+    assert_eq!(pixel_at(w, &b, 0, 0), (2, 1));
+    assert_eq!(pixel_at(w, &b, 2, 1), (0, 0));
+
+    // 4: Flip vertical -> top-left gets old bottom-left (0,1)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 4);
+    assert_eq!((w, h), (3, 2));
+    assert_eq!(pixel_at(w, &b, 0, 0), (0, 1));
+    assert_eq!(pixel_at(w, &b, 2, 1), (2, 0));
+
+    // 5: Transpose -> swaps dimensions to 2x3; (x,y) -> (y,x)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 5);
+    assert_eq!((w, h), (2, 3));
+    assert_eq!(pixel_at(w, &b, 0, 0), (0, 0));
+    assert_eq!(pixel_at(w, &b, 1, 2), (2, 1));
+
+    // 6: Rotate 90 CW -> swaps dimensions to 2x3; old top-left (0,0) moves to top-right (1,0)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 6);
+    assert_eq!((w, h), (2, 3));
+    assert_eq!(pixel_at(w, &b, 1, 0), (0, 0));
+    assert_eq!(pixel_at(w, &b, 0, 0), (0, 1));
+    assert_eq!(pixel_at(w, &b, 1, 2), (2, 0));
+
+    // 7: Transverse -> swaps dimensions to 2x3; old bottom-right (2,1) moves to top-left (0,0)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src.clone(), 7);
+    assert_eq!((w, h), (2, 3));
+    assert_eq!(pixel_at(w, &b, 0, 0), (2, 1));
+    assert_eq!(pixel_at(w, &b, 1, 2), (0, 0));
+
+    // 8: Rotate 90 CCW (270 CW) -> swaps dimensions to 2x3; old top-left (0,0) moves to bottom-left (0,2)
+    let (w, h, b) = apply_exif_orientation(src_w, src_h, src, 8);
+    assert_eq!((w, h), (2, 3));
+    assert_eq!(pixel_at(w, &b, 0, 2), (0, 0));
+    assert_eq!(pixel_at(w, &b, 0, 0), (2, 0));
+    assert_eq!(pixel_at(w, &b, 1, 2), (0, 1));
+}
+
+#[test]
+fn decodes_sdr_hdr_and_oriented_heic_and_heif_without_altering_source_bytes() {
+    let tmp_dir = unique_temp_dir("heic-heif");
+
+    // 1. 8-bit SDR RGBA HEIC with alpha auxiliary plane.
+    let w = 16u32;
+    let h = 16u32;
+    let mut sdr_rgba = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let r = if x < 8 { 220 } else { 30 };
+            let g = if y < 8 { 40 } else { 200 };
+            let b = 90;
+            let a = if x < 8 && y < 8 { 128 } else { 255 };
+            sdr_rgba.extend_from_slice(&[r, g, b, a]);
+        }
+    }
+    let sdr_opts = heifer::EncodeOptions::new()
+        .with_quality(95)
+        .with_speed(heifer::EncodeSpeed::Fast)
+        .with_max_threads(1);
+    let sdr_bytes = heifer::encode_rgba8(w, h, &sdr_rgba, &sdr_opts).unwrap();
+    let sdr_path = tmp_dir.join("phone_sdr.heic");
+    std::fs::write(&sdr_path, &sdr_bytes).unwrap();
+
+    let decoded_sdr = decode_image_from_path(&sdr_path, None).unwrap();
+    assert_eq!(decoded_sdr.entry.format, ImageFormatKind::Heic);
+    assert_eq!(decoded_sdr.entry.format.badge_name(), "HEIC");
+    assert_eq!(decoded_sdr.entry.width, 16);
+    assert_eq!(decoded_sdr.entry.height, 16);
+    let tl = &decoded_sdr.rgba[((2 * 16 + 2) * 4)..((2 * 16 + 2) * 4 + 4)];
+    let br = &decoded_sdr.rgba[((12 * 16 + 12) * 4)..((12 * 16 + 12) * 4 + 4)];
+    assert!(tl[0] > 180 && tl[1] < 80, "top-left pixel mismatch: {tl:?}");
+    assert!(
+        (tl[3] as i16 - 128).abs() <= 16,
+        "top-left alpha mismatch: {tl:?}"
+    );
+    assert!(
+        br[0] < 70 && br[1] > 160 && br[3] >= 245,
+        "bottom-right pixel mismatch: {br:?}"
+    );
+    assert_eq!(std::fs::read(&sdr_path).unwrap(), sdr_bytes);
+
+    // 2. 10-bit HDR PQ BT.2020 HEIC (4 horizontal luminance bands: 20, 203, 1000, 4000 nits).
+    let pq_w = 32u32;
+    let pq_h = 32u32;
+    let mut pq_data = Vec::with_capacity((pq_w * pq_h * 4) as usize);
+    let band_nits = [20.0f32, 203.0, 1000.0, 4000.0];
+    for y in 0..pq_h {
+        let band = (y as usize / 8).min(3);
+        let code = (nits_to_pq(band_nits[band]) * 1023.0).round() as u16;
+        for _x in 0..pq_w {
+            pq_data.extend_from_slice(&[code, code, code, 1023]);
+        }
+    }
+    let pq_img = heifer::Image::new(pq_w, pq_h, 10, false, pq_data);
+    let pq_opts = heifer::EncodeOptions::new()
+        .with_hdr_pq()
+        .with_quality(95)
+        .with_speed(heifer::EncodeSpeed::Fast)
+        .with_max_threads(1);
+    let pq_bytes = heifer::encode(&pq_img, &pq_opts).unwrap();
+    let pq_path = tmp_dir.join("hdr_pq.heic");
+    std::fs::write(&pq_path, &pq_bytes).unwrap();
+
+    let decoded_pq = decode_image_from_path(&pq_path, None).unwrap();
+    assert_eq!(decoded_pq.entry.format, ImageFormatKind::Heic);
+    assert_eq!(decoded_pq.entry.width, pq_w);
+    assert_eq!(decoded_pq.entry.height, pq_h);
+    let band_luma = |row: usize| -> u8 { decoded_pq.rgba[(row * pq_w as usize + 16) * 4] };
+    let v20 = band_luma(4);
+    let v203 = band_luma(12);
+    let v1000 = band_luma(20);
+    let v4000 = band_luma(28);
+    assert!(
+        v20 < v203 && v203 < v1000 && v1000 < v4000,
+        "10-bit PQ HEIC bands must be strictly ordered: 20n={v20}, 203n={v203}, 1000n={v1000}, 4000n={v4000}"
+    );
+    assert!(v203 < 250, "203-nit PQ HEIC diffuse white blew out: {v203}");
+    assert!(
+        v1000 < 255,
+        "1000-nit PQ HEIC highlight clipped flat: {v1000}"
+    );
+    assert_eq!(std::fs::read(&pq_path).unwrap(), pq_bytes);
+
+    // 3. 10-bit HDR HLG BT.2020 HEIF (rewritten to `mif1`/`miaf` brands so it exercises `.heif`).
+    let hlg_w = 32u32;
+    let hlg_h = 24u32;
+    let mut hlg_data = Vec::with_capacity((hlg_w * hlg_h * 4) as usize);
+    let hlg_levels = [0.25f32, 0.75, 1.0];
+    for y in 0..hlg_h {
+        let band = (y as usize / 8).min(2);
+        let code = (hlg_levels[band] * 1023.0).round() as u16;
+        for _x in 0..hlg_w {
+            hlg_data.extend_from_slice(&[code, code, code, 1023]);
+        }
+    }
+    let hlg_img = heifer::Image::new(hlg_w, hlg_h, 10, false, hlg_data);
+    let hlg_opts = heifer::EncodeOptions::new()
+        .with_hdr_hlg()
+        .with_quality(95)
+        .with_speed(heifer::EncodeSpeed::Fast)
+        .with_max_threads(1);
+    let mut hlg_bytes = heifer::encode(&hlg_img, &hlg_opts).unwrap();
+    // Rewrite `ftyp` box brands to generic HEIF (`mif1` + `miaf`) to verify `.heif` routing.
+    let ftyp_size = u32::from_be_bytes(hlg_bytes[0..4].try_into().unwrap()) as usize;
+    assert_eq!(&hlg_bytes[4..8], b"ftyp");
+    hlg_bytes[8..12].copy_from_slice(b"mif1");
+    let mut pos = 16;
+    while pos + 4 <= ftyp_size {
+        if &hlg_bytes[pos..pos + 4] == b"heic" || &hlg_bytes[pos..pos + 4] == b"heix" {
+            hlg_bytes[pos..pos + 4].copy_from_slice(b"miaf");
+        }
+        pos += 4;
+    }
+    let hlg_path = tmp_dir.join("hdr_hlg.heif");
+    std::fs::write(&hlg_path, &hlg_bytes).unwrap();
+
+    let decoded_hlg = decode_image_from_path(&hlg_path, None).unwrap();
+    assert_eq!(decoded_hlg.entry.format, ImageFormatKind::Heif);
+    assert_eq!(decoded_hlg.entry.format.badge_name(), "HEIF");
+    assert_eq!(decoded_hlg.entry.width, hlg_w);
+    assert_eq!(decoded_hlg.entry.height, hlg_h);
+    let hlg_luma = |row: usize| -> u8 { decoded_hlg.rgba[(row * hlg_w as usize + 16) * 4] };
+    let h025 = hlg_luma(4);
+    let h075 = hlg_luma(12);
+    let h100 = hlg_luma(20);
+    assert!(
+        h025 < h075 && h075 < h100,
+        "10-bit HLG HEIF bands must be strictly ordered: 0.25={h025}, 0.75={h075}, 1.0={h100}"
+    );
+    assert!(h075 < 250, "HLG 0.75 diffuse white blew out: {h075}");
+    assert_eq!(std::fs::read(&hlg_path).unwrap(), hlg_bytes);
+
+    // 4. EXIF-oriented HEIC (no container `irot`, EXIF Orientation = 6 => 90° CW).
+    // Asymmetric 16x8 image with a bright red 6x6 marker at the top-left corner.
+    let ow = 16u32;
+    let oh = 8u32;
+    let mut orient_data = Vec::with_capacity((ow * oh * 4) as usize);
+    for y in 0..oh {
+        for x in 0..ow {
+            if x < 6 && y < 6 {
+                orient_data.extend_from_slice(&[240u16, 20, 20, 255]);
+            } else {
+                orient_data.extend_from_slice(&[20u16, 40, 220, 255]);
+            }
+        }
+    }
+    let orient_img = heifer::Image::new(ow, oh, 8, false, orient_data);
+    let mut metadata = heifer::Metadata::new();
+    let exif_orig = build_minimal_exif_le(1);
+    metadata.exif = Some(exif_orig.clone());
+    let mut orient_bytes = heifer::encode_with_metadata(&orient_img, &metadata, &sdr_opts).unwrap();
+    // Patch the embedded EXIF Orientation value (1 -> 6) inside the uncompressed `Exif` payload.
+    let exif_pos = orient_bytes
+        .windows(exif_orig.len())
+        .position(|w| w == exif_orig.as_slice())
+        .expect("embedded EXIF payload must exist in encoded HEIC");
+    let exif_rot6 = build_minimal_exif_le(6);
+    orient_bytes[exif_pos..exif_pos + exif_rot6.len()].copy_from_slice(&exif_rot6);
+    let orient_path = tmp_dir.join("exif_rotated.heic");
+    std::fs::write(&orient_path, &orient_bytes).unwrap();
+
+    let decoded_orient = decode_image_from_path(&orient_path, None).unwrap();
+    assert_eq!(decoded_orient.entry.width, 8);
+    assert_eq!(decoded_orient.entry.height, 16);
+    // After 90° CW rotation of 16x8 -> 8x16, old top-left (0..6, 0..6) moves to top-right (2..8, 0..6).
+    let tr = &decoded_orient.rgba[((2 * 8 + 5) * 4)..((2 * 8 + 5) * 4 + 4)];
+    let bl = &decoded_orient.rgba[((12 * 8 + 2) * 4)..((12 * 8 + 2) * 4 + 4)];
+    assert!(
+        tr[0] > 180 && tr[2] < 80,
+        "rotated top-right marker should be red: {tr:?}"
+    );
+    assert!(
+        bl[2] > 170 && bl[0] < 80,
+        "rotated bottom-left background should be blue: {bl:?}"
+    );
+    assert_eq!(std::fs::read(&orient_path).unwrap(), orient_bytes);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn decodes_sdr_16bit_hdr_float_and_oriented_tiff_without_altering_source_bytes() {
+    use tiff::encoder::{colortype, Compression, TiffEncoder};
+    use tiff::tags::Tag;
+
+    let tmp_dir = unique_temp_dir("tiff");
+
+    // 1. LZW-compressed 8-bit SDR RGBA TIFF (lossless pixel-exact verification).
+    let w = 16u32;
+    let h = 12u32;
+    let mut rgba8 = Vec::with_capacity((w * h * 4) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            rgba8.extend_from_slice(&[
+                if x < 8 { 230 } else { 25 },
+                if y < 6 { 50 } else { 210 },
+                120,
+                if x < 4 { 140 } else { 255 },
+            ]);
+        }
+    }
+    let mut tiff8_buf = Cursor::new(Vec::new());
+    TiffEncoder::new(&mut tiff8_buf)
+        .unwrap()
+        .with_compression(Compression::Lzw)
+        .write_image::<colortype::RGBA8>(w, h, &rgba8)
+        .unwrap();
+    let tiff8_bytes = tiff8_buf.into_inner();
+    let tiff8_path = tmp_dir.join("lossless_rgba8.tiff");
+    std::fs::write(&tiff8_path, &tiff8_bytes).unwrap();
+
+    let dec8 = decode_image_from_path(&tiff8_path, None).unwrap();
+    assert_eq!(dec8.entry.format, ImageFormatKind::Tiff);
+    assert_eq!(dec8.entry.format.badge_name(), "TIFF");
+    assert_eq!(dec8.entry.width, w);
+    assert_eq!(dec8.entry.height, h);
+    assert_eq!(dec8.rgba, rgba8);
+    assert_eq!(std::fs::read(&tiff8_path).unwrap(), tiff8_bytes);
+
+    // 2. Deflate-compressed 16-bit RGB TIFF (`.tif` extension).
+    let mut rgb16 = Vec::with_capacity((8 * 8 * 3) as usize);
+    for _ in 0..(8 * 8) {
+        rgb16.extend_from_slice(&[65535u16, 32768u16, 0u16]);
+    }
+    let mut tiff16_buf = Cursor::new(Vec::new());
+    TiffEncoder::new(&mut tiff16_buf)
+        .unwrap()
+        .with_compression(Compression::Deflate(tiff::encoder::DeflateLevel::Fast))
+        .write_image::<colortype::RGB16>(8, 8, &rgb16)
+        .unwrap();
+    let tiff16_bytes = tiff16_buf.into_inner();
+    let tiff16_path = tmp_dir.join("depth16.tif");
+    std::fs::write(&tiff16_path, &tiff16_bytes).unwrap();
+
+    let dec16 = decode_image_from_path(&tiff16_path, None).unwrap();
+    assert_eq!(dec16.entry.format, ImageFormatKind::Tiff);
+    assert_eq!(dec16.entry.width, 8);
+    assert_eq!(dec16.entry.height, 8);
+    assert_eq!(dec16.rgba[0], 255);
+    assert!((dec16.rgba[1] as i16 - 128).abs() <= 1);
+    assert_eq!(dec16.rgba[2], 0);
+    assert_eq!(dec16.rgba[3], 255);
+    assert_eq!(std::fs::read(&tiff16_path).unwrap(), tiff16_bytes);
+
+    // 3. 32-bit float HDR linear RGB TIFF (strips at linear 0.1, 1.0, 5.0, 20.0).
+    let hw = 16u32;
+    let hh = 16u32;
+    let mut hdr_f32 = Vec::with_capacity((hw * hh * 3) as usize);
+    let levels = [0.1f32, 1.0, 5.0, 20.0];
+    for y in 0..hh {
+        let v = levels[(y as usize / 4).min(3)];
+        for _x in 0..hw {
+            hdr_f32.extend_from_slice(&[v, v, v]);
+        }
+    }
+    let mut tiff_hdr_buf = Cursor::new(Vec::new());
+    TiffEncoder::new(&mut tiff_hdr_buf)
+        .unwrap()
+        .write_image::<colortype::RGB32Float>(hw, hh, &hdr_f32)
+        .unwrap();
+    let tiff_hdr_bytes = tiff_hdr_buf.into_inner();
+    let tiff_hdr_path = tmp_dir.join("hdr_linear_f32.tiff");
+    std::fs::write(&tiff_hdr_path, &tiff_hdr_bytes).unwrap();
+
+    let dec_hdr = decode_image_from_path(&tiff_hdr_path, None).unwrap();
+    assert_eq!(dec_hdr.entry.format, ImageFormatKind::Tiff);
+    let strip_val = |row: usize| -> u8 { dec_hdr.rgba[(row * hw as usize + 8) * 4] };
+    let s01 = strip_val(2);
+    let s10 = strip_val(6);
+    let s50 = strip_val(10);
+    let s200 = strip_val(14);
+    assert!(
+        s01 < s10 && s10 < s50 && s50 < s200,
+        "HDR float TIFF bands must be strictly ordered: 0.1={s01}, 1.0={s10}, 5.0={s50}, 20.0={s200}"
+    );
+    assert!(s10 < 250, "1.0 linear TIFF diffuse white blew out: {s10}");
+    assert!(s50 < 255, "5.0 linear TIFF highlight clipped flat: {s50}");
+    assert_eq!(std::fs::read(&tiff_hdr_path).unwrap(), tiff_hdr_bytes);
+
+    // 4. Oriented TIFF (Tag::Orientation = 6 => 90° CW) on asymmetric 12x6 image.
+    let ow = 12u32;
+    let oh = 6u32;
+    let mut rgb_orient = vec![10u8; (ow * oh * 3) as usize];
+    // Mark top-left pixel (0, 0) bright green.
+    rgb_orient[0] = 20;
+    rgb_orient[1] = 240;
+    rgb_orient[2] = 30;
+    let mut orient_buf = Cursor::new(Vec::new());
+    {
+        let mut enc = TiffEncoder::new(&mut orient_buf).unwrap();
+        let mut img = enc.new_image::<colortype::RGB8>(ow, oh).unwrap();
+        img.encoder().write_tag(Tag::Orientation, 6u16).unwrap();
+        img.write_data(&rgb_orient).unwrap();
+    }
+    let orient_bytes = orient_buf.into_inner();
+    let orient_path = tmp_dir.join("rotated_cw90.tif");
+    std::fs::write(&orient_path, &orient_bytes).unwrap();
+
+    let dec_orient = decode_image_from_path(&orient_path, None).unwrap();
+    assert_eq!(dec_orient.entry.width, 6);
+    assert_eq!(dec_orient.entry.height, 12);
+    // Old (0, 0) moves to top-right (5, 0) in 6x12 output.
+    let px = &dec_orient.rgba[(5 * 4)..(5 * 4 + 4)];
+    assert_eq!(px, &[20, 240, 30, 255]);
+    assert_eq!(std::fs::read(&orient_path).unwrap(), orient_bytes);
+
+    // 5. Oversized TIFF header (> 16,384 px) is rejected cleanly before pixel allocation.
+    let mut huge_tiff = Vec::new();
+    huge_tiff.extend_from_slice(b"II");
+    huge_tiff.extend_from_slice(&42u16.to_le_bytes());
+    huge_tiff.extend_from_slice(&8u32.to_le_bytes());
+    huge_tiff.extend_from_slice(&7u16.to_le_bytes()); // 7 IFD entries (sorted by tag ID)
+    let write_ifd_u32 = |buf: &mut Vec<u8>, tag: u16, ty: u16, val: u32| {
+        buf.extend_from_slice(&tag.to_le_bytes());
+        buf.extend_from_slice(&ty.to_le_bytes());
+        buf.extend_from_slice(&1u32.to_le_bytes());
+        buf.extend_from_slice(&val.to_le_bytes());
+    };
+    // ImageWidth (256) = 20000
+    write_ifd_u32(&mut huge_tiff, 256, 4, 20_000);
+    // ImageLength (257) = 16
+    write_ifd_u32(&mut huge_tiff, 257, 4, 16);
+    // BitsPerSample (258) = 8
+    write_ifd_u32(&mut huge_tiff, 258, 3, 8);
+    // PhotometricInterpretation (262) = 1 (BlackIsZero)
+    write_ifd_u32(&mut huge_tiff, 262, 3, 1);
+    // StripOffsets (273) = 128
+    write_ifd_u32(&mut huge_tiff, 273, 4, 128);
+    // SamplesPerPixel (277) = 1
+    write_ifd_u32(&mut huge_tiff, 277, 3, 1);
+    // StripByteCounts (279) = 16
+    write_ifd_u32(&mut huge_tiff, 279, 4, 16);
+    huge_tiff.extend_from_slice(&0u32.to_le_bytes()); // next IFD = 0
+    let huge_path = tmp_dir.join("too_wide.tiff");
+    std::fs::write(&huge_path, &huge_tiff).unwrap();
+    let huge_err = match decode_image_from_path(&huge_path, None) {
+        Ok(_) => panic!("oversized TIFF header should be rejected"),
+        Err(err) => err,
+    };
+    assert!(
+        huge_err.contains("16384"),
+        "expected dimension limit error, got: {huge_err}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
 fn corrupted_avif_jxl_jxr_fail_gracefully_without_panicking() {
     let tmp_dir = unique_temp_dir("corrupt");
 
-    let cases: [(&str, &[u8]); 3] = [
+    let cases: [(&str, &[u8]); 6] = [
         (
             "broken.avif",
             b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00mif1avifGARBAGE",
+        ),
+        (
+            "broken.heic",
+            b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heicGARBAGE",
+        ),
+        (
+            "broken.heif",
+            b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1miafGARBAGE",
+        ),
+        (
+            "broken.tiff",
+            &[0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00, 0xFF],
         ),
         ("broken.jxl", &[0xFF, 0x0A, 0xFF, 0xFF, 0xFF, 0x00, 0x01]),
         (
@@ -579,16 +1107,52 @@ fn corrupted_avif_jxl_jxr_fail_gracefully_without_panicking() {
 
 #[test]
 fn session_and_cli_support_avif_jxl_jxr_entries() {
+    use tiff::encoder::{colortype, TiffEncoder};
+
     let tmp_dir = unique_temp_dir("session-new-fmts");
     let session_file = tmp_dir.join("session.json");
+    let comparison_json = tmp_dir.join("comparison.json");
 
     let cli_paths = parse_cli_paths(vec![
         OsString::from("upscale-compare.exe"),
         OsString::from("C:\\captures\\hdr_game.jxr"),
         OsString::from("C:\\captures\\shot.avif"),
         OsString::from("C:\\captures\\shot.jxl"),
+        OsString::from("C:\\captures\\photo.heic"),
+        OsString::from("C:\\captures\\photo.heif"),
+        OsString::from("C:\\captures\\render.tiff"),
     ]);
-    assert_eq!(cli_paths.len(), 3);
+    assert_eq!(cli_paths.len(), 6);
+
+    // Create real tiny HEIC, HEIF, and TIFF files on disk for full comparison `.json` import round-trip.
+    let opts = heifer::EncodeOptions::new()
+        .with_quality(90)
+        .with_speed(heifer::EncodeSpeed::Fast)
+        .with_max_threads(1);
+    let heic_bytes = heifer::encode_rgba8(8, 8, &vec![180u8; 8 * 8 * 4], &opts).unwrap();
+    let heic_path = tmp_dir.join("sample.heic");
+    std::fs::write(&heic_path, &heic_bytes).unwrap();
+
+    let mut heif_bytes = heic_bytes.clone();
+    let ftyp_size = u32::from_be_bytes(heif_bytes[0..4].try_into().unwrap()) as usize;
+    heif_bytes[8..12].copy_from_slice(b"mif1");
+    let mut pos = 16;
+    while pos + 4 <= ftyp_size {
+        if &heif_bytes[pos..pos + 4] == b"heic" || &heif_bytes[pos..pos + 4] == b"heix" {
+            heif_bytes[pos..pos + 4].copy_from_slice(b"miaf");
+        }
+        pos += 4;
+    }
+    let heif_path = tmp_dir.join("sample.heif");
+    std::fs::write(&heif_path, &heif_bytes).unwrap();
+
+    let mut tiff_buf = Cursor::new(Vec::new());
+    TiffEncoder::new(&mut tiff_buf)
+        .unwrap()
+        .write_image::<colortype::RGB8>(8, 8, &[90u8; 8 * 8 * 3])
+        .unwrap();
+    let tiff_path = tmp_dir.join("sample.tif");
+    std::fs::write(&tiff_path, tiff_buf.into_inner()).unwrap();
 
     let make = |id: &str, name: &str, format: ImageFormatKind| ImageEntry {
         id: id.to_string(),
@@ -607,6 +1171,9 @@ fn session_and_cli_support_avif_jxl_jxr_entries() {
             make("1", "hdr.jxr", ImageFormatKind::Jxr),
             make("2", "dlss.avif", ImageFormatKind::Avif),
             make("3", "native.jxl", ImageFormatKind::Jxl),
+            decode_image_from_path(&heic_path, None).unwrap().entry,
+            decode_image_from_path(&heif_path, None).unwrap().entry,
+            decode_image_from_path(&tiff_path, None).unwrap().entry,
         ])
         .unwrap();
 
@@ -622,6 +1189,32 @@ fn session_and_cli_support_avif_jxl_jxr_entries() {
     assert_eq!(restored.images[0].format, ImageFormatKind::Jxr);
     assert_eq!(restored.images[1].format, ImageFormatKind::Avif);
     assert_eq!(restored.images[2].format, ImageFormatKind::Jxl);
+    assert_eq!(restored.images[3].format, ImageFormatKind::Heic);
+    assert_eq!(restored.images[4].format, ImageFormatKind::Heif);
+    assert_eq!(restored.images[5].format, ImageFormatKind::Tiff);
+
+    // Export & import `.json` comparison containing HEIC, HEIF, and TIFF files.
+    let mut export_state = ComparisonState::default();
+    export_state
+        .replace_all(vec![
+            decode_image_from_path(&heic_path, None).unwrap().entry,
+            decode_image_from_path(&heif_path, None).unwrap().entry,
+            decode_image_from_path(&tiff_path, None).unwrap().entry,
+        ])
+        .unwrap();
+    let exported = ComparisonFile::from_state(&export_state).unwrap();
+    save_comparison_file(&comparison_json, &exported).unwrap();
+
+    let imported = load_comparison_file(&comparison_json).unwrap();
+    assert_eq!(imported.images.len(), 3);
+    let redecoded: Vec<_> = imported
+        .images
+        .iter()
+        .map(|img| decode_image_from_path(&img.path, None).unwrap().entry)
+        .collect();
+    assert_eq!(redecoded[0].format, ImageFormatKind::Heic);
+    assert_eq!(redecoded[1].format, ImageFormatKind::Heif);
+    assert_eq!(redecoded[2].format, ImageFormatKind::Tiff);
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }

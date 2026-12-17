@@ -868,8 +868,11 @@ impl UpscaleCompareApp {
                 let dialog = rfd::FileDialog::new()
                     .set_title("Choose comparison images")
                     .add_filter(
-                        "Images (PNG, JPEG, WebP, BMP, AVIF, JXL, JXR)",
-                        &["png", "jpg", "jpeg", "webp", "bmp", "avif", "jxl", "jxr"],
+                        "Images (PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, JXR)",
+                        &[
+                            "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "avif", "heic",
+                            "heif", "jxl", "jxr",
+                        ],
                     );
                 let paths = if single {
                     dialog.pick_file().into_iter().collect()
@@ -4648,7 +4651,7 @@ impl UpscaleCompareApp {
         ui.add_space(16.0);
         ui.label(
             RichText::new(format!(
-                "PNG, JPEG, WebP, BMP, AVIF, JXL, JXR · Up to {MAX_IMAGES} images · 64 MP / 16,384 px per side"
+                "PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, JXR · Up to {MAX_IMAGES} images · 64 MP / 16,384 px per side"
             ))
             .font(font_regular(10.0))
             .color(TEXT_MUTED),
@@ -5255,7 +5258,9 @@ impl UpscaleCompareApp {
                 cap_galley.size().y * 0.5
             };
             let chip_h = 24.0;
-            for fmt in ["PNG", "JPEG", "WebP", "BMP", "AVIF", "JXL", "JXR"] {
+            for fmt in [
+                "PNG", "JPEG", "WebP", "BMP", "TIFF", "AVIF", "HEIC", "HEIF", "JXL", "JXR",
+            ] {
                 let galley =
                     ui.painter()
                         .layout_no_wrap(fmt.to_string(), chip_font.clone(), key_color);
@@ -5319,7 +5324,7 @@ impl UpscaleCompareApp {
         ui.add_space(6.0);
         ui.label(
             RichText::new(
-                "Source files are opened read-only and are never modified or recompressed on disk. HDR and wide-gamut inputs (16-bit/32-bit float scRGB JXR, or 10/12-bit PQ/HLG AVIF and JXL) are converted on load to 8-bit sRGB for SDR display using a fixed BT.2408 (203-nit) tone curve with smooth highlight rolloff, keeping exposure consistent across compared pairs.",
+                "Source files are opened read-only and are never modified or recompressed on disk. HDR and wide-gamut inputs (16-bit/32-bit float scRGB JXR, floating-point HDR TIFF, or 10/12-bit PQ/HLG AVIF, HEIC/HEIF, and JXL) are converted on load to 8-bit sRGB for SDR display using a fixed BT.2408 (203-nit) tone curve with smooth highlight rolloff, keeping exposure consistent across compared pairs.",
             )
             .font(font_regular(11.5))
             .color(body_color),
@@ -5547,7 +5552,7 @@ impl UpscaleCompareApp {
                         format!("Add images to this comparison · Up to {MAX_IMAGES} total")
                     } else {
                         format!(
-                            "Up to {MAX_IMAGES} images · PNG, JPEG, WebP, BMP, AVIF, JXL, or JXR"
+                            "Up to {MAX_IMAGES} images · PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, or JXR"
                         )
                     };
                     ui.painter().text(

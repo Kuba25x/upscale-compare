@@ -123,17 +123,26 @@ pub fn detect_image_format(header: &[u8]) -> Option<ImageFormatKind> {
         return Some(ImageFormatKind::Jxr);
     }
 
-    // AVIF ISO-BMFF `ftyp` box: major brand or compatible brand is `avif` or `avis`.
-    if is_avif_header(header) {
-        return Some(ImageFormatKind::Avif);
+    // Classic TIFF ("II\x2A\x00" / "MM\x00\x2A") and BigTIFF ("II\x2B\x00" / "MM\x00\x2B").
+    if header.starts_with(&[0x49, 0x49, 0x2A, 0x00])
+        || header.starts_with(&[0x4D, 0x4D, 0x00, 0x2A])
+        || header.starts_with(&[0x49, 0x49, 0x2B, 0x00])
+        || header.starts_with(&[0x4D, 0x4D, 0x00, 0x2B])
+    {
+        return Some(ImageFormatKind::Tiff);
+    }
+
+    // ISO-BMFF `ftyp` box: AVIF (`avif`/`avis`), HEIC (`heic`/`heix`/...), or HEIF (`mif1`/`msf1`).
+    if let Some(iso_fmt) = detect_isobmff_image_format(header) {
+        return Some(iso_fmt);
     }
 
     image::guess_format(header).ok().and_then(supported_format)
 }
 
-fn is_avif_header(header: &[u8]) -> bool {
+fn detect_isobmff_image_format(header: &[u8]) -> Option<ImageFormatKind> {
     if header.len() < 12 || &header[4..8] != b"ftyp" {
-        return false;
+        return None;
     }
     let box_size = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
     let end = if box_size >= 12 {
@@ -141,19 +150,36 @@ fn is_avif_header(header: &[u8]) -> bool {
     } else {
         header.len()
     };
-    let major = &header[8..12];
-    if major == b"avif" || major == b"avis" {
-        return true;
-    }
+
+    let mut has_avif = false;
+    let mut has_heic = false;
+    let mut has_heif = false;
+
+    let mut classify = |brand: &[u8]| match brand {
+        b"avif" | b"avis" => has_avif = true,
+        b"heic" | b"heix" | b"hevc" | b"hevx" | b"heim" | b"heis" | b"hevm" | b"hevs" => {
+            has_heic = true
+        }
+        b"mif1" | b"msf1" => has_heif = true,
+        _ => {}
+    };
+
+    classify(&header[8..12]);
     let mut offset = 16;
     while offset + 4 <= end {
-        let brand = &header[offset..offset + 4];
-        if brand == b"avif" || brand == b"avis" {
-            return true;
-        }
+        classify(&header[offset..offset + 4]);
         offset += 4;
     }
-    false
+
+    if has_avif {
+        Some(ImageFormatKind::Avif)
+    } else if has_heic {
+        Some(ImageFormatKind::Heic)
+    } else if has_heif {
+        Some(ImageFormatKind::Heif)
+    } else {
+        None
+    }
 }
 
 fn validate_dimensions(file_name: &str, width: u32, height: u32) -> Result<(), String> {
@@ -217,7 +243,7 @@ pub fn decode_image_from_path(
 
     let format = detect_image_format(&header[..header_len]).ok_or_else(|| {
         format!(
-            "{file_name}: unsupported format. Choose PNG, JPEG, WebP, BMP, AVIF, JXL, or JXR images."
+            "{file_name}: unsupported format. Choose PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, or JXR images."
         )
     })?;
 
@@ -229,6 +255,8 @@ pub fn decode_image_from_path(
         ImageFormatKind::Avif => decode_avif_image(path, &file_name)?,
         ImageFormatKind::Jxl => decode_jxl_image(path, &file_name)?,
         ImageFormatKind::Jxr => decode_jxr_image(path, &file_name)?,
+        ImageFormatKind::Heic | ImageFormatKind::Heif => decode_heic_image(path, &file_name)?,
+        ImageFormatKind::Tiff => decode_tiff_image(path, &file_name)?,
     };
 
     let thumbnail = build_thumbnail(&rgba, dec_w, dec_h, 120, 72);
@@ -1164,6 +1192,670 @@ fn read_layout_f32(layout: jxr::ChannelLayout, get: impl Fn(usize) -> f32) -> (f
             (g, g, g, 1.0)
         }
     }
+}
+
+/// Extracts the TIFF IFD0 `Orientation` tag (`0x0112`, values `1..=8`) from raw EXIF TIFF bytes.
+/// Accepts bare TIFF bytes (`II\x2A\x00` / `MM\x00\x2A`), bytes prefixed with `"Exif\0\0"`, or
+/// ISO/IEC 23008-12 HEIF EXIF blocks starting with a 4-byte big-endian `exif_tiff_header_offset`.
+pub fn parse_exif_orientation(raw_exif: &[u8]) -> Option<u16> {
+    let is_tiff_header = |s: &[u8]| {
+        s.len() >= 8
+            && matches!(
+                &s[0..4],
+                [0x49, 0x49, 0x2A, 0x00] | [0x4D, 0x4D, 0x00, 0x2A]
+            )
+    };
+    let data = if is_tiff_header(raw_exif) {
+        raw_exif
+    } else if let Some(rest) = raw_exif.strip_prefix(b"Exif\0\0") {
+        rest
+    } else if raw_exif.len() >= 12 {
+        let offset =
+            u32::from_be_bytes([raw_exif[0], raw_exif[1], raw_exif[2], raw_exif[3]]) as usize;
+        let start = 4usize.checked_add(offset)?;
+        raw_exif.get(start..)?
+    } else {
+        return None;
+    };
+    if data.len() < 8 {
+        return None;
+    }
+    let little_endian = match &data[0..4] {
+        [0x49, 0x49, 0x2A, 0x00] => true,
+        [0x4D, 0x4D, 0x00, 0x2A] => false,
+        _ => return None,
+    };
+    let read_u16 = |offset: usize| -> Option<u16> {
+        let bytes: [u8; 2] = data.get(offset..offset + 2)?.try_into().ok()?;
+        Some(if little_endian {
+            u16::from_le_bytes(bytes)
+        } else {
+            u16::from_be_bytes(bytes)
+        })
+    };
+    let read_u32 = |offset: usize| -> Option<u32> {
+        let bytes: [u8; 4] = data.get(offset..offset + 4)?.try_into().ok()?;
+        Some(if little_endian {
+            u32::from_le_bytes(bytes)
+        } else {
+            u32::from_be_bytes(bytes)
+        })
+    };
+
+    let ifd0 = read_u32(4)? as usize;
+    let count = read_u16(ifd0)? as usize;
+    let entries_start = ifd0.checked_add(2)?;
+    for idx in 0..count {
+        let entry = entries_start.checked_add(idx.checked_mul(12)?)?;
+        if entry.checked_add(12)? > data.len() {
+            break;
+        }
+        let tag = read_u16(entry)?;
+        if tag == 0x0112 {
+            let field_type = read_u16(entry + 2)?;
+            let value_count = read_u32(entry + 4)?;
+            // TIFF SHORT (type 3) with count >= 1 stores its value inline at entry + 8.
+            if field_type == 3 && value_count >= 1 {
+                let orientation = read_u16(entry + 8)?;
+                if (1..=8).contains(&orientation) {
+                    return Some(orientation);
+                }
+            }
+            return None;
+        }
+    }
+    None
+}
+
+/// Applies an EXIF/TIFF orientation (`1..=8`) to an interleaved `RGBA8` buffer.
+/// Orientation `1` (or any unrecognized value) is a zero-copy no-op.
+pub fn apply_exif_orientation(
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+    orientation: u16,
+) -> (u32, u32, Vec<u8>) {
+    if orientation <= 1 || orientation > 8 || width == 0 || height == 0 {
+        return (width, height, rgba);
+    }
+    let w = width as usize;
+    let h = height as usize;
+    if rgba.len() < w.saturating_mul(h).saturating_mul(4) {
+        return (width, height, rgba);
+    }
+    let (dst_w, dst_h) = if matches!(orientation, 5..=8) {
+        (h, w)
+    } else {
+        (w, h)
+    };
+    let mut out = vec![0u8; dst_w * dst_h * 4];
+
+    for dy in 0..dst_h {
+        for dx in 0..dst_w {
+            let (sx, sy) = match orientation {
+                2 => (w - 1 - dx, dy),
+                3 => (w - 1 - dx, h - 1 - dy),
+                4 => (dx, h - 1 - dy),
+                5 => (dy, dx),
+                6 => (dy, h - 1 - dx),
+                7 => (w - 1 - dy, h - 1 - dx),
+                8 => (w - 1 - dy, dx),
+                _ => (dx, dy),
+            };
+            let src_idx = (sy * w + sx) * 4;
+            let dst_idx = (dy * dst_w + dx) * 4;
+            out[dst_idx..dst_idx + 4].copy_from_slice(&rgba[src_idx..src_idx + 4]);
+        }
+    }
+    (dst_w as u32, dst_h as u32, out)
+}
+
+fn decode_heic_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    use heic::{DecoderConfig, ImageInfo, Limits, PixelLayout};
+
+    let bytes = std::fs::read(path)
+        .map_err(|err| format!("{file_name}: could not read HEIC/HEIF file ({err})."))?;
+
+    let info = ImageInfo::from_bytes(&bytes)
+        .map_err(|err| format!("{file_name}: could not parse HEIC/HEIF header ({err})."))?;
+    validate_dimensions(file_name, info.width, info.height)?;
+
+    // Per ISO/IEC 23008-12 §6.5.10, container `irot`/`imir` properties are authoritative and
+    // applied natively by `heic`. Only fall back to EXIF Orientation if the container defines no
+    // rotation/mirror transforms of its own, preventing double-rotation on phone photos.
+    let has_orient_transform = |item: &heic::heif::Item| {
+        item.transforms.iter().any(|t| {
+            matches!(
+                t,
+                heic::heif::Transform::Rotation(_) | heic::heif::Transform::Mirror(_)
+            )
+        })
+    };
+    let has_container_orientation = heic::heif::parse(&bytes, &heic::Unstoppable)
+        .ok()
+        .is_some_and(|c| {
+            c.primary_item().is_some_and(|primary| {
+                if has_orient_transform(&primary) {
+                    return true;
+                }
+                if primary.item_type == heic::heif::ItemType::Tmap {
+                    let refs = c.get_item_references(primary.id, heic::heif::FourCC::DIMG);
+                    return refs
+                        .first()
+                        .and_then(|&id| c.get_item(id))
+                        .is_some_and(|base| has_orient_transform(&base));
+                }
+                false
+            })
+        });
+    let fallback_exif_orientation = if has_container_orientation {
+        1
+    } else {
+        info.exif
+            .as_deref()
+            .and_then(parse_exif_orientation)
+            .unwrap_or(1)
+    };
+
+    let mut limits = Limits::default();
+    limits.max_width = Some(u64::from(MAX_DIMENSION));
+    limits.max_height = Some(u64::from(MAX_DIMENSION));
+    limits.max_pixels = Some(MAX_PIXELS);
+    limits.max_memory_bytes = Some(2 * 1024 * 1024 * 1024);
+
+    let threads = std::thread::available_parallelism()
+        .map_or(4, |n| n.get())
+        .min(8);
+
+    let info_cp = info.color_primaries;
+    let info_tc = info.transfer_characteristics;
+    let info_is_hdr = matches!(info_tc, 8 | 16 | 18);
+    let info_needs_primaries = matches!(info_cp, 9 | 11 | 12);
+    let needs_high_precision = info.bit_depth > 8 || info_is_hdr || info_needs_primaries;
+
+    let (width, height, rgba) = if !needs_high_precision {
+        let output = DecoderConfig::new()
+            .decode_request(&bytes)
+            .with_output_layout(PixelLayout::Rgba8)
+            .with_limits(&limits)
+            .with_max_threads(threads)
+            .with_apply_orientation(true)
+            .decode()
+            .map_err(|err| format!("{file_name}: could not decode HEIC/HEIF image ({err})."))?;
+        drop(bytes);
+        validate_dimensions(file_name, output.width, output.height)?;
+        (output.width, output.height, output.data)
+    } else {
+        let frame = DecoderConfig::new()
+            .decode_request(&bytes)
+            .with_limits(&limits)
+            .with_max_threads(threads)
+            .with_apply_orientation(true)
+            .decode_yuv()
+            .map_err(|err| format!("{file_name}: could not decode HEIC/HEIF image ({err})."))?;
+        drop(bytes);
+
+        let width = frame.cropped_width();
+        let height = frame.cropped_height();
+        validate_dimensions(file_name, width, height)?;
+
+        // Container `colr nclx` takes precedence over codec VUI when specified (not 0 or 2).
+        let cp = if info_cp != 0 && info_cp != 2 {
+            info_cp
+        } else {
+            u16::from(frame.color_primaries)
+        };
+        let tc = if info_tc != 0 && info_tc != 2 {
+            info_tc
+        } else {
+            u16::from(frame.transfer_characteristics)
+        };
+
+        let is_pq = tc == 16;
+        let is_hlg = tc == 18;
+        let is_linear = tc == 8;
+        let is_bt2020 = cp == 9;
+        let is_p3 = cp == 11 || cp == 12;
+        let needs_primaries = is_bt2020 || is_p3;
+
+        let rgba16 = frame
+            .to_rgba16()
+            .map_err(|err| format!("{file_name}: could not convert HEIC/HEIF frame ({err})."))?;
+        drop(frame);
+
+        let pixel_count = (width as usize) * (height as usize);
+        if rgba16.len() < pixel_count * 4 {
+            return Err(format!("{file_name}: truncated HEIC/HEIF pixel buffer."));
+        }
+
+        let mut rgba = vec![0u8; pixel_count * 4];
+        const INV_U16: f32 = 1.0 / 65535.0;
+        for (px_idx, dst) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let base = px_idx * 4;
+            let r = rgba16[base] as f32 * INV_U16;
+            let g = rgba16[base + 1] as f32 * INV_U16;
+            let b = rgba16[base + 2] as f32 * INV_U16;
+            let a = rgba16[base + 3] as f32 * INV_U16;
+
+            let out_rgb = if is_pq {
+                let mut lin = [pq_to_nits(r), pq_to_nits(g), pq_to_nits(b)];
+                if is_bt2020 {
+                    lin = bt2020_to_rec709(lin[0], lin[1], lin[2]);
+                } else if is_p3 {
+                    lin = display_p3_to_rec709(lin[0], lin[1], lin[2]);
+                }
+                tonemap_hdr_linear_to_srgb_u8(
+                    lin[0] / SDR_REFERENCE_WHITE_NITS,
+                    lin[1] / SDR_REFERENCE_WHITE_NITS,
+                    lin[2] / SDR_REFERENCE_WHITE_NITS,
+                )
+            } else if is_hlg {
+                let mut lin = hlg_to_nits_rgb(r, g, b, is_bt2020);
+                if is_bt2020 {
+                    lin = bt2020_to_rec709(lin[0], lin[1], lin[2]);
+                } else if is_p3 {
+                    lin = display_p3_to_rec709(lin[0], lin[1], lin[2]);
+                }
+                tonemap_hdr_linear_to_srgb_u8(
+                    lin[0] / SDR_REFERENCE_WHITE_NITS,
+                    lin[1] / SDR_REFERENCE_WHITE_NITS,
+                    lin[2] / SDR_REFERENCE_WHITE_NITS,
+                )
+            } else if is_linear {
+                let mut lin = [r, g, b];
+                if is_bt2020 {
+                    lin = bt2020_to_rec709(lin[0], lin[1], lin[2]);
+                } else if is_p3 {
+                    lin = display_p3_to_rec709(lin[0], lin[1], lin[2]);
+                }
+                if lin[0].max(lin[1]).max(lin[2]) > 1.01 {
+                    tonemap_hdr_linear_to_srgb_u8(lin[0], lin[1], lin[2])
+                } else {
+                    linear_sdr_to_srgb_u8(lin[0], lin[1], lin[2])
+                }
+            } else if needs_primaries {
+                let mut lin = [srgb_to_linear(r), srgb_to_linear(g), srgb_to_linear(b)];
+                if is_bt2020 {
+                    lin = bt2020_to_rec709(lin[0], lin[1], lin[2]);
+                } else if is_p3 {
+                    lin = display_p3_to_rec709(lin[0], lin[1], lin[2]);
+                }
+                linear_sdr_to_srgb_u8(lin[0], lin[1], lin[2])
+            } else {
+                [srgb_f32_to_u8(r), srgb_f32_to_u8(g), srgb_f32_to_u8(b)]
+            };
+
+            dst[0] = out_rgb[0];
+            dst[1] = out_rgb[1];
+            dst[2] = out_rgb[2];
+            dst[3] = srgb_f32_to_u8(a);
+        }
+        (width, height, rgba)
+    };
+
+    let (final_w, final_h, final_rgba) =
+        apply_exif_orientation(width, height, rgba, fallback_exif_orientation);
+    validate_dimensions(file_name, final_w, final_h)?;
+    Ok((final_w, final_h, final_rgba))
+}
+
+fn decode_tiff_image(path: &Path, file_name: &str) -> Result<(u32, u32, Vec<u8>), String> {
+    use std::io::BufReader;
+    use tiff::decoder::{Decoder, DecodingResult, Limits};
+    use tiff::tags::Tag;
+    use tiff::ColorType;
+
+    let file = std::fs::File::open(path)
+        .map_err(|err| format!("{file_name}: could not open TIFF file ({err})."))?;
+    let mut limits = Limits::default();
+    limits.decoding_buffer_size = (MAX_PIXELS as usize).saturating_mul(4 * 8);
+    limits.ifd_value_size = 16 * 1024 * 1024;
+    limits.intermediate_buffer_size = 512 * 1024 * 1024;
+
+    let mut decoder = Decoder::new(BufReader::new(file))
+        .map_err(|err| format!("{file_name}: could not parse TIFF header ({err})."))?
+        .with_limits(limits);
+
+    let (width, height) = decoder
+        .dimensions()
+        .map_err(|err| format!("{file_name}: could not read TIFF dimensions ({err})."))?;
+    validate_dimensions(file_name, width, height)?;
+
+    let color_type = decoder
+        .colortype()
+        .map_err(|err| format!("{file_name}: unsupported TIFF color format ({err})."))?;
+
+    let orientation = decoder
+        .get_tag_u32(Tag::Orientation)
+        .ok()
+        .and_then(|v| u16::try_from(v).ok())
+        .filter(|&v| (1..=8).contains(&v))
+        .unwrap_or(1);
+
+    // TIFF 6.0 ExtraSamples: 1 = Associated (premultiplied) alpha, 2 = Unassociated alpha.
+    let premultiplied_alpha = decoder
+        .get_tag_u32_vec(Tag::ExtraSamples)
+        .ok()
+        .and_then(|v| v.first().copied())
+        == Some(1);
+
+    let color_map = if matches!(color_type, ColorType::Palette(_)) {
+        Some(
+            decoder
+                .get_tag_u16_vec(Tag::ColorMap)
+                .map_err(|err| format!("{file_name}: missing TIFF palette ColorMap ({err})."))?,
+        )
+    } else {
+        None
+    };
+
+    let decoded = decoder
+        .read_image()
+        .map_err(|err| format!("{file_name}: could not decode TIFF image ({err})."))?;
+
+    let pixel_count = (width as usize) * (height as usize);
+    let mut rgba = vec![0u8; pixel_count * 4];
+
+    if let Some(cmap) = color_map {
+        let entries = cmap.len() / 3;
+        if entries == 0 {
+            return Err(format!("{file_name}: empty TIFF palette ColorMap."));
+        }
+        let lookup = |idx: usize| -> [u8; 4] {
+            let i = idx.min(entries - 1);
+            let r = ((u32::from(cmap[i]) * 255 + 32767) / 65535) as u8;
+            let g = ((u32::from(cmap[entries + i]) * 255 + 32767) / 65535) as u8;
+            let b = ((u32::from(cmap[entries * 2 + i]) * 255 + 32767) / 65535) as u8;
+            [r, g, b, 255]
+        };
+        match decoded {
+            DecodingResult::U8(buf) => {
+                if buf.len() < pixel_count {
+                    return Err(format!("{file_name}: truncated TIFF palette pixel buffer."));
+                }
+                for (px, dst) in buf[..pixel_count]
+                    .iter()
+                    .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    *dst = lookup(usize::from(*px));
+                }
+            }
+            DecodingResult::U16(buf) => {
+                if buf.len() < pixel_count {
+                    return Err(format!("{file_name}: truncated TIFF palette pixel buffer."));
+                }
+                for (px, dst) in buf[..pixel_count]
+                    .iter()
+                    .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                {
+                    *dst = lookup(usize::from(*px));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "{file_name}: unsupported TIFF palette sample type."
+                ));
+            }
+        }
+        let (final_w, final_h, final_rgba) =
+            apply_exif_orientation(width, height, rgba, orientation);
+        validate_dimensions(file_name, final_w, final_h)?;
+        return Ok((final_w, final_h, final_rgba));
+    }
+
+    let channels = color_type.num_samples() as usize;
+    if channels == 0 {
+        return Err(format!("{file_name}: TIFF image has zero channels."));
+    }
+    let expected_samples = pixel_count
+        .checked_mul(channels)
+        .ok_or_else(|| format!("{file_name}: TIFF sample count overflow."))?;
+
+    let is_float = matches!(
+        decoded,
+        DecodingResult::F16(_) | DecodingResult::F32(_) | DecodingResult::F64(_)
+    );
+
+    let read_tiff_pixel = |get: &dyn Fn(usize) -> f32| -> (f32, f32, f32, f32) {
+        match color_type {
+            ColorType::Gray(_) => {
+                let g = get(0);
+                (g, g, g, 1.0)
+            }
+            ColorType::GrayA(_) => {
+                let g = get(0);
+                (g, g, g, get(1))
+            }
+            ColorType::RGB(_) => (get(0), get(1), get(2), 1.0),
+            ColorType::RGBA(_) => (get(0), get(1), get(2), get(3)),
+            ColorType::CMYK(_) => {
+                let c = get(0).clamp(0.0, 1.0);
+                let m = get(1).clamp(0.0, 1.0);
+                let y = get(2).clamp(0.0, 1.0);
+                let k = get(3).clamp(0.0, 1.0);
+                let inv_k = 1.0 - k;
+                ((1.0 - c) * inv_k, (1.0 - m) * inv_k, (1.0 - y) * inv_k, 1.0)
+            }
+            ColorType::CMYKA(_) => {
+                let c = get(0).clamp(0.0, 1.0);
+                let m = get(1).clamp(0.0, 1.0);
+                let y = get(2).clamp(0.0, 1.0);
+                let k = get(3).clamp(0.0, 1.0);
+                let a = get(4);
+                let inv_k = 1.0 - k;
+                ((1.0 - c) * inv_k, (1.0 - m) * inv_k, (1.0 - y) * inv_k, a)
+            }
+            ColorType::YCbCr(_) => {
+                let y = get(0);
+                let cb = get(1) - 0.5;
+                let cr = get(2) - 0.5;
+                let r = y + 1.402 * cr;
+                let g = y - 0.344_136 * cb - 0.714_136 * cr;
+                let b = y + 1.772 * cb;
+                (r, g, b, 1.0)
+            }
+            ColorType::Multiband { num_samples, .. } => match num_samples {
+                1 => {
+                    let g = get(0);
+                    (g, g, g, 1.0)
+                }
+                2 => {
+                    let g = get(0);
+                    (g, g, g, get(1))
+                }
+                3 => (get(0), get(1), get(2), 1.0),
+                _ => (get(0), get(1), get(2), get(3)),
+            },
+            _ => (get(0), get(0), get(0), 1.0),
+        }
+    };
+
+    if matches!(color_type, ColorType::Lab(_)) {
+        return Err(format!(
+            "{file_name}: CIE L*a*b* TIFF color space is not supported."
+        ));
+    }
+
+    // Fast path for standard 8-bit SDR RGB/RGBA/Gray/GrayA without associated alpha.
+    if let DecodingResult::U8(ref buf) = decoded {
+        let bit_depth = color_type.bit_depth();
+        if buf.len() < expected_samples {
+            return Err(format!("{file_name}: truncated TIFF U8 pixel buffer."));
+        }
+        if bit_depth == 8 && !premultiplied_alpha {
+            match color_type {
+                ColorType::RGBA(8) => {
+                    rgba.copy_from_slice(&buf[..pixel_count * 4]);
+                    let (fw, fh, fr) = apply_exif_orientation(width, height, rgba, orientation);
+                    validate_dimensions(file_name, fw, fh)?;
+                    return Ok((fw, fh, fr));
+                }
+                ColorType::RGB(8) => {
+                    for (src, dst) in buf[..pixel_count * 3]
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        *dst = [src[0], src[1], src[2], 255];
+                    }
+                    let (fw, fh, fr) = apply_exif_orientation(width, height, rgba, orientation);
+                    validate_dimensions(file_name, fw, fh)?;
+                    return Ok((fw, fh, fr));
+                }
+                ColorType::Gray(8) => {
+                    for (&g, dst) in buf[..pixel_count]
+                        .iter()
+                        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        *dst = [g, g, g, 255];
+                    }
+                    let (fw, fh, fr) = apply_exif_orientation(width, height, rgba, orientation);
+                    validate_dimensions(file_name, fw, fh)?;
+                    return Ok((fw, fh, fr));
+                }
+                ColorType::GrayA(8) => {
+                    for (src, dst) in buf[..pixel_count * 2]
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(rgba.as_chunks_mut::<4>().0.iter_mut())
+                    {
+                        *dst = [src[0], src[0], src[0], src[1]];
+                    }
+                    let (fw, fh, fr) = apply_exif_orientation(width, height, rgba, orientation);
+                    validate_dimensions(file_name, fw, fh)?;
+                    return Ok((fw, fh, fr));
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let sample_at: Box<dyn Fn(usize) -> f32> = match decoded {
+        DecodingResult::U8(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF U8 pixel buffer."));
+            }
+            let bits = color_type.bit_depth().clamp(1, 8);
+            let inv = 1.0 / (((1u32 << bits) - 1) as f32);
+            Box::new(move |idx| buf[idx] as f32 * inv)
+        }
+        DecodingResult::U16(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF U16 pixel buffer."));
+            }
+            let bits = color_type.bit_depth().clamp(1, 16);
+            let inv = 1.0 / (((1u32 << bits) - 1) as f32);
+            Box::new(move |idx| buf[idx] as f32 * inv)
+        }
+        DecodingResult::U32(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF U32 pixel buffer."));
+            }
+            let inv = 1.0 / (u32::MAX as f64);
+            Box::new(move |idx| (buf[idx] as f64 * inv) as f32)
+        }
+        DecodingResult::U64(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF U64 pixel buffer."));
+            }
+            let inv = 1.0 / (u64::MAX as f64);
+            Box::new(move |idx| (buf[idx] as f64 * inv) as f32)
+        }
+        DecodingResult::I8(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF I8 pixel buffer."));
+            }
+            Box::new(move |idx| (buf[idx].max(0) as f32) / (i8::MAX as f32))
+        }
+        DecodingResult::I16(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF I16 pixel buffer."));
+            }
+            Box::new(move |idx| (buf[idx].max(0) as f32) / (i16::MAX as f32))
+        }
+        DecodingResult::I32(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF I32 pixel buffer."));
+            }
+            Box::new(move |idx| (buf[idx].max(0) as f64 / i32::MAX as f64) as f32)
+        }
+        DecodingResult::I64(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF I64 pixel buffer."));
+            }
+            Box::new(move |idx| (buf[idx].max(0) as f64 / i64::MAX as f64) as f32)
+        }
+        DecodingResult::F16(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF F16 pixel buffer."));
+            }
+            Box::new(move |idx| sanitize_f32(buf[idx].to_f32()))
+        }
+        DecodingResult::F32(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF F32 pixel buffer."));
+            }
+            Box::new(move |idx| sanitize_f32(buf[idx]))
+        }
+        DecodingResult::F64(buf) => {
+            if buf.len() < expected_samples {
+                return Err(format!("{file_name}: truncated TIFF F64 pixel buffer."));
+            }
+            Box::new(move |idx| sanitize_f32(buf[idx] as f32))
+        }
+    };
+
+    // Detect whether a floating-point TIFF contains HDR highlights (> 1.01 linear).
+    let float_is_hdr = if is_float {
+        let mut has_hdr = false;
+        for px in 0..pixel_count {
+            let base = px * channels;
+            let (mut r, mut g, mut b, a) = read_tiff_pixel(&|c| sample_at(base + c));
+            if premultiplied_alpha {
+                let u = unpremultiply_rgb([r, g, b], a);
+                r = u[0];
+                g = u[1];
+                b = u[2];
+            }
+            if r.max(g).max(b) > 1.01 {
+                has_hdr = true;
+                break;
+            }
+        }
+        has_hdr
+    } else {
+        false
+    };
+
+    for (px, dst) in rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let base = px * channels;
+        let (mut r, mut g, mut b, a) = read_tiff_pixel(&|c| sample_at(base + c));
+        if premultiplied_alpha {
+            let u = unpremultiply_rgb([r, g, b], a);
+            r = u[0];
+            g = u[1];
+            b = u[2];
+        }
+        let out_rgb = if is_float {
+            if float_is_hdr {
+                tonemap_hdr_linear_to_srgb_u8(r, g, b)
+            } else {
+                linear_sdr_to_srgb_u8(r, g, b)
+            }
+        } else {
+            [srgb_f32_to_u8(r), srgb_f32_to_u8(g), srgb_f32_to_u8(b)]
+        };
+        dst[0] = out_rgb[0];
+        dst[1] = out_rgb[1];
+        dst[2] = out_rgb[2];
+        dst[3] = srgb_f32_to_u8(a);
+    }
+
+    let (final_w, final_h, final_rgba) = apply_exif_orientation(width, height, rgba, orientation);
+    validate_dimensions(file_name, final_w, final_h)?;
+    Ok((final_w, final_h, final_rgba))
 }
 
 /// Fast box-sampled thumbnail generator directly from the decoded RGBA buffer
