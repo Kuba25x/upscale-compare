@@ -66,6 +66,7 @@ pub enum LoadAction {
     Add,
     ReplaceOne(usize),
     RestoreSession(Vec<ImageEntry>),
+    ImportComparison(Vec<ImageEntry>),
     ReloadTexture(ImageEntry),
 }
 
@@ -79,6 +80,11 @@ pub enum LoadEvent {
     ImageDecoded {
         batch_id: u64,
         image: DecodedImage,
+    },
+    ImageSkipped {
+        batch_id: u64,
+        path: PathBuf,
+        error: String,
     },
     BatchFinished {
         batch_id: u64,
@@ -1256,6 +1262,40 @@ impl BackgroundLoader {
                                         break;
                                     }
                                     repaint();
+                                }
+                            }
+                            Ok(())
+                        }
+                        LoadAction::ImportComparison(entries) => {
+                            for entry in entries {
+                                match decode_image_from_path(&entry.path, Some(entry)) {
+                                    Ok(img) => {
+                                        if res_tx
+                                            .send(LoadEvent::ImageDecoded {
+                                                batch_id,
+                                                image: img,
+                                            })
+                                            .is_err()
+                                        {
+                                            receiver_closed = true;
+                                            break;
+                                        }
+                                        repaint();
+                                    }
+                                    Err(error) => {
+                                        if res_tx
+                                            .send(LoadEvent::ImageSkipped {
+                                                batch_id,
+                                                path: entry.path.clone(),
+                                                error,
+                                            })
+                                            .is_err()
+                                        {
+                                            receiver_closed = true;
+                                            break;
+                                        }
+                                        repaint();
+                                    }
                                 }
                             }
                             Ok(())

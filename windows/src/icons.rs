@@ -28,6 +28,8 @@ pub enum Icon {
     SideBySide,
     ImagePlus,
     Upload,
+    Download,
+    FolderOpen,
     Swap,
     ChevronDown,
     Pencil,
@@ -199,6 +201,51 @@ pub fn draw_icon_with_stroke(
 
             draw_open(&[pt(17.0, 8.0), pt(12.0, 3.0), pt(7.0, 8.0)]);
             draw_seg(pt(12.0, 3.0), pt(12.0, 15.0));
+        }
+
+        // Lucide Download:
+        // M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4
+        // polyline 7 10 12 15 17 10
+        // line (12, 15) -> (12, 3)
+        Icon::Download => {
+            let mut tray = Vec::with_capacity(20);
+            tray.push(pt(21.0, 15.0));
+            tray.push(pt(21.0, 19.0));
+            push_arc(&mut tray, pt, 19.0, 19.0, 2.0, 0.0, FRAC_PI_2, 6);
+            tray.push(pt(5.0, 21.0));
+            push_arc(&mut tray, pt, 5.0, 19.0, 2.0, FRAC_PI_2, PI, 6);
+            tray.push(pt(3.0, 15.0));
+            draw_open(&tray);
+
+            draw_open(&[pt(7.0, 10.0), pt(12.0, 15.0), pt(17.0, 10.0)]);
+            draw_seg(pt(12.0, 15.0), pt(12.0, 3.0));
+        }
+
+        // Lucide FolderOpen:
+        // Back shell + open front flap on 24x24 grid
+        Icon::FolderOpen => {
+            let mut back = Vec::with_capacity(24);
+            back.push(pt(2.0, 18.0));
+            back.push(pt(2.0, 6.0));
+            push_arc(&mut back, pt, 4.0, 6.0, 2.0, PI, 1.5 * PI, 5);
+            back.push(pt(7.5, 4.0));
+            back.push(pt(9.5, 6.5));
+            back.push(pt(18.0, 6.5));
+            push_arc(&mut back, pt, 18.0, 8.5, 2.0, -FRAC_PI_2, 0.0, 5);
+            back.push(pt(20.0, 10.5));
+            draw_open(&back);
+
+            let mut flap = Vec::with_capacity(16);
+            flap.push(pt(2.4, 19.0));
+            flap.push(pt(5.0, 11.5));
+            flap.push(pt(6.2, 10.5));
+            flap.push(pt(20.8, 10.5));
+            flap.push(pt(21.7, 11.5));
+            flap.push(pt(19.5, 18.8));
+            flap.push(pt(18.3, 20.0));
+            flap.push(pt(4.0, 20.0));
+            push_arc(&mut flap, pt, 4.0, 18.0, 2.0, FRAC_PI_2, PI, 5);
+            draw_open(&flap);
         }
 
         // Lucide ArrowLeftRight:

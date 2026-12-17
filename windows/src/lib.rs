@@ -1,3 +1,4 @@
+pub mod comparison_file;
 pub mod diagnostics;
 pub mod geometry;
 pub mod hdr;
