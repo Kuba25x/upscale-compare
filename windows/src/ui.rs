@@ -1743,33 +1743,37 @@ impl UpscaleCompareApp {
                         8.0,
                         12.0,
                     );
-                    let export_w = measure_icon_button_width(
+                    let export_w = measure_text_button_width(
                         ui.painter(),
                         "Export",
                         font_semibold(btn_font_size),
-                        15.0,
-                        7.0,
-                        12.0,
+                        13.0,
                     );
                     let right_layout =
                         compute_header_right_buttons_layout(rect, brand_right, manage_w, export_w);
                     let export_enabled = !self.loading && !self.picker_open;
-                    let export_label = if right_layout.export_show_label {
-                        "Export"
+                    let export_resp = if right_layout.export_show_label {
+                        paint_secondary_text_button(
+                            ui,
+                            right_layout.export_rect,
+                            "Export",
+                            btn_font_size,
+                            export_enabled,
+                        )
                     } else {
-                        ""
+                        paint_secondary_icon_button(
+                            ui,
+                            right_layout.export_rect,
+                            Icon::Download,
+                            15.0,
+                            "",
+                            btn_font_size,
+                            export_enabled,
+                        )
                     };
-                    if paint_secondary_icon_button(
-                        ui,
-                        right_layout.export_rect,
-                        Icon::Download,
-                        15.0,
-                        export_label,
-                        btn_font_size,
-                        export_enabled,
-                    )
-                    .on_hover_text("Export comparison (.json)")
-                    .clicked()
+                    if export_resp
+                        .on_hover_text("Export comparison (.json)")
+                        .clicked()
                     {
                         self.request_export_dialog(ctx);
                     }
@@ -7014,12 +7018,23 @@ fn secondary_button_styled(
     font_size: f32,
     enabled: bool,
 ) -> Response {
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    paint_secondary_text_button(ui, rect, label, font_size, enabled)
+}
+
+fn paint_secondary_text_button(
+    ui: &mut Ui,
+    rect: Rect,
+    label: &str,
+    font_size: f32,
+    enabled: bool,
+) -> Response {
     let sense = if enabled {
         Sense::click()
     } else {
         Sense::hover()
     };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let resp = ui.allocate_rect(rect, sense);
     let (bg, border, text_color) = if !enabled {
         (BG_BUTTON, BORDER_DEFAULT, TEXT_HINT)
     } else if resp.hovered() {
