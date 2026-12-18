@@ -14,10 +14,11 @@ test('landing screen uses Supported formats link and opens Supported formats mod
 }) => {
   await page.goto('/');
   const hint = page.locator('.landing-hint');
-  await expect(hint).toHaveText(
-    'Original quality · Supported formats · Images stay in this browser',
-  );
+  await expect(hint).toHaveText('Original quality · Supported formats');
   await expect(hint).not.toContainText('PNG recommended');
+  await expect(
+    page.getByRole('button', { name: 'Your images stay in this browser.' }),
+  ).toBeVisible();
 
   await page.getByRole('button', { name: 'Supported formats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Supported formats' });

@@ -1369,7 +1369,7 @@ export default function App({
                 >
                   Supported formats
                 </button>
-                {!ANDROID_MODE && ' · Images stay in this browser'}
+                {!ANDROID_MODE && phone && ' · Images stay in this browser'}
               </span>
             </div>
             <footer className="landing-footer">
