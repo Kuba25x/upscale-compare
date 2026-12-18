@@ -172,6 +172,7 @@ export default function App({
     | 'upload'
     | 'upload-help'
     | 'upload-privacy'
+    | 'upload-formats'
     | 'metadata'
     | 'share'
     | 'help'
@@ -193,7 +194,8 @@ export default function App({
   }, []);
   const onPhonePopoverChange = android ? trackPhonePopover : undefined;
   const manageHelpOpen = modal === 'upload-help' || modal === 'upload-privacy';
-  const managing = modal === 'upload' || manageHelpOpen;
+  const manageFormatsOpen = modal === 'upload-formats';
+  const managing = modal === 'upload' || manageHelpOpen || manageFormatsOpen;
   const closePrivacy = () => setModal(manageHelpOpen ? 'upload-help' : null);
   const [error, setError] = useState('');
   const [androidImageSource, setAndroidImageSource] = useState<AndroidImageSource>('photos');
@@ -206,12 +208,18 @@ export default function App({
   const uploadList = useRef<HTMLDivElement>(null);
   const addImagesButton = useRef<HTMLButtonElement>(null);
   const phoneHelpButton = useRef<HTMLButtonElement>(null);
+  const manageFormatsButton = useRef<HTMLButtonElement>(null);
   const focusAfterClose = useRef(false);
   const focusAfterRemoval = useRef<number | null>(null);
   const focusAfterHelp = useRef(false);
+  const focusAfterFormats = useRef(false);
   const closeHelp = () => {
     focusAfterHelp.current = Boolean(phoneHelpButton.current);
     setModal(manageHelpOpen ? 'upload' : null);
+  };
+  const closeFormats = () => {
+    focusAfterFormats.current = manageFormatsOpen;
+    setModal(manageFormatsOpen ? 'upload' : null);
   };
   const previousLayout = useRef({ phone, managing });
   useLayoutEffect(() => {
@@ -231,6 +239,10 @@ export default function App({
     if (focusAfterHelp.current && (modal === null || modal === 'upload')) {
       focusAfterHelp.current = false;
       phoneHelpButton.current?.focus({ preventScroll: true });
+    }
+    if (focusAfterFormats.current && modal === 'upload') {
+      focusAfterFormats.current = false;
+      manageFormatsButton.current?.focus({ preventScroll: true });
     }
     if (modal === null && focusAfterClose.current) {
       focusAfterClose.current = false;
@@ -564,6 +576,7 @@ export default function App({
     else if (modal === 'alignment') closeAlignment();
     else if (modal === 'help' || modal === 'upload-help') closeHelp();
     else if (modal === 'upload-privacy') closePrivacy();
+    else if (modal === 'formats' || modal === 'upload-formats') closeFormats();
     else setModal(null);
   });
   useEffect(() => {
@@ -1356,7 +1369,7 @@ export default function App({
                 >
                   Supported formats
                 </button>
-                {!ANDROID_MODE && ' · Images stay in this browser'}
+                {!ANDROID_MODE && phone && ' · Images stay in this browser'}
               </span>
             </div>
             <footer className="landing-footer">
@@ -1451,9 +1464,18 @@ export default function App({
             const manageFooter = (
               <div className="manage-images-footer">
                 <p className="muted small">
+                  Up to {MAX_IMAGES} images ·{' '}
+                  <button
+                    ref={manageFormatsButton}
+                    type="button"
+                    className="text-button landing-formats-link"
+                    onClick={() => setModal('upload-formats')}
+                  >
+                    Supported formats
+                  </button>{' '}
                   {ANDROID_MODE
-                    ? `Up to ${MAX_IMAGES} images · ${SUPPORTED_FORMATS_LIST} · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
-                    : `Up to ${MAX_IMAGES} images · ${SUPPORTED_FORMATS_LIST} · 20 MB per image · 36 MP per image`}
+                    ? '· Provisional 256 MiB per image · 36 MP · 1 GiB per session'
+                    : '· 20 MB per image · 36 MP per image'}
                 </p>
                 {loading && (
                   <p className="muted" role="status">
@@ -1568,6 +1590,9 @@ export default function App({
                             )}
                             <span className="muted">
                               {image.width} × {image.height} · {formatBytes(image.size)}
+                              {image.type.includes('/')
+                                ? ` · ${image.type.split('/')[1].toUpperCase()}`
+                                : ''}
                             </span>
                           </div>
                           <button
@@ -1767,13 +1792,13 @@ export default function App({
             </div>
           </Modal>
         )}
-        {modal === 'formats' && (
+        {(modal === 'formats' || modal === 'upload-formats') && (
           <Modal
             title="Supported formats"
-            onClose={() => setModal(null)}
+            onClose={closeFormats}
             footer={
               <div className="modal-actions">
-                <button className="primary" onClick={() => setModal(null)}>
+                <button className="primary" onClick={closeFormats}>
                   Close
                 </button>
               </div>
