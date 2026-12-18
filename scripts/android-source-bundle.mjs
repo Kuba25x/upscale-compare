@@ -80,7 +80,7 @@ try {
   const metadata = async (name) =>
     JSON.parse(await readFile('node_modules/' + name + '/package.json', 'utf8'));
   const pins = JSON.parse(await readFile('android/upstream-sources.json', 'utf8'));
-  if (pins.schema !== 1 || pins.repositories.length !== 6)
+  if (pins.schema !== 1 || pins.repositories.length !== 11)
     throw new Error('Review upstream source pins');
   const covered = new Set(pins.repositories.flatMap((entry) => Object.keys(entry.packages)));
   const project = JSON.parse(await readFile('package.json', 'utf8'));

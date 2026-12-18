@@ -509,16 +509,20 @@ export default function App({
       savingImages.current = false;
     }
     const keptUrls = new Set(nextImages.map((image) => image.url));
-    for (const image of images) {
-      if ((image.file || image.url.startsWith('blob:')) && !keptUrls.has(image.url))
-        URL.revokeObjectURL(image.url);
-    }
+    const staleUrls = images
+      .filter((image) => (image.file || image.url.startsWith('blob:')) && !keptUrls.has(image.url))
+      .map((image) => image.url);
     currentImages.current = nextImages;
     setImages(nextImages);
     setConfig(nextConfig);
     setMetadata(nextMetadata);
     setAlignmentChoices(nextChoices);
     setPublished(undefined);
+    if (staleUrls.length) {
+      setTimeout(() => {
+        for (const url of staleUrls) URL.revokeObjectURL(url);
+      }, 0);
+    }
   };
   const removeImages = async (index?: number, restoreFocus = true) => {
     if (loading) return false;

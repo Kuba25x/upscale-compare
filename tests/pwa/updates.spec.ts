@@ -149,6 +149,7 @@ for (const fault of ['missing', 'network', 'corrupt']) {
     await expect(page.locator('script[type="module"][src]')).toHaveAttribute('src', script!);
     await page.getByTestId('file-input').setInputFiles([file, imageFile('B.png', 1)]);
     await expect(page.getByTestId('stage')).toBeVisible();
+    await expectSelectedImageLabel(page, 'A', 'Unmodified original');
     expect(await originalBytes(page)).toEqual(Array.from(file.buffer));
   });
 }
