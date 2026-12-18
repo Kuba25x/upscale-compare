@@ -14,10 +14,11 @@ test('landing screen uses Supported formats link and opens Supported formats mod
 }) => {
   await page.goto('/');
   const hint = page.locator('.landing-hint');
-  await expect(hint).toHaveText(
-    'Original quality · Supported formats · Images stay in this browser',
-  );
+  await expect(hint).toHaveText('Original quality · Supported formats');
   await expect(hint).not.toContainText('PNG recommended');
+  await expect(
+    page.getByRole('button', { name: 'Your images stay in this browser.' }),
+  ).toBeVisible();
 
   await page.getByRole('button', { name: 'Supported formats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Supported formats' });
@@ -91,15 +92,41 @@ test('loads AVIF, BMP, TIFF, HEIC, HEIF, JXL with EXIF orientation and restores 
 
   await expect(page.getByTestId('stage')).toBeVisible();
 
-  // Verify Manage Images lists all 9 formats in its hint and shows all 6 loaded images.
+  // Verify Manage Images links to Supported formats and shows all 6 loaded images with format labels.
   await page.getByRole('button', { name: 'Manage Images' }).click();
   const manageDialog = page.getByRole('dialog', { name: 'Your images' });
-  await expect(manageDialog).toContainText('PNG, JPEG, WebP, AVIF, BMP, TIFF, HEIC, HEIF, JXL');
-  await expect(manageDialog.locator('.upload-list-item')).toHaveCount(6);
+  await expect(manageDialog).not.toContainText('PNG, JPEG, WebP');
+  const formatsLink = manageDialog.getByRole('button', { name: 'Supported formats' });
+  await expect(formatsLink).toBeVisible();
+  await formatsLink.click();
+  const formatsDialog = page.getByRole('dialog', { name: 'Supported formats' });
+  await expect(formatsDialog).toBeVisible();
+  await expect(formatsDialog.locator('.format-chip')).toHaveText([
+    'PNG',
+    'JPEG',
+    'WebP',
+    'AVIF',
+    'BMP',
+    'TIFF',
+    'HEIC',
+    'HEIF',
+    'JXL',
+  ]);
+  await formatsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect(formatsDialog).toHaveCount(0);
+  await expect(manageDialog).toBeVisible();
+  await expect(formatsLink).toBeFocused();
+
+  const items = manageDialog.locator('.upload-list-item');
+  await expect(items).toHaveCount(6);
+  await expect(items.nth(0).locator('.muted')).toContainText('64 × 48 · 0.0 MB · AVIF');
+  await expect(items.nth(1).locator('.muted')).toContainText('64 × 48 · 0.0 MB · BMP');
+  await expect(items.nth(2).locator('.muted')).toContainText('64 × 48 · 0.0 MB · TIFF');
   // Rotated HEIC (stored 64x48 with 90 CW irot + EXIF 6) must display as 48 x 64.
-  await expect(manageDialog.locator('.upload-list-item').nth(3)).toContainText('48 × 64');
+  await expect(items.nth(3).locator('.muted')).toContainText('48 × 64 · 0.0 MB · HEIC');
+  await expect(items.nth(4).locator('.muted')).toContainText('64 × 48 · 0.0 MB · HEIF');
   // JXL must display as 64 x 48.
-  await expect(manageDialog.locator('.upload-list-item').nth(5)).toContainText('64 × 48');
+  await expect(items.nth(5).locator('.muted')).toContainText('64 × 48 · 0.0 MB · JXL');
   await manageDialog.getByRole('button', { name: 'Close dialog' }).click();
 
   // Switch Slot A to Phone Rotated.heic (48x64 vs 64x48 BMP triggers mismatch modal once).
