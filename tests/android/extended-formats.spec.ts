@@ -101,10 +101,24 @@ test.describe('Android extended image formats and Supported formats modal', () =
       )
       .toEqual([true, 64, 48, true]);
 
-    // Manage Images shows the updated format list and renders fallback blob thumbnails for JXL & TIFF.
+    // Manage Images links to Supported formats, shows card format labels, and renders fallback blob thumbnails.
     await page.getByRole('button', { name: 'Manage Images' }).click();
     const manageDialog = page.getByRole('dialog', { name: 'Your images' });
-    await expect(manageDialog).toContainText('PNG, JPEG, WebP, AVIF, BMP, TIFF, HEIC, HEIF, JXL');
+    await expect(manageDialog).not.toContainText('PNG, JPEG, WebP');
+    const formatsLink = manageDialog.getByRole('button', { name: 'Supported formats' });
+    await expect(formatsLink).toBeVisible();
+    await formatsLink.click();
+    const formatsDialog = page.getByRole('dialog', { name: 'Supported formats' });
+    await expect(formatsDialog).toBeVisible();
+    await expect(formatsDialog).toContainText('Up to 256 MiB per image · 1 GiB per session');
+    await formatsDialog.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(formatsDialog).toHaveCount(0);
+    await expect(manageDialog).toBeVisible();
+
+    const items = manageDialog.locator('.upload-list-item');
+    await expect(items.nth(0).locator('.muted')).toContainText('48 × 64 · 0.0 MB · HEIC');
+    await expect(items.nth(1).locator('.muted')).toContainText('64 × 48 · 0.0 MB · JXL');
+    await expect(items.nth(2).locator('.muted')).toContainText('64 × 48 · 0.0 MB · TIFF');
     await expect
       .poll(() =>
         manageDialog
