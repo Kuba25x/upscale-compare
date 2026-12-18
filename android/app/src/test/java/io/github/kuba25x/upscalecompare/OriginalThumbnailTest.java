@@ -132,6 +132,29 @@ public class OriginalThumbnailTest {
   }
 
   @Test
+  public void bmpPreviewDecodesWithoutChangingSourceBytes() throws Exception {
+    File fixture = new File("../../tests/fixtures/pattern.bmp");
+    File original = folder.newFile("pattern.bmp");
+    byte[] before = Files.readAllBytes(fixture.toPath());
+    Files.write(original.toPath(), before);
+    Bitmap preview = thumbnail(original);
+    assertEquals(64, preview.getWidth());
+    assertEquals(48, preview.getHeight());
+    preview.recycle();
+    assertArrayEquals(before, Files.readAllBytes(original.toPath()));
+  }
+
+  @Test
+  public void tiffAndJxlReturnNullNativeThumbnailCleanly() throws Exception {
+    for (String name : new String[] {"pattern.tiff", "pattern.jxl"}) {
+      File fixture = new File("../../tests/fixtures", name);
+      File original = folder.newFile(name);
+      Files.write(original.toPath(), Files.readAllBytes(fixture.toPath()));
+      assertNull("Expected null native thumbnail for " + name, OriginalThumbnail.create(original));
+    }
+  }
+
+  @Test
   public void invalidImageCannotProduceATinyPreview() throws Exception {
     File original = folder.newFile();
     assertThrows(IOException.class, () -> OriginalThumbnail.create(original));

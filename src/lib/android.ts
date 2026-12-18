@@ -2,18 +2,21 @@ import { Capacitor, registerPlugin } from '@capacitor/core';
 import { z } from 'zod';
 import {
   MAX_IMAGES,
+  SUPPORTED_IMAGE_MIME_TYPES,
   alignmentChoicesSchema,
   localConfigSchema,
   metadataSchema,
   imageMetadataSchema,
   type LocalImage,
 } from '../../shared/model';
+import { requiresLazyDecoder } from './image-formats';
+import { createDisplayUrlFromRemoteBytes, supportsNativeAvif } from './images';
 
 const originalSchema = z
   .object({
     id: z.string().uuid(),
     name: z.string(),
-    type: z.enum(['image/png', 'image/jpeg', 'image/webp']),
+    type: z.enum(SUPPORTED_IMAGE_MIME_TYPES),
     width: z.number().int().positive().max(16384),
     height: z.number().int().positive().max(16384),
     size: z
@@ -59,13 +62,19 @@ const Originals = registerPlugin<{
   discard(options: { ids: string[] }): Promise<void>;
 }>('Originals');
 
-function materialize(
+async function materialize(
   image: z.infer<typeof imageSchema>,
   paths: Record<string, string>,
-): AndroidImage {
+): Promise<AndroidImage> {
   if (!paths[image.id])
     throw new Error('A stored original is unavailable. Import the images again.');
-  return { ...image, url: Capacitor.convertFileSrc(paths[image.id]) };
+  const nativeUrl = Capacitor.convertFileSrc(paths[image.id]);
+  const needsDecode =
+    requiresLazyDecoder(image.type) ||
+    (image.type === 'image/avif' && !(await supportsNativeAvif()));
+  if (!needsDecode) return { ...image, url: nativeUrl };
+  const decoded = await createDisplayUrlFromRemoteBytes(nativeUrl, image.type);
+  return { ...image, url: decoded.url, width: decoded.width, height: decoded.height };
 }
 export async function pickOriginals(
   limit: number,
@@ -74,6 +83,7 @@ export async function pickOriginals(
 ): Promise<AndroidImage[]> {
   const { images } = await Originals.pick({ limit, minimum, source });
   if (!images.length) return [];
+  const materialized: AndroidImage[] = [];
   try {
     if (images.length < minimum || images.length > limit) {
       const range =
@@ -86,17 +96,23 @@ export async function pickOriginals(
     }
     const checked = images.map((image) => originalSchema.parse(image));
     const { paths } = await Originals.paths({ ids: checked.map((i) => i.id) });
-    return checked.map((i) =>
-      materialize(
-        {
-          ...i,
-          label: i.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot',
-          metadata: { technology: '', preset: '', renderingResolution: '' },
-        },
-        paths,
-      ),
-    );
+    for (const item of checked) {
+      materialized.push(
+        await materialize(
+          {
+            ...item,
+            label: item.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot',
+            metadata: { technology: '', preset: '', renderingResolution: '' },
+          },
+          paths,
+        ),
+      );
+    }
+    return materialized;
   } catch (error) {
+    for (const item of materialized) {
+      if (item.url.startsWith('blob:')) URL.revokeObjectURL(item.url);
+    }
     await Originals.discard({ ids: images.map((i) => i.id) });
     throw error;
   }
@@ -106,7 +122,18 @@ async function restoreOnce() {
   const { session, paths } = await Originals.restore();
   if (session === null) return null;
   const checked = sessionSchema.parse(session);
-  return { ...checked, images: checked.images.map((i) => materialize(i, paths)) };
+  const restored: AndroidImage[] = [];
+  try {
+    for (const item of checked.images) {
+      restored.push(await materialize(item, paths));
+    }
+    return { ...checked, images: restored };
+  } catch (error) {
+    for (const item of restored) {
+      if (item.url.startsWith('blob:')) URL.revokeObjectURL(item.url);
+    }
+    throw error;
+  }
 }
 export const restoreAndroidSession = () => (restorePromise ??= restoreOnce());
 export async function loadAndroidThumbnail(id: string): Promise<string | undefined> {

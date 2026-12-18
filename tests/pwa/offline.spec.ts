@@ -151,7 +151,7 @@ test('only the shell entry points work offline; API, tokens, share paths and for
     const path = new URL(url).pathname;
     expect(path.startsWith(new URL(baseURL!).pathname)).toBeTruthy();
     expect(path).toMatch(
-      /(?:index\.html|assets\/[^/]+\.(?:js|css)|icons\/[^/]+\.png|favicon\.svg|third-party-licenses\.txt|manifest\.webmanifest)$/,
+      /(?:index\.html|assets\/[^/]+\.(?:js|css|wasm)|icons\/[^/]+\.png|favicon\.svg|third-party-licenses\.txt|manifest\.webmanifest)$/,
     );
   }
   await page.evaluate(async () => {

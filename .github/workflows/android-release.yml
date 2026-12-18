@@ -77,7 +77,7 @@ jobs:
       - run: npm ci
       - name: Check release preparation formatting and whitespace
         run: |
-          npx prettier --check scripts/android-*.mjs scripts/capture-readme.mjs tests/release/*.mjs README.md docs/ANDROID*.md docs/DEVELOPMENT.md docs/SCREENSHOTS.md .github/workflows/android-release.yml package.json PROGRESS.md android/upstream-sources.json tests/shared/web-presentation.ts
+          npx prettier --check scripts/android-*.mjs scripts/capture-readme.mjs tests/release/*.mjs README.md docs/ANDROID*.md docs/DEVELOPMENT.md docs/SCREENSHOTS.md .github/workflows/android-release.yml package.json android/upstream-sources.json tests/shared/web-presentation.ts
           git diff --check
       - name: Test release validation policy
         run: node --test tests/release/*.test.mjs

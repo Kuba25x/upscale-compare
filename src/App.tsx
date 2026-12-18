@@ -24,9 +24,13 @@ import {
   X,
 } from 'lucide-react';
 import {
+  MAX_DIMENSION,
+  MAX_FILE_BYTES,
   MAX_IMAGES,
+  MAX_PIXELS,
   MAX_SIDE_PANES,
   MIN_SIDE_PANES,
+  SUPPORTED_IMAGE_FORMAT_NAMES,
   emptyMetadata,
   slotLabel,
   type AlignmentChoices,
@@ -37,6 +41,7 @@ import {
 } from '../shared/model';
 import { API_URL, fetchComparison, publicImageUrl } from './lib/api';
 import { ANDROID_MODE, DEMO_MODE, SHARING_UNAVAILABLE_MESSAGE } from './lib/config';
+import { FILE_INPUT_ACCEPT, SUPPORTED_FORMATS_LIST } from './lib/image-formats';
 import { formatBytes, loadImage } from './lib/images';
 import { webCommitLabel } from './lib/release-label';
 import { Viewer, type FullscreenControl } from './components/Viewer';
@@ -108,22 +113,24 @@ const ANDROID_IMAGE_SOURCES: { value: AndroidImageSource; label: string }[] = [
 function AndroidThumbnail({
   id,
   load,
+  fallbackUrl,
 }: {
   id: string;
   load: AndroidServices['loadAndroidThumbnail'];
+  fallbackUrl?: string;
 }) {
   const [src, setSrc] = useState<string>();
   useEffect(() => {
     let active = true;
     void load(id)
       .then((dataUrl) => {
-        if (active) setSrc(dataUrl);
+        if (active) setSrc(dataUrl ?? fallbackUrl);
       })
       .catch(() => {});
     return () => {
       active = false;
     };
-  }, [id, load]);
+  }, [id, load, fallbackUrl]);
   return <img src={src} alt="" />;
 }
 
@@ -169,6 +176,7 @@ export default function App({
     | 'share'
     | 'help'
     | 'privacy'
+    | 'formats'
     | 'recovery'
     | 'alignment'
     | null
@@ -410,7 +418,8 @@ export default function App({
     window.addEventListener('hashchange', hashChange);
     return () => {
       window.removeEventListener('hashchange', hashChange);
-      for (const image of currentImages.current) if (image.file) URL.revokeObjectURL(image.url);
+      for (const image of currentImages.current)
+        if (image.file || image.url.startsWith('blob:')) URL.revokeObjectURL(image.url);
     };
   }, []);
   useEffect(() => {
@@ -441,7 +450,7 @@ export default function App({
         );
         if (!active) return;
         currentImages.current.forEach((image) => {
-          if (image.file) URL.revokeObjectURL(image.url);
+          if (image.file || image.url.startsWith('blob:')) URL.revokeObjectURL(image.url);
         });
         setImages(loaded);
         setMetadata(comparison.metadata);
@@ -500,15 +509,20 @@ export default function App({
       savingImages.current = false;
     }
     const keptUrls = new Set(nextImages.map((image) => image.url));
-    for (const image of images) {
-      if (image.file && !keptUrls.has(image.url)) URL.revokeObjectURL(image.url);
-    }
+    const staleUrls = images
+      .filter((image) => (image.file || image.url.startsWith('blob:')) && !keptUrls.has(image.url))
+      .map((image) => image.url);
     currentImages.current = nextImages;
     setImages(nextImages);
     setConfig(nextConfig);
     setMetadata(nextMetadata);
     setAlignmentChoices(nextChoices);
     setPublished(undefined);
+    if (staleUrls.length) {
+      setTimeout(() => {
+        for (const url of staleUrls) URL.revokeObjectURL(url);
+      }, 0);
+    }
   };
   const removeImages = async (index?: number, restoreFocus = true) => {
     if (loading) return false;
@@ -616,7 +630,12 @@ export default function App({
         ? 1
         : MAX_IMAGES - images.length;
     if (files.length > maximum) {
-      if (android) await android.discardOriginals(files as LocalImage[]);
+      if (android) {
+        (files as LocalImage[]).forEach((image) => {
+          if (image.url.startsWith('blob:')) URL.revokeObjectURL(image.url);
+        });
+        await android.discardOriginals(files as LocalImage[]);
+      }
       setError(
         replacingAll
           ? `Select up to ${MAX_IMAGES} images.`
@@ -694,8 +713,12 @@ export default function App({
       }
       if (readOnly) setModal(null);
     } catch (reason) {
-      if (android) await android.discardOriginals(loaded);
-      else loaded.forEach((image) => URL.revokeObjectURL(image.url));
+      if (android) {
+        loaded.forEach((image) => {
+          if (image.url.startsWith('blob:')) URL.revokeObjectURL(image.url);
+        });
+        await android.discardOriginals(loaded);
+      } else loaded.forEach((image) => URL.revokeObjectURL(image.url));
       setError((reason as Error).message);
     } finally {
       if (!android) setLoading(false);
@@ -925,7 +948,7 @@ export default function App({
           type="file"
           disabled={ANDROID_MODE}
           tabIndex={-1}
-          accept="image/png,image/jpeg,image/webp"
+          accept={FILE_INPUT_ACCEPT}
           multiple
           ref={fileInput}
           data-testid="file-input"
@@ -1325,9 +1348,15 @@ export default function App({
                 )}
               </p>
               <span className="landing-hint">
-                {ANDROID_MODE
-                  ? 'PNG recommended · Original quality'
-                  : 'PNG recommended · Original quality · Images stay in this browser'}
+                Original quality ·{' '}
+                <button
+                  type="button"
+                  className="text-button landing-formats-link"
+                  onClick={() => setModal('formats')}
+                >
+                  Supported formats
+                </button>
+                {!ANDROID_MODE && ' · Images stay in this browser'}
               </span>
             </div>
             <footer className="landing-footer">
@@ -1391,7 +1420,7 @@ export default function App({
             <p>
               {(hasImages || managing) && !readOnly
                 ? `Add images to this comparison · Up to ${MAX_IMAGES} total`
-                : `Up to ${MAX_IMAGES} images · PNG, JPEG, or WebP`}
+                : `Up to ${MAX_IMAGES} images · ${SUPPORTED_FORMATS_LIST}`}
             </p>
           </div>
         )}
@@ -1423,8 +1452,8 @@ export default function App({
               <div className="manage-images-footer">
                 <p className="muted small">
                   {ANDROID_MODE
-                    ? `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
-                    : `Up to ${MAX_IMAGES} images · PNG, JPEG, WebP · 20 MB per image · 36 MP per image`}
+                    ? `Up to ${MAX_IMAGES} images · ${SUPPORTED_FORMATS_LIST} · Provisional 256 MiB per image · 36 MP · 1 GiB per session`
+                    : `Up to ${MAX_IMAGES} images · ${SUPPORTED_FORMATS_LIST} · 20 MB per image · 36 MP per image`}
                 </p>
                 {loading && (
                   <p className="muted" role="status">
@@ -1526,6 +1555,7 @@ export default function App({
                             <AndroidThumbnail
                               id={(image as AndroidImage).id}
                               load={android.loadAndroidThumbnail}
+                              fallbackUrl={image.url.startsWith('blob:') ? image.url : undefined}
                             />
                           ) : (
                             <img src={image.url} alt="" />
@@ -1734,6 +1764,54 @@ export default function App({
                   </p>
                 </>
               ) : null}
+            </div>
+          </Modal>
+        )}
+        {modal === 'formats' && (
+          <Modal
+            title="Supported formats"
+            onClose={() => setModal(null)}
+            footer={
+              <div className="modal-actions">
+                <button className="primary" onClick={() => setModal(null)}>
+                  Close
+                </button>
+              </div>
+            }
+          >
+            <div className="formats-modal">
+              <h3>Image formats</h3>
+              <ul className="format-chips" aria-label="Supported image formats">
+                {SUPPORTED_IMAGE_FORMAT_NAMES.map((format) => (
+                  <li className="format-chip" key={format}>
+                    {format}
+                  </li>
+                ))}
+              </ul>
+              <h3>Limits</h3>
+              <dl className="formats-limits">
+                <dt>Comparison</dt>
+                <dd>Up to {MAX_IMAGES} images</dd>
+                <dt>File size</dt>
+                <dd>
+                  {ANDROID_MODE
+                    ? 'Up to 256 MiB per image · 1 GiB per session'
+                    : `Up to ${Math.round(MAX_FILE_BYTES / (1024 * 1024))} MB per image`}
+                </dd>
+                <dt>Resolution</dt>
+                <dd>
+                  Up to {Math.round(MAX_PIXELS / 1_000_000)} MP ·{' '}
+                  {MAX_DIMENSION.toLocaleString('en-US')} px per side
+                </dd>
+              </dl>
+              <h3>Original files &amp; decoding</h3>
+              <p>
+                Source files are kept read-only and are never modified or recompressed. PNG, JPEG,
+                WebP, AVIF, and BMP use fast native decoding where supported; TIFF, HEIC, HEIF, and
+                JXL are decoded locally on demand with EXIF orientation applied for 1:1 pixel
+                inspection. PNG is recommended for lossless comparisons. Browser color management
+                may affect displayed colors; HDR inspection is not supported.
+              </p>
             </div>
           </Modal>
         )}

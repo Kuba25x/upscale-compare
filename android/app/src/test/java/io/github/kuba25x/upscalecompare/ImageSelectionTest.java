@@ -62,7 +62,7 @@ public class ImageSelectionTest {
     assertTrue(intent.getBooleanExtra(Intent.EXTRA_LOCAL_ONLY, false));
     assertEquals(multiple, intent.getBooleanExtra(Intent.EXTRA_ALLOW_MULTIPLE, false));
     assertArrayEquals(
-        new String[] {"image/png", "image/jpeg", "image/webp"},
+        OriginalFormat.SUPPORTED_SAF_MIME_TYPES,
         intent.getStringArrayExtra(Intent.EXTRA_MIME_TYPES));
   }
 

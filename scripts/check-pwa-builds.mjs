@@ -127,9 +127,10 @@ async function verifyWeb(output, base) {
     const map = JSON.parse(await read(file));
     assertNoRuntimePicomatch(map.sources);
   }
-  const appAssets = files.filter((file) => /^assets\/.*\.(js|css)$/.test(file));
+  const appAssets = files.filter((file) => /^assets\/.*\.(js|css|wasm)$/.test(file));
   assert.ok(appAssets.some((file) => file.endsWith('.js')));
   assert.ok(appAssets.some((file) => file.endsWith('.css')));
+  assert.ok(appAssets.some((file) => file.endsWith('.wasm')));
   const expected = [
     'index.html',
     'manifest.webmanifest',

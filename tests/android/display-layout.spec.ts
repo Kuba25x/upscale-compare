@@ -127,7 +127,7 @@ test('landing centers the complete brand within Android safe padding through rot
   await expect(page.getByRole('button', { name: 'Your images stay on this device.' })).toHaveCount(
     0,
   );
-  await expect(page.locator('.landing-hint')).toHaveText('PNG recommended · Original quality');
+  await expect(page.locator('.landing-hint')).toHaveText('Original quality · Supported formats');
   const [browseBox, hintBox, helpBox, licenseBox] = await Promise.all([
     page.getByRole('button', { name: 'Browse files instead' }).boundingBox(),
     page.locator('.landing-hint').boundingBox(),

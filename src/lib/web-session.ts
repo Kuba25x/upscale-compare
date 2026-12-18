@@ -11,6 +11,8 @@ import {
   type Metadata,
 } from '../../shared/model';
 import { normalizeSideSlots } from './alignment';
+import { normalizeDeclaredMime, requiresLazyDecoder } from './image-formats';
+import { createDisplayUrlForFile, supportsNativeAvif } from './images';
 
 const sessionSchema = z
   .object({
@@ -123,18 +125,40 @@ export function createWebSessionStore() {
           : original?.bytes instanceof ArrayBuffer
             ? new File([original.bytes], name, { type, lastModified: original.lastModified })
             : undefined;
-      if (!file || file.size !== size || file.name !== name || file.type !== type)
+      if (
+        !file ||
+        file.size !== size ||
+        file.name !== name ||
+        (file.type !== type && file.type !== '')
+      )
         throw new Error('A saved original is unavailable. Import the images again.');
       return file;
     });
-    return {
-      ...session,
-      config: normalizeSideSlots(session.config, session.images.length),
-      images: session.images.map((image, index) => {
-        const file = selectedFiles[index];
-        return { ...image, file, url: URL.createObjectURL(file) };
-      }),
-    };
+    const createdUrls: string[] = [];
+    try {
+      const restoredImages = await Promise.all(
+        session.images.map(async (image, index) => {
+          const file = selectedFiles[index];
+          const mime = normalizeDeclaredMime(image.type, image.name);
+          const needsDecode =
+            mime !== null &&
+            (requiresLazyDecoder(mime) || (mime === 'image/avif' && !(await supportsNativeAvif())));
+          const url = needsDecode
+            ? (await createDisplayUrlForFile(file, mime)).url
+            : URL.createObjectURL(file);
+          createdUrls.push(url);
+          return { ...image, file, url };
+        }),
+      );
+      return {
+        ...session,
+        config: normalizeSideSlots(session.config, session.images.length),
+        images: restoredImages,
+      };
+    } catch (error) {
+      for (const url of createdUrls) URL.revokeObjectURL(url);
+      throw error;
+    }
   }
 
   function save(snapshot: LocalSession, clear = false): Promise<void> {
