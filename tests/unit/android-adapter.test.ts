@@ -157,7 +157,7 @@ it('rejects out-of-range returned images and unsupported formats without saving 
   });
   await expect(pickOriginals(10, 1)).rejects.toThrow('up to 10');
   expect(native.discard).toHaveBeenCalledOnce();
-  native.pick.mockResolvedValue({ images: [{ ...original, type: 'image/heic' }] });
+  native.pick.mockResolvedValue({ images: [{ ...original, type: 'image/gif' }] });
   await expect(pickOriginals(1, 1)).rejects.toThrow();
   expect(native.paths).not.toHaveBeenCalled();
   expect(native.save).not.toHaveBeenCalled();

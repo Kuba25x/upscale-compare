@@ -43,7 +43,7 @@ final class ImageSelection {
     return new Intent(Intent.ACTION_OPEN_DOCUMENT)
         .addCategory(Intent.CATEGORY_OPENABLE)
         .setType("image/*")
-        .putExtra(Intent.EXTRA_MIME_TYPES, new String[] {"image/png", "image/jpeg", "image/webp"})
+        .putExtra(Intent.EXTRA_MIME_TYPES, OriginalFormat.SUPPORTED_SAF_MIME_TYPES)
         .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, limit > 1)
         .putExtra(Intent.EXTRA_LOCAL_ONLY, true)
         .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);

@@ -11,6 +11,29 @@ export const MAX_DIMENSION = 16384;
 export const MAX_PIXELS = 36_000_000;
 export const MIN_ZOOM = 0.025;
 export const MAX_ZOOM = 16;
+export const SUPPORTED_IMAGE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/avif',
+  'image/bmp',
+  'image/tiff',
+  'image/heic',
+  'image/heif',
+  'image/jxl',
+] as const;
+export type SupportedImageMime = (typeof SUPPORTED_IMAGE_MIME_TYPES)[number];
+export const SUPPORTED_IMAGE_FORMAT_NAMES = [
+  'PNG',
+  'JPEG',
+  'WebP',
+  'AVIF',
+  'BMP',
+  'TIFF',
+  'HEIC',
+  'HEIF',
+  'JXL',
+] as const;
 export const textField = (max: number) =>
   z
     .string()

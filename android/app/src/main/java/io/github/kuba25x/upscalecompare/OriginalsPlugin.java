@@ -4,7 +4,6 @@ import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Intent;
 import android.database.Cursor;
-import android.graphics.BitmapFactory;
 import android.net.Uri;
 import android.provider.OpenableColumns;
 import android.util.AtomicFile;
@@ -379,18 +378,15 @@ public class OriginalsPlugin extends Plugin {
           throw new IOException("File exceeds the provisional 256 MiB limit.");
       }
     }
-    BitmapFactory.Options bounds = new BitmapFactory.Options();
-    bounds.inJustDecodeBounds = true;
+    String initialMime;
     try (InputStream in = getContext().getContentResolver().openInputStream(uri)) {
       if (in == null)
         throw new IOException(
             "The selected image is unavailable. Cloud items need network access until copied"
                 + " locally.");
-      BitmapFactory.decodeStream(in, null, bounds);
+      initialMime = OriginalFormat.detectMime(in);
     }
-    OriginalPolicy.dimensions(bounds.outWidth, bounds.outHeight);
-    if (!Arrays.asList("image/png", "image/jpeg", "image/webp").contains(bounds.outMimeType))
-      throw new IOException("Choose PNG, JPEG, or WebP images.");
+    if (initialMime == null) throw new IOException(OriginalFormat.UNSUPPORTED_FORMAT_MESSAGE);
     File file = original(id);
     OriginalPolicy.Copy copied;
     try (InputStream in = getContext().getContentResolver().openInputStream(uri);
@@ -408,24 +404,15 @@ public class OriginalsPlugin extends Plugin {
       out.getFD().sync();
     }
     // The provider may change between reads. Validate the actual private copy too.
-    BitmapFactory.Options actual = new BitmapFactory.Options();
-    actual.inJustDecodeBounds = true;
-    BitmapFactory.decodeFile(file.getPath(), actual);
-    OriginalPolicy.dimensions(actual.outWidth, actual.outHeight);
-    if (actual.outWidth != bounds.outWidth
-        || actual.outHeight != bounds.outHeight
-        || !Objects.equals(actual.outMimeType, bounds.outMimeType))
+    OriginalFormat.Probe actual = OriginalFormat.inspectFile(file);
+    if (!Objects.equals(actual.mimeType(), initialMime))
       throw new IOException("The source changed during import.");
-    int orientation =
-        new androidx.exifinterface.media.ExifInterface(file.getPath())
-            .getAttributeInt(androidx.exifinterface.media.ExifInterface.TAG_ORIENTATION, 1);
-    boolean rotated = orientation >= 5 && orientation <= 8;
     return new JSONObject()
         .put("id", id)
         .put("name", name.substring(0, Math.min(name.length(), 240)))
-        .put("type", actual.outMimeType)
-        .put("width", rotated ? actual.outHeight : actual.outWidth)
-        .put("height", rotated ? actual.outWidth : actual.outHeight)
+        .put("type", actual.mimeType())
+        .put("width", actual.width())
+        .put("height", actual.height())
         .put("size", copied.size())
         .put("sha256", copied.sha256());
   }

@@ -189,7 +189,7 @@ public class OriginalsUriImportTest {
 
   @Test
   public void unsupportedFormatAndCloudFailureRollBackPartialCopies() throws Exception {
-    assertTrue(pick("valid", "gif").error.contains("PNG, JPEG, or WebP"));
+    assertTrue(pick("valid", "gif").error.contains(OriginalFormat.UNSUPPORTED_FORMAT_MESSAGE));
     assertEquals(2, root.listFiles().length);
     assertNotNull(pick("valid", "offline").error);
     assertEquals(2, root.listFiles().length);

@@ -49,7 +49,7 @@ export function webPwaPlugins(): Plugin[] {
     workbox: {
       cacheId: 'upscale-compare',
       globPatterns: [
-        '**/*.{js,css,html}',
+        '**/*.{js,css,html,wasm}',
         'icons/*.png',
         'favicon.svg',
         'third-party-licenses.txt',
@@ -136,7 +136,7 @@ export function webPwaPlugins(): Plugin[] {
             'third-party-licenses.txt',
             ...pwaIcons.map((icon) => icon.src),
             appleTouchIcon,
-            ...Object.keys(bundle).filter((file) => /^assets\/.*\.(js|css)$/.test(file)),
+            ...Object.keys(bundle).filter((file) => /^assets\/.*\.(js|css|wasm)$/.test(file)),
           ]),
         ]
           .sort()

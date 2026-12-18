@@ -147,6 +147,7 @@ export async function installAndroidBridge(
             win.thumbnailCalls ??= [];
             win.thumbnailCalls.push(args.id);
             if (win.failThumbnail === args.id) throw new Error('Preview unavailable');
+            if (win.missingThumbnails?.includes(args.id)) return {};
             return { dataUrl: thumbnails[originals.findIndex((image) => image.id === args.id)] };
           }
           if (method === 'save') {

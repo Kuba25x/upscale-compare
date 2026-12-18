@@ -20,6 +20,11 @@ export async function runtimeNotices(includeWorkbox = false) {
     'scheduler',
     'lucide-react',
     'zod',
+    'utif2',
+    'pako',
+    'libheif-js',
+    '@jsquash/jxl',
+    'wasm-feature-detect',
     ...(includeWorkbox ? workboxRuntimePackages : []),
   ]) {
     const directory = dirname(require.resolve(`${name}/package.json`));
