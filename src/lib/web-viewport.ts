@@ -46,6 +46,7 @@ export function useWebViewport() {
     mobile: false,
     desktop: false,
     desktopMultiPane: false,
+    installed: false,
     installedLandscape: false,
     installedFullscreen: false,
   });
@@ -133,6 +134,7 @@ export function useWebViewport() {
         mobile: mobileWebControls(input.matches, width),
         desktop,
         desktopMultiPane: desktopMultiPaneLayout(desktop, width),
+        installed,
         installedLandscape: installed && input.matches && landscape,
         installedFullscreen,
       };

@@ -11,6 +11,7 @@ export default function WebApp() {
     mobile,
     desktop,
     desktopMultiPane,
+    installed,
     installedLandscape,
     installedFullscreen,
   } = useWebViewport();
@@ -20,6 +21,7 @@ export default function WebApp() {
     <App
       desktopImageControls={desktop}
       desktopMultiPane={desktopMultiPane}
+      installedPwa={installed}
       className={installedFullscreen ? 'installed-fullscreen' : ''}
       installedAndroidFullscreen={installedFullscreen && /\bAndroid\b/i.test(navigator.userAgent)}
       minimalistExitLabel={installedFullscreen ? 'Show controls' : undefined}

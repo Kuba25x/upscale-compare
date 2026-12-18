@@ -12,6 +12,8 @@ import {
   Check,
   ChevronDown,
   Columns2,
+  Download,
+  ExternalLink,
   Github,
   ImagePlus,
   LoaderCircle,
@@ -87,6 +89,7 @@ import {
 } from './lib/comparison-presentation';
 
 const SOURCE = 'https://github.com/Kuba25x/upscale-compare';
+const WINDOWS_RELEASES_URL = `${SOURCE}/releases?q=Windows`;
 // Keep browser coverage of the existing publication flow on disposable loopback fixtures.
 const loopbackHosts = ['localhost', '127.0.0.1'];
 const localSharingTest =
@@ -145,6 +148,7 @@ interface AppProps {
   displayError?: { message: string };
   desktopImageControls?: boolean;
   desktopMultiPane?: boolean;
+  installedPwa?: boolean;
   observePortraitImagePanel?: (panel: HTMLDivElement) => (() => void) | undefined;
 }
 export default function App({
@@ -158,6 +162,7 @@ export default function App({
   displayError,
   desktopImageControls = false,
   desktopMultiPane = false,
+  installedPwa = false,
   observePortraitImagePanel,
 }: AppProps = {}) {
   const [images, setImages] = useState<LocalImage[]>([]);
@@ -177,6 +182,7 @@ export default function App({
     | 'help'
     | 'privacy'
     | 'formats'
+    | 'windows'
     | 'recovery'
     | 'alignment'
     | null
@@ -246,6 +252,9 @@ export default function App({
   const minimalist = presentation.minimalist;
   const compactLayout = presentation.compact;
   const multiPaneAllowed = Boolean(!ANDROID_MODE && desktopMultiPane && !phone && !compactLayout);
+  const showWindowsDownload = Boolean(
+    !ANDROID_MODE && desktopImageControls && !phone && !compactLayout,
+  );
   const [imagePanelOpen, setImagePanelOpen] = useState(false);
   const imagePanel = useRef<HTMLDivElement>(null);
   const imagePanelToggle = useRef<HTMLButtonElement>(null);
@@ -1061,6 +1070,16 @@ export default function App({
                   </button>
                 )}
                 {!compactWeb && shareControl}
+                {showWindowsDownload && (
+                  <button
+                    type="button"
+                    className="windows-download-button"
+                    onClick={() => setModal('windows')}
+                  >
+                    <Download size={16} aria-hidden="true" />
+                    <span>Download for Windows</span>
+                  </button>
+                )}
                 <button
                   ref={manageTrigger}
                   className="primary"
@@ -1812,6 +1831,68 @@ export default function App({
                 inspection. PNG is recommended for lossless comparisons. Browser color management
                 may affect displayed colors; HDR inspection is not supported.
               </p>
+            </div>
+          </Modal>
+        )}
+        {modal === 'windows' && showWindowsDownload && (
+          <Modal
+            title="Download for Windows"
+            onClose={() => setModal(null)}
+            footer={
+              <div className="modal-actions">
+                <button type="button" onClick={() => setModal(null)}>
+                  Close
+                </button>
+                <a
+                  className="button-link primary"
+                  href={WINDOWS_RELEASES_URL}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                >
+                  <span>Open Windows Releases</span>
+                  <ExternalLink size={15} aria-hidden="true" />
+                </a>
+              </div>
+            }
+          >
+            <div className="windows-modal">
+              <p className="muted">
+                A native Rust desktop edition for Windows 10/11 (x64), built for demanding local
+                comparisons without WebView or Electron overhead.
+              </p>
+              <ul className="windows-highlights">
+                <li>
+                  <b>Single portable .exe</b> — no installation or background services required.
+                </li>
+                <li>
+                  <b>Higher limits</b> — open larger files and high-resolution captures up to 64 MP.
+                </li>
+                <li>
+                  <b>HDR .jxr &amp; faster native decoding</b> — built-in HDR-to-SDR tone mapping
+                  for .jxr plus faster native decoding for HEIC, TIFF, and JXL.
+                </li>
+                <li>
+                  <b>Local .json Export / Import</b> — save and reopen comparison sessions on disk.
+                </li>
+                <li>
+                  <b>High-refresh-rate rendering</b> — Direct3D 12 &amp; DirectComposition for
+                  smooth panning and zooming.
+                </li>
+              </ul>
+              <div className="windows-smartscreen-note">
+                <p>
+                  <b>Windows SmartScreen notice:</b> Releases are free, open-source builds created
+                  automatically by GitHub Actions without a paid signing certificate. If Windows
+                  shows a SmartScreen warning, choose <b>More info → Run anyway</b>, or verify the
+                  file against <code>SHA256SUMS</code> on the release page.
+                </p>
+              </div>
+              {!installedPwa && (
+                <p className="muted small windows-pwa-note">
+                  Prefer staying in the browser? You can also install Upscale Compare as an
+                  offline-ready app (PWA) from your browser&apos;s address bar.
+                </p>
+              )}
             </div>
           </Modal>
         )}

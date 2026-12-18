@@ -41,7 +41,8 @@ textarea,
 .alignment-options label {
   -webkit-tap-highlight-color: transparent;
 }
-button {
+button,
+.button-link {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -55,13 +56,16 @@ button {
   cursor: pointer;
   font-weight: 550;
   white-space: nowrap;
+  text-decoration: none;
   transition:
     background 0.12s,
     border-color 0.12s;
 }
-button:hover:not(:disabled) {
+button:hover:not(:disabled),
+.button-link:hover {
   background: #2b2e36;
   border-color: #484d58;
+  text-decoration: none;
 }
 button:disabled {
   opacity: 0.45;
@@ -77,12 +81,14 @@ summary:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 3px;
 }
-button.primary {
+button.primary,
+.button-link.primary {
   background: var(--accent);
   color: var(--accent-ink);
   border-color: var(--accent);
 }
-button.primary:hover:not(:disabled) {
+button.primary:hover:not(:disabled),
+.button-link.primary:hover {
   background: #c3eea5;
   border-color: #c3eea5;
 }
@@ -1067,6 +1073,51 @@ input[type='checkbox'] {
   font-size: 12px;
   color: #b3b9c6;
 }
+.windows-modal > p {
+  font-size: 12px;
+  margin-bottom: 14px;
+}
+.windows-highlights {
+  margin: 0 0 16px;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.55;
+  color: #b3b9c6;
+}
+.windows-highlights b {
+  color: #e2e5ec;
+  font-weight: 580;
+}
+.windows-smartscreen-note {
+  padding: 12px 13px;
+  border: 1px solid #353944;
+  border-radius: 7px;
+  background: #14161b;
+  color: #a9b1bf;
+  margin: 0 0 14px;
+}
+.windows-smartscreen-note p {
+  font-size: 11px;
+  line-height: 1.65;
+  margin: 0;
+}
+.windows-smartscreen-note b {
+  color: #d6dbe5;
+  font-weight: 580;
+}
+.windows-smartscreen-note code {
+  font-family: ui-monospace, monospace;
+  font-size: 10.5px;
+  color: #c9d5bf;
+}
+.windows-modal .windows-pwa-note {
+  margin: 0;
+  font-size: 11px;
+  line-height: 1.55;
+}
 .publish-info {
   display: flex;
   gap: 13px;
@@ -1305,6 +1356,25 @@ input[type='checkbox'] {
   }
   .file-info span {
     display: none;
+  }
+}
+@media (max-width: 720px) and (min-width: 621px) {
+  .app-header .eyebrow {
+    display: none;
+  }
+  .app-header .mode-controls {
+    gap: 6px;
+  }
+  .app-header .segmented button {
+    padding: 6px 8px;
+    gap: 6px;
+  }
+  .app-header .header-actions {
+    gap: 6px;
+  }
+  .app-header .header-actions button {
+    padding: 7px 9px;
+    gap: 6px;
   }
 }
 @media (max-width: 620px) {
