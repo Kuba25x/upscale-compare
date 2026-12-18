@@ -35,6 +35,7 @@ for (const [width, height] of [
     await expectLocalComparisonUI(page);
     await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
     await expect(page.getByTestId('stage')).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Download for Windows' })).toHaveCount(0);
     await expectLocalComparisonUI(page);
     await expect
       .poll(() =>
