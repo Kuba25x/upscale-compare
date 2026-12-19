@@ -13,6 +13,9 @@ use crate::model::{
     ComparisonMetadata, ImageEntry, Point, Size, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IMAGES,
     MAX_LABEL_CHARS, MAX_PIXELS, MIN_SIDE_PANES, ZOOM_PRESETS,
 };
+use crate::optiscaler::{
+    apply_optiscaler_to_entry, maybe_populate_gpu, OptiScalerLogReader, OptiScalerState,
+};
 use crate::renderer::{
     BackdropStageSlot, ComparisonPaintCallback, FullUiBackdropBlurCallback, GpuImageStore,
     ImageLayerDraw,
@@ -21,6 +24,7 @@ use crate::session::{
     default_session_path, load_session_from, BackgroundSessionWriter, SavedSession,
 };
 use crate::state::ComparisonState;
+use crate::watch_folder::{FolderWatcher, WatchConfig, WatchEvent};
 use crate::win32_move::{hide_window_for_exit, set_pan_cursor, PanCursor};
 use eframe::egui::epaint::text::TextWrapping;
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob};
@@ -30,7 +34,7 @@ use eframe::egui::{
     TextureHandle, TextureOptions, Ui, Vec2,
 };
 use eframe::egui_wgpu;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, OnceLock};
@@ -639,6 +643,7 @@ pub fn hero_button_colors(enabled: bool, hovered: bool) -> (Color32, Color32) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveModal {
     ManageImages,
+    WatchFolder,
     AlignmentMismatch(AlignmentMode),
     Metadata,
     Help,
@@ -650,6 +655,7 @@ impl ActiveModal {
     fn key(&self) -> &'static str {
         match self {
             ActiveModal::ManageImages => "manage_images",
+            ActiveModal::WatchFolder => "watch_folder",
             ActiveModal::AlignmentMismatch(_) => "alignment_mismatch",
             ActiveModal::Metadata => "metadata",
             ActiveModal::Help => "help",
@@ -661,6 +667,7 @@ impl ActiveModal {
     fn title(&self) -> &'static str {
         match self {
             ActiveModal::ManageImages => "Your images",
+            ActiveModal::WatchFolder => "Watch folder",
             ActiveModal::AlignmentMismatch(_) => "Image size mismatch",
             ActiveModal::Metadata => "Edit comparison details",
             ActiveModal::Help => "A closer look at every pixel",
@@ -705,11 +712,22 @@ enum PickerResult {
     ImportComparison {
         path: Option<PathBuf>,
     },
+    PickWatchFolder {
+        path: Option<PathBuf>,
+    },
+    PickOptiScalerLog {
+        path: Option<PathBuf>,
+    },
 }
 
 struct PendingImport {
     file: ComparisonFile,
     plan_entries: Vec<ImageEntry>,
+}
+
+struct WatchCapture {
+    path: PathBuf,
+    optiscaler: Option<OptiScalerState>,
 }
 
 pub struct UpscaleCompareApp {
@@ -749,6 +767,15 @@ pub struct UpscaleCompareApp {
     last_session_dirty: Option<Instant>,
     pending_restore_session: Option<SavedSession>,
     pending_import: Option<PendingImport>,
+    watch_folder_path: Option<PathBuf>,
+    watch_optiscaler_log_path: Option<PathBuf>,
+    watch_watcher: Option<FolderWatcher>,
+    watch_queue: VecDeque<WatchCapture>,
+    pending_watch_optiscaler: Option<OptiScalerState>,
+    watch_loading_active: bool,
+    watch_modal_error: Option<String>,
+    watch_preview_cache: Option<(PathBuf, Instant, Result<OptiScalerState, String>)>,
+    watch_limit_notified: bool,
 }
 
 impl UpscaleCompareApp {
@@ -807,6 +834,15 @@ impl UpscaleCompareApp {
             last_session_dirty: None,
             pending_restore_session: None,
             pending_import: None,
+            watch_folder_path: None,
+            watch_optiscaler_log_path: None,
+            watch_watcher: None,
+            watch_queue: VecDeque::new(),
+            pending_watch_optiscaler: None,
+            watch_loading_active: false,
+            watch_modal_error: None,
+            watch_preview_cache: None,
+            watch_limit_notified: false,
         };
 
         if !cli_paths.is_empty() {
@@ -979,6 +1015,146 @@ impl UpscaleCompareApp {
             .ok();
     }
 
+    fn is_watching(&self) -> bool {
+        self.watch_watcher.is_some()
+    }
+
+    fn open_watch_folder_modal(&mut self) {
+        self.open_slot_menu = None;
+        self.open_pane_menu = false;
+        self.last_pane_menu_rect = None;
+        self.watch_modal_error = None;
+        self.watch_preview_cache = None;
+        self.modal = Some(ActiveModal::WatchFolder);
+    }
+
+    fn request_watch_folder_dialog(&mut self, ctx: &egui::Context) {
+        if self.picker_open {
+            return;
+        }
+        let initial_dir = self
+            .watch_folder_path
+            .clone()
+            .filter(|dir| dir.exists())
+            .or_else(|| {
+                self.state
+                    .images
+                    .first()
+                    .and_then(|entry| entry.path.parent())
+                    .filter(|dir| dir.exists())
+                    .map(PathBuf::from)
+            });
+
+        self.picker_open = true;
+        let tx = self.picker_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("watch-folder-picker".to_string())
+            .spawn(move || {
+                let mut dialog =
+                    rfd::FileDialog::new().set_title("Choose screenshot folder to watch");
+                if let Some(dir) = initial_dir {
+                    dialog = dialog.set_directory(dir);
+                }
+                let path = dialog.pick_folder();
+                let _ = tx.send(PickerResult::PickWatchFolder { path });
+                ctx_clone.request_repaint();
+            })
+            .ok();
+    }
+
+    fn request_optiscaler_log_dialog(&mut self, ctx: &egui::Context) {
+        if self.picker_open {
+            return;
+        }
+        let initial_dir = self
+            .watch_optiscaler_log_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .filter(|dir| dir.exists())
+            .map(PathBuf::from)
+            .or_else(|| self.watch_folder_path.clone().filter(|dir| dir.exists()));
+
+        self.picker_open = true;
+        let tx = self.picker_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("optiscaler-log-picker".to_string())
+            .spawn(move || {
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Select OptiScaler.log")
+                    .add_filter("OptiScaler log (*.log, *.txt)", &["log", "txt"]);
+                if let Some(dir) = initial_dir {
+                    dialog = dialog.set_directory(dir);
+                }
+                let path = dialog.pick_file();
+                let _ = tx.send(PickerResult::PickOptiScalerLog { path });
+                ctx_clone.request_repaint();
+            })
+            .ok();
+    }
+
+    fn start_watch_folder(&mut self, ctx: &egui::Context, show_toast: bool) {
+        let Some(folder) = self.watch_folder_path.clone() else {
+            self.watch_modal_error = Some("Choose a screenshot folder to watch first.".to_string());
+            return;
+        };
+        self.stop_watch_folder();
+        let log_path = self.watch_optiscaler_log_path.clone();
+        let cfg = WatchConfig::new(folder.clone(), log_path.clone());
+        let ctx_clone = ctx.clone();
+        match FolderWatcher::start(cfg, move || {
+            ctx_clone.request_repaint();
+        }) {
+            Ok(watcher) => {
+                self.watch_watcher = Some(watcher);
+                self.watch_modal_error = None;
+                self.watch_limit_notified = false;
+                if show_toast {
+                    let folder_name = folder
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("folder");
+                    let msg = if log_path.is_some() {
+                        format!("Watching {folder_name} with OptiScaler.log")
+                    } else {
+                        format!("Watching {folder_name} for new screenshots")
+                    };
+                    self.error_message = None;
+                    self.notice_message = Some((msg, Instant::now()));
+                }
+            }
+            Err(err) => {
+                self.watch_modal_error = Some(err);
+            }
+        }
+    }
+
+    fn stop_watch_folder(&mut self) {
+        if let Some(mut watcher) = self.watch_watcher.take() {
+            watcher.stop();
+        }
+        self.watch_queue.clear();
+        self.watch_limit_notified = false;
+    }
+
+    fn optiscaler_log_preview(&mut self) -> Option<Result<OptiScalerState, String>> {
+        let path = self.watch_optiscaler_log_path.clone()?;
+        let now = Instant::now();
+        if let Some((cached_path, fetched_at, res)) = &self.watch_preview_cache {
+            if cached_path == &path && now.duration_since(*fetched_at) < Duration::from_secs(1) {
+                return Some(res.clone());
+            }
+        }
+        let mut reader = OptiScalerLogReader::new(path.clone());
+        let res = reader.refresh();
+        self.watch_preview_cache = Some((path, now, res.clone()));
+        Some(res)
+    }
+
     fn begin_import_comparison(&mut self, path: PathBuf) {
         if self.loading || self.picker_open {
             return;
@@ -1020,7 +1196,9 @@ impl UpscaleCompareApp {
         let max_allowed = match action {
             LoadAction::ReplaceAll => MAX_IMAGES,
             LoadAction::ReplaceOne(_) => 1,
-            LoadAction::Add => MAX_IMAGES.saturating_sub(self.state.images.len()),
+            LoadAction::Add | LoadAction::WatchAdd => {
+                MAX_IMAGES.saturating_sub(self.state.images.len())
+            }
             LoadAction::RestoreSession(_)
             | LoadAction::ImportComparison(_)
             | LoadAction::ReloadTexture(_) => MAX_IMAGES,
@@ -1029,7 +1207,7 @@ impl UpscaleCompareApp {
             self.error_message = Some(match action {
                 LoadAction::ReplaceAll => format!("Select up to {MAX_IMAGES} images."),
                 LoadAction::ReplaceOne(_) => "Choose one replacement image.".to_string(),
-                LoadAction::Add => {
+                LoadAction::Add | LoadAction::WatchAdd => {
                     if max_allowed == 0 {
                         format!(
                             "A session can contain up to {MAX_IMAGES} images. Remove an image to add another."
@@ -1191,6 +1369,39 @@ impl UpscaleCompareApp {
                         self.begin_import_comparison(path);
                     }
                 }
+                PickerResult::PickWatchFolder { path } => {
+                    if let Some(path) = path {
+                        self.watch_folder_path = Some(path);
+                        self.watch_modal_error = None;
+                        if self.is_watching() {
+                            self.start_watch_folder(ctx, true);
+                        }
+                    }
+                }
+                PickerResult::PickOptiScalerLog { path } => {
+                    if let Some(path) = path {
+                        self.watch_optiscaler_log_path = Some(path);
+                        self.watch_preview_cache = None;
+                        if self.is_watching() {
+                            self.start_watch_folder(ctx, true);
+                        }
+                    }
+                }
+            }
+        }
+
+        // Drain newly stabilized screenshots from the active Watch Folder thread.
+        if let Some(watcher) = &self.watch_watcher {
+            while let Some(event) = watcher.poll() {
+                match event {
+                    WatchEvent::NewScreenshot { path, optiscaler } => {
+                        self.watch_queue
+                            .push_back(WatchCapture { path, optiscaler });
+                    }
+                    WatchEvent::Error(err) => {
+                        self.error_message = Some(err);
+                    }
+                }
             }
         }
 
@@ -1274,6 +1485,7 @@ impl UpscaleCompareApp {
                     }
                     self.active_batch_id = None;
                     self.loading = false;
+                    self.watch_loading_active = false;
                     let entries = std::mem::take(&mut self.staged_entries);
                     let import_failures = std::mem::take(&mut self.staged_import_failures);
 
@@ -1281,6 +1493,7 @@ impl UpscaleCompareApp {
                         Err(err) => {
                             // Atomic rollback: drop any textures/thumbnails staged during the failed batch.
                             self.pending_import = None;
+                            self.pending_watch_optiscaler = None;
                             self.sync_gpu_cache();
                             self.error_message = Some(err);
                         }
@@ -1388,6 +1601,45 @@ impl UpscaleCompareApp {
                                     self.save_session_now();
                                 }
                             }
+                            LoadAction::WatchAdd => {
+                                let opti = self.pending_watch_optiscaler.take();
+                                if let Some(mut entry) = entries.into_iter().next() {
+                                    let existing_labels: Vec<String> = self
+                                        .state
+                                        .images
+                                        .iter()
+                                        .map(|img| img.display_label().to_string())
+                                        .collect();
+                                    if let Some(opti_state) = &opti {
+                                        apply_optiscaler_to_entry(
+                                            &mut entry,
+                                            opti_state,
+                                            &existing_labels,
+                                        );
+                                        maybe_populate_gpu(&mut self.state.metadata, opti_state);
+                                    }
+                                    let added_label = entry.display_label().to_string();
+                                    if let Err(err) = self.state.add_images(vec![entry]) {
+                                        self.sync_gpu_cache();
+                                        self.notice_message = Some((err, Instant::now()));
+                                    } else {
+                                        self.sync_gpu_cache();
+                                        self.save_session_now();
+                                        let count = self.state.images.len();
+                                        let msg = if count >= MAX_IMAGES {
+                                            format!(
+                                                "Added {added_label} ({MAX_IMAGES}/{MAX_IMAGES} — session full)"
+                                            )
+                                        } else {
+                                            format!("Added {added_label} ({count}/{MAX_IMAGES})")
+                                        };
+                                        self.error_message = None;
+                                        self.notice_message = Some((msg, Instant::now()));
+                                    }
+                                } else {
+                                    self.sync_gpu_cache();
+                                }
+                            }
                             LoadAction::ReplaceOne(index) => {
                                 if let Some(replacement) = entries.into_iter().next() {
                                     if let Err(err) = self.state.replace_one(index, replacement) {
@@ -1408,6 +1660,33 @@ impl UpscaleCompareApp {
         }
         if uploads_this_frame >= 2 {
             ctx.request_repaint();
+        }
+
+        if self.state.images.len() < MAX_IMAGES {
+            self.watch_limit_notified = false;
+        }
+
+        // Dequeue newly watched screenshots one at a time when the loader is idle.
+        if !self.loading {
+            if let Some(capture) = self.watch_queue.pop_front() {
+                if self.state.images.len() >= MAX_IMAGES {
+                    self.watch_queue.clear();
+                    if !self.watch_limit_notified {
+                        self.watch_limit_notified = true;
+                        self.error_message = None;
+                        self.notice_message = Some((
+                            format!(
+                                "Watch Folder: session reached the {MAX_IMAGES}-image limit — remove an image to capture more."
+                            ),
+                            Instant::now(),
+                        ));
+                    }
+                } else {
+                    self.pending_watch_optiscaler = capture.optiscaler;
+                    self.watch_loading_active = true;
+                    self.submit_batch(LoadAction::WatchAdd, vec![capture.path]);
+                }
+            }
         }
 
         self.ensure_active_textures_loaded();
@@ -1735,9 +2014,9 @@ impl UpscaleCompareApp {
                     TEXT_PRIMARY,
                 );
 
-                // Right: Secondary "Export" button + Primary "Manage Images" button (when images are loaded).
+                // Right: Optional active Watch Folder pill + Secondary "Export" + Primary "Manage Images".
                 // Export remains enabled even when only 1 image is loaded.
-                if has_images {
+                let watch_right_anchor = if has_images {
                     let manage_w = measure_icon_button_width(
                         ui.painter(),
                         "Manage Images",
@@ -1796,6 +2075,95 @@ impl UpscaleCompareApp {
                         self.open_pane_menu = false;
                         self.last_pane_menu_rect = None;
                         self.modal = Some(ActiveModal::ManageImages);
+                    }
+                    right_layout.export_rect.left() - 8.0
+                } else {
+                    rect.right()
+                };
+
+                if self.is_watching() {
+                    let min_left_x = brand_right + 12.0;
+                    let avail_w = (watch_right_anchor - min_left_x).max(0.0);
+                    let pill_h = 30.0f32;
+                    let pill_font = font_semibold(11.0);
+                    let full_text = "Watching";
+                    let full_galley = ui.painter().layout_no_wrap(
+                        full_text.to_string(),
+                        pill_font.clone(),
+                        LOADING_TEXT,
+                    );
+                    let full_w = (10.0 + 7.0 + 6.0 + full_galley.size().x + 11.0).ceil();
+                    let compact_w = 30.0f32;
+
+                    let (pill_w, show_label) = if avail_w >= full_w {
+                        (full_w, true)
+                    } else if avail_w >= compact_w {
+                        (compact_w, false)
+                    } else {
+                        (0.0, false)
+                    };
+
+                    if pill_w > 0.0 {
+                        let pill_rect = Rect::from_min_size(
+                            Pos2::new(watch_right_anchor - pill_w, rect.center().y - pill_h * 0.5),
+                            Vec2::new(pill_w, pill_h),
+                        );
+                        let folder_hint = self
+                            .watch_folder_path
+                            .as_deref()
+                            .and_then(|p| p.file_name())
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("folder");
+                        let hover_text = if self.watch_optiscaler_log_path.is_some() {
+                            format!(
+                                "Watching {folder_hint} with OptiScaler.log — click to manage or stop"
+                            )
+                        } else {
+                            format!("Watching {folder_hint} — click to manage or stop")
+                        };
+                        let resp = ui
+                            .allocate_rect(pill_rect, Sense::click())
+                            .on_hover_text(hover_text);
+                        let bg = if resp.hovered() {
+                            Color32::from_rgb(0x1f, 0x2a, 0x1e)
+                        } else {
+                            LOADING_BG
+                        };
+                        let border = if resp.hovered() {
+                            ACCENT
+                        } else {
+                            LOADING_BORDER
+                        };
+                        ui.painter().rect(
+                            pill_rect,
+                            CornerRadius::same(7),
+                            bg,
+                            Stroke::new(1.0_f32, border),
+                            StrokeKind::Inside,
+                        );
+                        let dot_x = if show_label {
+                            pill_rect.left() + 13.5
+                        } else {
+                            pill_rect.center().x
+                        };
+                        ui.painter()
+                            .circle_filled(Pos2::new(dot_x, pill_rect.center().y), 3.5, ACCENT);
+                        if show_label {
+                            ui.painter().galley(
+                                Pos2::new(
+                                    dot_x + 9.5,
+                                    pill_rect.center().y - full_galley.size().y * 0.5,
+                                ),
+                                full_galley,
+                                LOADING_TEXT,
+                            );
+                        }
+                        if resp.hovered() {
+                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                        }
+                        if resp.clicked() {
+                            self.open_watch_folder_modal();
+                        }
                     }
                 }
             });
@@ -2451,25 +2819,42 @@ impl UpscaleCompareApp {
                     self.modal = Some(ActiveModal::SupportedFormats);
                 }
 
-                // Subtle, unobtrusive "Import comparison" button below the landing hint
+                // Subtle, unobtrusive secondary action row below the landing hint:
+                // "Import comparison" + "Watch folder"
+                let btn_font_size = 11.0;
+                let btn_icon_size = 13.5;
+                let btn_gap = 7.0;
                 let import_label = "Import comparison";
-                let import_font_size = 11.0;
-                let import_icon_size = 13.5;
-                let import_gap = 7.0;
+                let watching = self.is_watching();
+                let watch_label = if watching {
+                    "Watching folder"
+                } else {
+                    "Watch folder"
+                };
                 let import_w = measure_icon_button_width(
                     ui.painter(),
                     import_label,
-                    font_semibold(import_font_size),
-                    import_icon_size,
-                    import_gap,
+                    font_semibold(btn_font_size),
+                    btn_icon_size,
+                    btn_gap,
                     12.0,
                 );
-                let import_h = 30.0;
-                let import_top = hint_top + link_h + 18.0;
-                let import_rect = Rect::from_min_size(
-                    Pos2::new(center.x - import_w * 0.5, import_top),
-                    Vec2::new(import_w, import_h),
+                let watch_w = measure_icon_button_width(
+                    ui.painter(),
+                    watch_label,
+                    font_semibold(btn_font_size),
+                    btn_icon_size,
+                    btn_gap,
+                    12.0,
                 );
+                let row_gap = 8.0;
+                let total_row_w = import_w + row_gap + watch_w;
+                let row_h = 30.0;
+                let row_top = hint_top + link_h + 18.0;
+                let row_left = center.x - total_row_w * 0.5;
+
+                let import_rect =
+                    Rect::from_min_size(Pos2::new(row_left, row_top), Vec2::new(import_w, row_h));
                 let import_sense = if enabled {
                     Sense::click()
                 } else {
@@ -2498,26 +2883,26 @@ impl UpscaleCompareApp {
                 );
                 let import_galley = ui.painter().layout_no_wrap(
                     import_label.to_string(),
-                    font_semibold(import_font_size),
+                    font_semibold(btn_font_size),
                     import_fg,
                 );
-                let import_content_w = import_icon_size + import_gap + import_galley.size().x;
+                let import_content_w = btn_icon_size + btn_gap + import_galley.size().x;
                 let import_content_left = import_rect.center().x - import_content_w * 0.5;
                 draw_icon(
                     ui.painter(),
                     Rect::from_center_size(
                         Pos2::new(
-                            import_content_left + import_icon_size * 0.5,
+                            import_content_left + btn_icon_size * 0.5,
                             import_rect.center().y,
                         ),
-                        Vec2::splat(import_icon_size),
+                        Vec2::splat(btn_icon_size),
                     ),
                     Icon::FolderOpen,
                     import_fg,
                 );
                 ui.painter().galley(
                     Pos2::new(
-                        import_content_left + import_icon_size + import_gap,
+                        import_content_left + btn_icon_size + btn_gap,
                         import_rect.center().y - import_galley.size().y * 0.5,
                     ),
                     import_galley,
@@ -2528,6 +2913,80 @@ impl UpscaleCompareApp {
                 }
                 if enabled && import_resp.clicked() {
                     self.request_import_dialog(ctx);
+                }
+
+                let watch_rect = Rect::from_min_size(
+                    Pos2::new(import_rect.right() + row_gap, row_top),
+                    Vec2::new(watch_w, row_h),
+                );
+                let watch_resp = ui.allocate_rect(watch_rect, Sense::click()).on_hover_text(
+                    "Automatically import new screenshots (optional OptiScaler.log)",
+                );
+                let (watch_bg, watch_border, watch_fg) = if watching {
+                    if watch_resp.hovered() {
+                        (Color32::from_rgb(0x1f, 0x2a, 0x1e), ACCENT, LOADING_TEXT)
+                    } else {
+                        (LOADING_BG, LOADING_BORDER, LOADING_TEXT)
+                    }
+                } else if watch_resp.hovered() {
+                    (BG_BUTTON, BORDER_HOVER, TEXT_PRIMARY)
+                } else {
+                    (
+                        BG_HEADER,
+                        BORDER_DEFAULT,
+                        Color32::from_rgb(0x9b, 0xa0, 0xaa),
+                    )
+                };
+                ui.painter().rect(
+                    watch_rect,
+                    CornerRadius::same(6),
+                    watch_bg,
+                    Stroke::new(1.0_f32, watch_border),
+                    StrokeKind::Inside,
+                );
+                let watch_galley = ui.painter().layout_no_wrap(
+                    watch_label.to_string(),
+                    font_semibold(btn_font_size),
+                    watch_fg,
+                );
+                let watch_content_w = btn_icon_size + btn_gap + watch_galley.size().x;
+                let watch_content_left = watch_rect.center().x - watch_content_w * 0.5;
+                if watching {
+                    ui.painter().circle_filled(
+                        Pos2::new(
+                            watch_content_left + btn_icon_size * 0.5,
+                            watch_rect.center().y,
+                        ),
+                        3.5,
+                        ACCENT,
+                    );
+                } else {
+                    draw_icon(
+                        ui.painter(),
+                        Rect::from_center_size(
+                            Pos2::new(
+                                watch_content_left + btn_icon_size * 0.5,
+                                watch_rect.center().y,
+                            ),
+                            Vec2::splat(btn_icon_size),
+                        ),
+                        Icon::Eye,
+                        watch_fg,
+                    );
+                }
+                ui.painter().galley(
+                    Pos2::new(
+                        watch_content_left + btn_icon_size + btn_gap,
+                        watch_rect.center().y - watch_galley.size().y * 0.5,
+                    ),
+                    watch_galley,
+                    watch_fg,
+                );
+                if watch_resp.hovered() {
+                    ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                }
+                if watch_resp.clicked() {
+                    self.open_watch_folder_modal();
                 }
 
                 // Landing footer (bottom: 21px, right: 24px)
@@ -4430,6 +4889,20 @@ impl UpscaleCompareApp {
                     ModalSection::Footer => self.render_supported_formats_modal_footer(ui, w),
                 },
             ),
+            ActiveModal::WatchFolder => show_modal_card_with_sections(
+                ctx,
+                modal_key,
+                active_modal.title(),
+                active_modal.is_wide(),
+                true,
+                reset_scroll,
+                None,
+                |section, ui, w| match section {
+                    ModalSection::Top => {}
+                    ModalSection::Body => self.render_watch_folder_modal_body(ctx, ui, w),
+                    ModalSection::Footer => self.render_watch_folder_modal_footer(ctx, ui, w),
+                },
+            ),
         };
 
         if modal_resp.close_clicked || (backdrop_resp.clicked() && !modal_resp.hovered) {
@@ -4748,7 +5221,7 @@ impl UpscaleCompareApp {
             },
         );
 
-        // Subtle divider + Import comparison row for reopening saved .json comparisons
+        // Subtle divider + Watch folder & Import comparison row
         ui.add_space(14.0);
         let (sep_rect, _) = ui.allocate_exact_size(Vec2::new(inner_w, 1.0), Sense::hover());
         ui.painter().line_segment(
@@ -4759,6 +5232,20 @@ impl UpscaleCompareApp {
             Stroke::new(1.0_f32, BORDER_ITEM),
         );
         ui.add_space(12.0);
+        let watching = self.is_watching();
+        let watch_label = if watching {
+            "Watching folder"
+        } else {
+            "Watch folder"
+        };
+        let watch_w = measure_icon_button_width(
+            ui.painter(),
+            watch_label,
+            font_semibold(11.5),
+            14.0,
+            7.0,
+            12.0,
+        );
         let import_w = measure_icon_button_width(
             ui.painter(),
             "Import comparison",
@@ -4771,13 +5258,28 @@ impl UpscaleCompareApp {
             Vec2::new(inner_w, 32.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                if inner_w >= import_w + 180.0 {
-                    ui.label(
-                        RichText::new("Load a saved comparison (.json)")
-                            .font(font_regular(11.0))
-                            .color(TEXT_MUTED),
+                let watch_resp = secondary_icon_button(
+                    ui,
+                    Icon::Eye,
+                    14.0,
+                    watch_label,
+                    Vec2::new(watch_w, 32.0),
+                    11.5,
+                    !self.picker_open,
+                )
+                .on_hover_text("Automatically import new screenshots (optional OptiScaler.log)");
+                if watching {
+                    // Subtle green active dot at top-right corner of the Watch folder button.
+                    ui.painter().circle_filled(
+                        Pos2::new(watch_resp.rect.right() - 7.0, watch_resp.rect.top() + 7.0),
+                        3.0,
+                        ACCENT,
                     );
                 }
+                if watch_resp.clicked() {
+                    self.open_watch_folder_modal();
+                }
+
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     if secondary_icon_button(
                         ui,
@@ -4788,6 +5290,7 @@ impl UpscaleCompareApp {
                         11.5,
                         !busy,
                     )
+                    .on_hover_text("Load a saved comparison (.json)")
                     .clicked()
                     {
                         self.request_import_dialog(ctx);
@@ -5345,6 +5848,224 @@ impl UpscaleCompareApp {
         );
     }
 
+    fn render_watch_folder_modal_body(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
+        let body_color = Color32::from_rgb(0xb4, 0xb9, 0xc3);
+        let busy_picker = self.picker_open;
+
+        ui.label(
+            RichText::new(
+                "Automatically import newly saved screenshots from a folder into this comparison. Files are read in place and never modified.",
+            )
+            .font(font_regular(12.0))
+            .color(body_color),
+        );
+
+        // 1. Screenshot folder (required)
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new("Screenshot folder")
+                .font(font_semibold(12.0))
+                .color(TEXT_LABEL),
+        );
+        ui.add_space(5.0);
+
+        let browse_w =
+            measure_text_button_width(ui.painter(), "Browse…", font_semibold(11.5), 12.0);
+        let clear_w = measure_text_button_width(ui.painter(), "Clear", font_semibold(11.5), 11.0);
+        let row_gap = 8.0f32;
+        let folder_box_w = (inner_w - browse_w - row_gap).max(120.0);
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 34.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = row_gap;
+                let (path_text, is_placeholder) = match &self.watch_folder_path {
+                    Some(p) => (p.to_string_lossy().into_owned(), false),
+                    None => ("No folder selected".to_string(), true),
+                };
+                render_readonly_path_box(ui, folder_box_w, 34.0, &path_text, is_placeholder);
+                if secondary_button(ui, "Browse…", Vec2::new(browse_w, 34.0), !busy_picker)
+                    .clicked()
+                {
+                    self.request_watch_folder_dialog(ctx);
+                }
+            },
+        );
+
+        // 2. OptiScaler.log (optional)
+        ui.add_space(14.0);
+        ui.label(
+            RichText::new("OptiScaler.log (optional)")
+                .font(font_semibold(12.0))
+                .color(TEXT_LABEL),
+        );
+        ui.add_space(5.0);
+
+        let has_log = self.watch_optiscaler_log_path.is_some();
+        let log_btns_w = if has_log {
+            browse_w + row_gap + clear_w + row_gap
+        } else {
+            browse_w + row_gap
+        };
+        let log_box_w = (inner_w - log_btns_w).max(120.0);
+        let mut clear_log = false;
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 34.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.spacing_mut().item_spacing.x = row_gap;
+                let (log_text, is_placeholder) = match &self.watch_optiscaler_log_path {
+                    Some(p) => (p.to_string_lossy().into_owned(), false),
+                    None => ("None — use screenshot filenames".to_string(), true),
+                };
+                render_readonly_path_box(ui, log_box_w, 34.0, &log_text, is_placeholder);
+                if secondary_button(ui, "Browse…", Vec2::new(browse_w, 34.0), !busy_picker)
+                    .clicked()
+                {
+                    self.request_optiscaler_log_dialog(ctx);
+                }
+                if has_log
+                    && secondary_button(ui, "Clear", Vec2::new(clear_w, 34.0), !busy_picker)
+                        .clicked()
+                {
+                    clear_log = true;
+                }
+            },
+        );
+
+        if clear_log {
+            self.watch_optiscaler_log_path = None;
+            self.watch_preview_cache = None;
+            if self.is_watching() {
+                self.start_watch_folder(ctx, true);
+            }
+        }
+
+        // Live OptiScaler.log status preview when a log file is configured
+        if let Some(preview) = self.optiscaler_log_preview() {
+            ui.add_space(6.0);
+            match preview {
+                Ok(opti_state) => {
+                    if let Some(summary) = opti_state.preview_summary() {
+                        ui.label(
+                            RichText::new(format!("Detected: {summary}"))
+                                .font(font_regular(11.0))
+                                .color(ACCENT),
+                        );
+                    } else {
+                        ui.label(
+                            RichText::new(
+                                "Log file ready — waiting for OptiScaler upscaler activity.",
+                            )
+                            .font(font_regular(11.0))
+                            .color(TEXT_MUTED),
+                        );
+                    }
+                }
+                Err(_) => {
+                    ui.label(
+                        RichText::new(
+                            "Log file not readable yet — will read automatically once created.",
+                        )
+                        .font(font_regular(11.0))
+                        .color(TEXT_MUTED),
+                    );
+                }
+            }
+        }
+
+        // Helper note about OptiScaler.ini logging requirement
+        ui.add_space(12.0);
+        Frame::new()
+            .fill(BG_SURFACE)
+            .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width((inner_w - 24.0).max(120.0));
+                ui.label(
+                    RichText::new(
+                        "When OptiScaler.log is selected, each new screenshot is automatically named and its Edit comparison details (upscaler, quality preset, render resolution, and GPU) are filled in. Set LogToFile=true in OptiScaler.ini (LogLevel=2 Info or lower; SingleFile=true).",
+                    )
+                    .font(font_regular(11.0))
+                    .color(TEXT_MUTED),
+                );
+            });
+
+        if let Some(err) = &self.watch_modal_error {
+            ui.add_space(10.0);
+            ui.label(
+                RichText::new(err)
+                    .font(font_regular(11.5))
+                    .color(TOAST_ERR_TEXT),
+            );
+        }
+    }
+
+    fn render_watch_folder_modal_footer(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
+        ui.add_space(16.0);
+        let watching = self.is_watching();
+        let can_start = self.watch_folder_path.is_some() && !self.picker_open;
+        let toggle_label = if watching {
+            "Stop watching"
+        } else {
+            "Start watching"
+        };
+        let toggle_w =
+            measure_text_button_width(ui.painter(), toggle_label, font_semibold(12.0), 14.0);
+        let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                // Left: compact live status indicator
+                let status_text = if watching {
+                    format!("Watching · {}/{MAX_IMAGES} images", self.state.images.len())
+                } else {
+                    "Not watching".to_string()
+                };
+                let (dot_rect, _) = ui.allocate_exact_size(Vec2::new(8.0, 36.0), Sense::hover());
+                let dot_color = if watching { ACCENT } else { TEXT_HINT };
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 3.5, dot_color);
+                ui.add_space(4.0);
+                ui.label(
+                    RichText::new(status_text)
+                        .font(font_regular(11.5))
+                        .color(if watching { LOADING_TEXT } else { TEXT_MUTED }),
+                );
+
+                // Right: Close + Start/Stop watching
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    if watching {
+                        if secondary_button(ui, toggle_label, Vec2::new(toggle_w, 36.0), true)
+                            .clicked()
+                        {
+                            self.stop_watch_folder();
+                            self.notice_message =
+                                Some(("Stopped watching folder".to_string(), Instant::now()));
+                        }
+                    } else if primary_button(ui, toggle_label, Vec2::new(toggle_w, 36.0), can_start)
+                        .clicked()
+                    {
+                        self.start_watch_folder(ctx, true);
+                        if self.is_watching() {
+                            self.modal = None;
+                        }
+                    }
+
+                    if secondary_button(ui, "Close", Vec2::new(close_w, 36.0), true).clicked() {
+                        self.modal = None;
+                    }
+                });
+            },
+        );
+    }
+
     fn render_overlays(&mut self, ctx: &egui::Context) {
         let managing = matches!(self.modal, Some(ActiveModal::ManageImages));
 
@@ -5352,6 +6073,8 @@ impl UpscaleCompareApp {
         if self.loading && !managing {
             let loading_label = if self.pending_import.is_some() {
                 "Importing comparison…"
+            } else if self.watch_loading_active {
+                "Adding watched screenshot…"
             } else {
                 "Loading original images…"
             };
@@ -5618,11 +6341,59 @@ impl eframe::App for UpscaleCompareApp {
     }
 
     fn on_exit(&mut self) {
+        self.stop_watch_folder();
         hide_window_for_exit();
         self.save_session_now();
         if let Some(writer) = &self.session_writer {
             writer.flush();
         }
+    }
+}
+
+/// Renders a recessed, read-only path display box matching the app's input styling,
+/// clipping long paths cleanly and showing the full path on hover.
+fn render_readonly_path_box(
+    ui: &mut Ui,
+    width: f32,
+    height: f32,
+    text: &str,
+    is_placeholder: bool,
+) {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width, height), Sense::hover());
+    ui.painter().rect(
+        rect,
+        CornerRadius::same(6),
+        BG_INPUT,
+        Stroke::new(1.0_f32, BORDER_INPUT),
+        StrokeKind::Inside,
+    );
+    let color = if is_placeholder {
+        TEXT_PLACEHOLDER
+    } else {
+        TEXT_MODAL
+    };
+    let max_text_w = (width - 20.0).max(20.0);
+    let mut job = LayoutJob::single_section(
+        text.to_string(),
+        TextFormat {
+            font_id: font_regular(11.5),
+            color,
+            ..Default::default()
+        },
+    );
+    job.wrap = TextWrapping {
+        max_width: max_text_w,
+        max_rows: 1,
+        break_anywhere: true,
+        overflow_character: Some('…'),
+    };
+    let galley = ui.painter().layout_job(job);
+    let pos = Pos2::new(rect.left() + 10.0, rect.center().y - galley.size().y * 0.5);
+    ui.painter()
+        .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
+        .galley(pos, galley, color);
+    if !is_placeholder {
+        resp.on_hover_text(text);
     }
 }
 

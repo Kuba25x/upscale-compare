@@ -1,0 +1,935 @@
+use crate::model::{sanitize_text, ComparisonMetadata, ImageEntry, ImageMetadata, MAX_LABEL_CHARS};
+use std::fs::File;
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::path::{Path, PathBuf};
+
+/// `NVSDK_NGX_PerfQuality_Value` quality presets logged by `IFeature::SetInitParameters`
+/// in `OptiScaler/upscalers/IFeature.cpp` (`Quality: {0..=5}`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OptiQualityPreset {
+    /// `NVSDK_NGX_PerfQuality_Value_MaxPerf` (`0`)
+    Performance,
+    /// `NVSDK_NGX_PerfQuality_Value_Balanced` (`1`)
+    Balanced,
+    /// `NVSDK_NGX_PerfQuality_Value_MaxQuality` (`2`)
+    Quality,
+    /// `NVSDK_NGX_PerfQuality_Value_UltraPerformance` (`3`)
+    UltraPerformance,
+    /// `NVSDK_NGX_PerfQuality_Value_UltraQuality` (`4`)
+    UltraQuality,
+    /// `NVSDK_NGX_PerfQuality_Value_DLAA` (`5`)
+    NativeAa,
+}
+
+impl OptiQualityPreset {
+    pub fn from_ngx_code(code: i32) -> Option<Self> {
+        match code {
+            0 => Some(Self::Performance),
+            1 => Some(Self::Balanced),
+            2 => Some(Self::Quality),
+            3 => Some(Self::UltraPerformance),
+            4 => Some(Self::UltraQuality),
+            5 => Some(Self::NativeAa),
+            _ => None,
+        }
+    }
+
+    pub fn display_name(self, is_dlss: bool) -> &'static str {
+        match self {
+            Self::UltraPerformance => "Ultra Performance",
+            Self::Performance => "Performance",
+            Self::Balanced => "Balanced",
+            Self::Quality => "Quality",
+            Self::UltraQuality => "Ultra Quality",
+            Self::NativeAa => {
+                if is_dlss {
+                    "DLAA"
+                } else {
+                    "Native AA"
+                }
+            }
+        }
+    }
+}
+
+/// Latest active upscaler and hardware state parsed from `OptiScaler.log`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct OptiScalerState {
+    /// Normalized active output upscaler name (e.g. `"XeSS"`, `"DLSS"`, `"DLSSD"`, `"FSR 3.X/4"`, `"FSR 2.2.1"`).
+    pub upscaler: Option<String>,
+    /// Loaded DLSS version if reported (`DLSS v3.10.2 loaded.` / `Custom DLSS v... loaded.`).
+    pub dlss_version: Option<String>,
+    /// Loaded XeSS version if reported (`XeSS Version: v2.0.1`).
+    pub xess_version: Option<String>,
+    /// Loaded FfxApi version if reported (`FfxApi Dx12 version: 3.1.3`).
+    pub ffx_version: Option<String>,
+    /// True when runtime logs confirm FSR 4 is active on the current FFX upscaler instance.
+    pub fsr4_active: bool,
+    /// Detected game-side upscaler input API when observed in logs (e.g. `"DLSS"`, `"FSR 3.1"`, `"XeSS"`).
+    pub input_api: Option<String>,
+    /// Active internal render resolution `(width, height)`.
+    pub render_resolution: Option<(u32, u32)>,
+    /// Active display/output resolution `(width, height)`.
+    pub display_resolution: Option<(u32, u32)>,
+    /// Active `NVSDK_NGX_PerfQuality_Value` quality preset.
+    pub quality_preset: Option<OptiQualityPreset>,
+    /// Optional DLSS render preset letter override (e.g. `"K"`, `"J"`) when logged at Debug level.
+    pub dlss_preset_letter: Option<String>,
+    /// Primary hardware GPU adapter name parsed from `Detected GPUs:`.
+    pub gpu_name: Option<String>,
+}
+
+impl OptiScalerState {
+    /// Returns `true` if the parsed log contains enough upscaler state to auto-label/populate details.
+    pub fn has_upscaler_info(&self) -> bool {
+        self.upscaler.is_some() || self.render_resolution.is_some() || self.quality_preset.is_some()
+    }
+
+    /// Returns `true` when the active upscaler is DLSS or DLSS Ray Reconstruction (`DLSSD`).
+    pub fn is_dlss_family(&self) -> bool {
+        self.upscaler
+            .as_deref()
+            .is_some_and(|u| u.starts_with("DLSS"))
+    }
+
+    /// Short upscaler name suitable for concise image labels (e.g. `"XeSS"`, `"DLSS"`, `"FSR 4"`).
+    pub fn short_upscaler_name(&self) -> Option<String> {
+        let raw = self.upscaler.as_deref()?;
+        if raw == "DLSSD" {
+            return Some("DLSS RR".to_string());
+        }
+        if raw.starts_with("FSR 3") || raw == "FFX" {
+            if self.fsr4_active
+                || self
+                    .ffx_version
+                    .as_deref()
+                    .is_some_and(|v| v.starts_with("4."))
+            {
+                return Some("FSR 4".to_string());
+            }
+            if self
+                .ffx_version
+                .as_deref()
+                .is_some_and(|v| v.starts_with("3.1"))
+            {
+                return Some("FSR 3.1".to_string());
+            }
+        }
+        Some(raw.to_string())
+    }
+
+    /// Detailed upscaler technology string for `Edit comparison details` (`ImageMetadata.technology`).
+    pub fn detailed_technology(&self) -> Option<String> {
+        let raw = self.upscaler.as_deref()?;
+        match raw {
+            "DLSS" => Some(match &self.dlss_version {
+                Some(v) => format!("DLSS {v}"),
+                None => "DLSS".to_string(),
+            }),
+            "DLSSD" => Some(match &self.dlss_version {
+                Some(v) => format!("DLSS RR {v}"),
+                None => "DLSS RR".to_string(),
+            }),
+            "XeSS" => Some(match &self.xess_version {
+                Some(v) => format!("XeSS {v}"),
+                None => "XeSS".to_string(),
+            }),
+            r if r.starts_with("FSR 3") || r == "FFX" => {
+                if self.fsr4_active {
+                    Some(match &self.ffx_version {
+                        Some(v) if v.starts_with("4.") => format!("FSR {v}"),
+                        _ => "FSR 4".to_string(),
+                    })
+                } else if let Some(v) = &self.ffx_version {
+                    Some(format!("FSR {v}"))
+                } else {
+                    Some(r.to_string())
+                }
+            }
+            other => Some(other.to_string()),
+        }
+    }
+
+    /// Quality preset string for `Edit comparison details` (`ImageMetadata.preset`).
+    pub fn detailed_preset(&self) -> Option<String> {
+        let is_dlss = self.is_dlss_family();
+        let base = self.quality_preset.map(|p| p.display_name(is_dlss));
+        let letter = if is_dlss {
+            self.dlss_preset_letter.as_deref()
+        } else {
+            None
+        };
+        match (base, letter) {
+            (Some(b), Some(l)) => Some(format!("{b} (Preset {l})")),
+            (Some(b), None) => Some(b.to_string()),
+            (None, Some(l)) => Some(format!("Preset {l}")),
+            (None, None) => None,
+        }
+    }
+
+    /// Internal rendering resolution string (`WxH`) for `Edit comparison details`.
+    pub fn rendering_resolution_string(&self) -> Option<String> {
+        self.render_resolution.map(|(w, h)| format!("{w}x{h}"))
+    }
+
+    /// Generates a clear, concise image label from the active OptiScaler state.
+    /// Falls back to `None` when no upscaler information has been parsed.
+    pub fn format_label(&self, screenshot_dims: Option<(u32, u32)>) -> Option<String> {
+        if !self.has_upscaler_info() {
+            return None;
+        }
+        let is_dlss = self.is_dlss_family();
+        let mut parts: Vec<String> = Vec::with_capacity(3);
+
+        if let Some(name) = self.short_upscaler_name() {
+            parts.push(name);
+        }
+
+        if let Some(preset) = self.quality_preset {
+            let p_name = preset.display_name(is_dlss);
+            if is_dlss {
+                if let Some(letter) = &self.dlss_preset_letter {
+                    parts.push(format!("{p_name} ({letter})"));
+                } else {
+                    parts.push(p_name.to_string());
+                }
+            } else {
+                parts.push(p_name.to_string());
+            }
+        } else if is_dlss {
+            if let Some(letter) = &self.dlss_preset_letter {
+                parts.push(format!("Preset {letter}"));
+            }
+        }
+
+        let display = self.display_resolution.or(screenshot_dims);
+        if let Some((rw, rh)) = self.render_resolution {
+            if let Some((dw, dh)) = display {
+                if rw == dw && rh == dh {
+                    parts.push(format!("{dh}p"));
+                } else {
+                    parts.push(format!("{rh}p → {dh}p"));
+                }
+            } else {
+                parts.push(format!("{rh}p"));
+            }
+        } else if let Some((_, dh)) = display {
+            if parts.is_empty() {
+                return None;
+            }
+            parts.push(format!("{dh}p"));
+        }
+
+        if parts.is_empty() {
+            None
+        } else {
+            Some(sanitize_text(&parts.join(" · "), MAX_LABEL_CHARS))
+        }
+    }
+
+    /// One-line status summary for the Watch Folder modal preview.
+    pub fn preview_summary(&self) -> Option<String> {
+        let mut summary = self.format_label(None).unwrap_or_default();
+        if let Some((rw, rh)) = self.render_resolution {
+            if let Some((dw, dh)) = self.display_resolution {
+                let exact = format!("{rw}×{rh} → {dw}×{dh}");
+                if summary.is_empty() {
+                    summary = exact;
+                } else if let Some(tech) = self.detailed_technology() {
+                    let preset_part = self
+                        .detailed_preset()
+                        .map(|p| format!(" · {p}"))
+                        .unwrap_or_default();
+                    summary = format!("{tech}{preset_part} · {exact}");
+                }
+            }
+        }
+        if let Some(gpu) = &self.gpu_name {
+            if summary.is_empty() {
+                summary = format!("GPU: {gpu}");
+            } else {
+                summary.push_str(&format!(" ({gpu})"));
+            }
+        }
+        if summary.is_empty() {
+            None
+        } else {
+            Some(summary)
+        }
+    }
+}
+
+/// Stateful streaming parser for `OptiScaler.log`.
+#[derive(Debug, Clone, Default)]
+pub struct OptiScalerLogParser {
+    state: OptiScalerState,
+    in_gpu_block: bool,
+    dlss_preset_override_active: bool,
+    dlss_preset_for_all: Option<u32>,
+    dlss_preset_by_quality: [Option<u32>; 6],
+}
+
+impl OptiScalerLogParser {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn state(&self) -> &OptiScalerState {
+        &self.state
+    }
+
+    pub fn into_state(self) -> OptiScalerState {
+        self.state
+    }
+
+    /// Feeds a single line (with or without trailing `\r\n`) into the parser.
+    pub fn feed_line(&mut self, raw_line: &str) {
+        let line = raw_line.trim_end_matches(['\r', '\n']);
+
+        // Handle multi-line `Detected GPUs:` continuation block (`IdentifyGpu.cpp`).
+        // Continuation lines are indented with 22 spaces and carry no timestamp prefix.
+        let (body, has_prefix) = strip_spdlog_prefix(line);
+        if self.in_gpu_block {
+            if has_prefix {
+                self.in_gpu_block = false;
+            } else {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    self.in_gpu_block = false;
+                } else if !is_gpu_detail_line(trimmed) {
+                    let is_basic_driver = trimmed
+                        .to_ascii_lowercase()
+                        .contains("microsoft basic render driver");
+                    let replace = match self.state.gpu_name.as_deref() {
+                        None => true,
+                        Some(existing) => {
+                            existing
+                                .to_ascii_lowercase()
+                                .contains("microsoft basic render driver")
+                                && !is_basic_driver
+                        }
+                    };
+                    if replace {
+                        let cleaned = sanitize_text(trimmed, 120);
+                        if !cleaned.is_empty() {
+                            self.state.gpu_name = Some(cleaned);
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
+        if body.is_empty() {
+            return;
+        }
+
+        if body.contains("Detected GPUs:") {
+            self.in_gpu_block = true;
+            return;
+        }
+
+        // Fast substring filters before parsing detailed fields so 100 MB Trace logs stream quickly.
+        self.parse_input_api_hint(body);
+        self.parse_version_lines(body);
+        self.parse_upscaler_lifecycle(body);
+        self.parse_resolution_and_quality(body);
+        self.parse_dlss_preset_override(body);
+    }
+
+    fn parse_input_api_hint(&mut self, body: &str) {
+        // Function names emitted by `LOG_INFO` / `LOG_FUNC` in `OptiScaler/inputs/`.
+        if body.contains("NVSDK_NGX_D3D12_CreateFeature")
+            || body.contains("NVSDK_NGX_D3D11_CreateFeature")
+            || body.contains("NVSDK_NGX_VULKAN_CreateFeature")
+        {
+            self.state.input_api = Some("DLSS".to_string());
+        } else if body.contains("hkxessD3D12Init")
+            || body.contains("hkxessD3D11Init")
+            || body.contains("hkxessVKInit")
+            || body.contains("XeSS_Dx12")
+            || body.contains("XeSS_Dx11")
+            || body.contains("XeSS_Vulkan")
+        {
+            self.state.input_api = Some("XeSS".to_string());
+        } else if body.contains("FfxApi_Dx12")
+            || body.contains("FfxApi_Vk")
+            || body.contains("hkffxCreateContext")
+        {
+            self.state.input_api = Some("FSR 3.1".to_string());
+        } else if body.contains("FSR3_Dx12") || body.contains("hkffxFsr3UpscalerContextCreate") {
+            self.state.input_api = Some("FSR 3".to_string());
+        } else if body.contains("FSR2_Dx12")
+            || body.contains("FSR2_Dx11")
+            || body.contains("FSR2_Vk")
+            || body.contains("hkffxFsr2ContextCreate")
+        {
+            self.state.input_api = Some("FSR 2".to_string());
+        }
+    }
+
+    fn parse_version_lines(&mut self, body: &str) {
+        // `DLSSFeature::ReadVersion`:
+        //   "DLSS v3.10.2 loaded." or "Custom DLSS v3.10.2 loaded."
+        if let Some(pos) = body.find("DLSS v") {
+            let rest = &body[pos + "DLSS v".len()..];
+            if let Some(ver) = extract_semver_token(rest) {
+                self.state.dlss_version = Some(ver);
+            }
+        }
+
+        // `XeSSProxy`:
+        //   "XeSS Version: v2.0.1"
+        if let Some(pos) = body.find("XeSS Version:") {
+            let rest = body[pos + "XeSS Version:".len()..]
+                .trim_start()
+                .trim_start_matches(['v', 'V']);
+            if let Some(ver) = extract_semver_token(rest) {
+                self.state.xess_version = Some(ver);
+            }
+        }
+
+        // `FfxApiProxy`:
+        //   "FfxApi Dx12 version: 3.1.3" or "FfxApi Vulkan version: 3.1.3"
+        if let Some(pos) = body.find("FfxApi ") {
+            let rest = &body[pos..];
+            if let Some(vpos) = rest.find("version:") {
+                let after = rest[vpos + "version:".len()..]
+                    .trim_start()
+                    .trim_start_matches(['v', 'V']);
+                if let Some(ver) = extract_semver_token(after) {
+                    self.state.ffx_version = Some(ver);
+                }
+            }
+        }
+    }
+
+    fn parse_upscaler_lifecycle(&mut self, body: &str) {
+        // FSR 4 runtime confirmations inside `FFXFeature_Dx12.cpp` / `FFXFeature_Vk.cpp`.
+        if body.contains("Using OptiScaler auto exposure instead of FSR's")
+            || body.contains("FSR 4 inputs, preExposure:")
+        {
+            self.state.fsr4_active = true;
+            if self.state.upscaler.is_none() {
+                self.state.upscaler = Some("FSR 3.X/4".to_string());
+            }
+            return;
+        }
+
+        // 1. Hot-swap completion (`FeatureProvider_Dx12/Dx11/Vk.cpp`):
+        //    `init successful for <UpscalerDisplayName>, upscaler changed`
+        if let Some(name) = extract_between(body, "init successful for ", ", upscaler changed") {
+            self.set_active_upscaler(name);
+            return;
+        }
+
+        // 2. Hot-swap initiation (`FeatureProvider_Dx12/Dx11/Vk.cpp`):
+        //    `changing backend to <UpscalerDisplayName>`
+        if let Some(pos) = body.find("changing backend to ") {
+            let name = body[pos + "changing backend to ".len()..].trim();
+            if !name.is_empty() {
+                self.set_active_upscaler(name);
+            }
+            return;
+        }
+
+        // 3. DX12 initial creation (`NVNGX_DLSS_Dx12.cpp`):
+        //    `Creating <UpscalerDisplayName> upscaler feature`
+        if let Some(name) = extract_between(body, "Creating ", " upscaler feature") {
+            self.set_active_upscaler(name);
+            return;
+        }
+
+        // 4. DX12 / Vulkan Ray Reconstruction creation:
+        //    `Creating new <UpscalerDisplayName> feature for Ray Reconstruction`
+        //    `Creating <UpscalerDisplayName> feature for Ray Reconstruction`
+        if let Some(name) =
+            extract_between(body, "Creating new ", " feature for Ray Reconstruction")
+                .or_else(|| extract_between(body, "Creating ", " feature for Ray Reconstruction"))
+        {
+            self.set_active_upscaler(name);
+            return;
+        }
+
+        // 5. Hot-swap or Vulkan initial creation (`FeatureProvider_*`, `NVNGX_DLSS_Vk.cpp`):
+        //    `Creating new <UpscalerDisplayName> upscaler`
+        if let Some(name) = extract_between(body, "Creating new ", " upscaler") {
+            self.set_active_upscaler(name);
+            return;
+        }
+
+        // 6. DX11 initial creation (`NVNGX_DLSS_Dx11.cpp`):
+        //    `Creating new <UpscalerDisplayName> feature`
+        //    Guard against `Creating new Nvngx_FG DLSSG feature with HandleId:` (Frame Generation, not upscaler).
+        if !body.contains("DLSSG") && !body.contains("Nvngx_FG") {
+            if let Some(name) = extract_between(body, "Creating new ", " feature") {
+                self.set_active_upscaler(name);
+                return;
+            }
+        }
+
+        // 7. Direct DLSS / DLSSD feature creation (`DLSSFeature_Dx12.cpp`, `DLSSDFeature_Dx12.cpp`):
+        if body.contains("Creating DLSSD feature") {
+            self.set_active_upscaler("DLSSD");
+        } else if body.contains("Creating DLSS feature") {
+            self.set_active_upscaler("DLSS");
+        }
+    }
+
+    fn set_active_upscaler(&mut self, raw_name: &str) {
+        let normalized = normalize_upscaler_name(raw_name);
+        if normalized.is_empty() || normalized == "????" {
+            return;
+        }
+        let prev_is_ffx = self
+            .state
+            .upscaler
+            .as_deref()
+            .is_some_and(|u| u.starts_with("FSR 3") || u == "FFX");
+        let next_is_ffx = normalized.starts_with("FSR 3") || normalized == "FFX";
+        if !next_is_ffx || !prev_is_ffx {
+            self.state.fsr4_active = false;
+        }
+        self.state.upscaler = Some(normalized);
+        self.recompute_dlss_preset_letter();
+    }
+
+    fn parse_resolution_and_quality(&mut self, body: &str) {
+        // Primary (`IFeature::SetInitParameters`, Info level):
+        //   `Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2`
+        if let Some(pos) = body.find("Render Resolution:") {
+            let rest = &body[pos + "Render Resolution:".len()..];
+            if let Some((rw, rh)) = parse_leading_dimensions(rest) {
+                if rw > 0 && rh > 0 {
+                    self.state.render_resolution = Some((rw, rh));
+                }
+            }
+            if let Some(dpos) = rest.find("Display Resolution") {
+                let drest = rest[dpos + "Display Resolution".len()..]
+                    .trim_start()
+                    .trim_start_matches(':');
+                if let Some((dw, dh)) = parse_leading_dimensions(drest) {
+                    if dw > 0 && dh > 0 {
+                        self.state.display_resolution = Some((dw, dh));
+                    }
+                }
+            }
+            if let Some(qpos) = rest.find("Quality:") {
+                let qrest = rest[qpos + "Quality:".len()..].trim_start();
+                if let Some(code) = parse_leading_i32(qrest) {
+                    self.state.quality_preset = OptiQualityPreset::from_ngx_code(code);
+                    self.recompute_dlss_preset_letter();
+                }
+            }
+            return;
+        }
+
+        // Dynamic/init DLSS size log (`DLSSFeature::ProcessEvaluateParams` / `ProcessInitParams`, Debug level):
+        //   `Render Size: 1707x960, Target Size: 2560x1440, Display Size: 2560x1440`
+        if let Some(pos) = body.find("Render Size:") {
+            let rest = &body[pos + "Render Size:".len()..];
+            if let Some((rw, rh)) = parse_leading_dimensions(rest) {
+                if rw > 0 && rh > 0 {
+                    self.state.render_resolution = Some((rw, rh));
+                }
+            }
+            if let Some(dpos) = rest.find("Display Size:") {
+                let drest = &rest[dpos + "Display Size:".len()..];
+                if let Some((dw, dh)) = parse_leading_dimensions(drest) {
+                    if dw > 0 && dh > 0 {
+                        self.state.display_resolution = Some((dw, dh));
+                    }
+                }
+            }
+            return;
+        }
+
+        // Dynamic per-frame FFX / XeSS input resolution (`EvaluateInternal`, Debug level):
+        //   `Input Resolution: 1707x960`
+        if let Some(pos) = body.find("Input Resolution:") {
+            let rest = &body[pos + "Input Resolution:".len()..];
+            if let Some((rw, rh)) = parse_leading_dimensions(rest) {
+                if rw > 0 && rh > 0 {
+                    self.state.render_resolution = Some((rw, rh));
+                }
+            }
+        }
+    }
+
+    fn parse_dlss_preset_override(&mut self, body: &str) {
+        // `DLSSFeature::ProcessInitParams` (Debug level):
+        if body.contains("Preset override active") {
+            self.dlss_preset_override_active = true;
+            return;
+        }
+        if body.contains("Restoring Preset_") {
+            self.dlss_preset_override_active = false;
+            self.dlss_preset_for_all = None;
+            self.dlss_preset_by_quality = [None; 6];
+            self.state.dlss_preset_letter = None;
+            return;
+        }
+
+        if let Some(pos) = body.find("RenderPresetForAll:") {
+            if let Some(v) = parse_leading_u32(&body[pos + "RenderPresetForAll:".len()..]) {
+                self.dlss_preset_override_active = true;
+                self.dlss_preset_for_all = if v > 0 { Some(v) } else { None };
+                self.recompute_dlss_preset_letter();
+            }
+            return;
+        }
+
+        let mappings: [(&str, usize); 6] = [
+            ("Preset_Performance ", 0),
+            ("Preset_Balanced ", 1),
+            ("Preset_Quality ", 2),
+            ("Preset_UltraPerformance ", 3),
+            ("Preset_UltraQuality ", 4),
+            ("Preset_DLAA ", 5),
+        ];
+        if self.dlss_preset_override_active && !body.contains("Original Preset_") {
+            for (needle, idx) in mappings {
+                if let Some(pos) = body.find(needle) {
+                    if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
+                        self.dlss_preset_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                        self.recompute_dlss_preset_letter();
+                    }
+                    return;
+                }
+            }
+        }
+    }
+
+    fn recompute_dlss_preset_letter(&mut self) {
+        if !self.dlss_preset_override_active {
+            self.state.dlss_preset_letter = None;
+            return;
+        }
+        let code = self.dlss_preset_for_all.or_else(|| {
+            let idx = match self.state.quality_preset? {
+                OptiQualityPreset::Performance => 0,
+                OptiQualityPreset::Balanced => 1,
+                OptiQualityPreset::Quality => 2,
+                OptiQualityPreset::UltraPerformance => 3,
+                OptiQualityPreset::UltraQuality => 4,
+                OptiQualityPreset::NativeAa => 5,
+            };
+            self.dlss_preset_by_quality[idx]
+        });
+        self.state.dlss_preset_letter = code.and_then(dlss_preset_number_to_letter);
+    }
+}
+
+/// Converts an NVIDIA NGX DLSS render preset integer (`1` = `A`, ..., `10` = `J`, `11` = `K`, ...)
+/// to its preset letter. `0` means default/unset and returns `None`.
+pub fn dlss_preset_number_to_letter(code: u32) -> Option<String> {
+    if (1..=26).contains(&code) {
+        let ch = (b'A' + (code as u8 - 1)) as char;
+        Some(ch.to_string())
+    } else {
+        None
+    }
+}
+
+/// Convenience function to parse a complete `OptiScaler.log` string into its latest state.
+pub fn parse_optiscaler_log_str(contents: &str) -> OptiScalerState {
+    let mut parser = OptiScalerLogParser::new();
+    for line in contents.lines() {
+        parser.feed_line(line);
+    }
+    parser.into_state()
+}
+
+/// Incremental, read-only `OptiScaler.log` reader that tracks byte offset so repeated reads
+/// on large Trace logs take sub-millisecond time and O(1) RAM, while automatically resetting
+/// if the log is recreated/truncated on game restart (`SingleFile=true`).
+pub struct OptiScalerLogReader {
+    path: PathBuf,
+    byte_offset: u64,
+    parser: OptiScalerLogParser,
+}
+
+impl OptiScalerLogReader {
+    pub fn new(path: PathBuf) -> Self {
+        Self {
+            path,
+            byte_offset: 0,
+            parser: OptiScalerLogParser::new(),
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Reads any newly appended bytes from `OptiScaler.log` (read-only) and returns the latest
+    /// snapshot. If the file does not exist or cannot be opened yet, returns `Err`.
+    pub fn refresh(&mut self) -> Result<OptiScalerState, String> {
+        let file = File::open(&self.path)
+            .map_err(|err| format!("Could not open {}: {err}", self.path.display()))?;
+        let file_len = file
+            .metadata()
+            .map_err(|err| format!("Could not read metadata for {}: {err}", self.path.display()))?
+            .len();
+
+        // Game restarted and recreated `OptiScaler.log` (`SingleFile=true` truncates on launch).
+        if file_len < self.byte_offset {
+            self.byte_offset = 0;
+            self.parser = OptiScalerLogParser::new();
+        }
+
+        let mut reader = BufReader::new(file);
+        if self.byte_offset > 0 {
+            reader
+                .seek(SeekFrom::Start(self.byte_offset))
+                .map_err(|err| format!("Could not seek {}: {err}", self.path.display()))?;
+        }
+
+        let mut buf = Vec::with_capacity(512);
+        let mut trailing_partial: Option<String> = None;
+        loop {
+            buf.clear();
+            let n = reader
+                .read_until(b'\n', &mut buf)
+                .map_err(|err| format!("Could not read {}: {err}", self.path.display()))?;
+            if n == 0 {
+                break;
+            }
+            let text = String::from_utf8_lossy(&buf);
+            if buf.ends_with(b"\n") {
+                self.parser.feed_line(&text);
+                self.byte_offset = self.byte_offset.saturating_add(n as u64);
+            } else {
+                // Keep byte_offset before an unterminated trailing line so a partial flush is
+                // re-read cleanly on the next refresh, while still reflecting it in this snapshot.
+                trailing_partial = Some(text.into_owned());
+                break;
+            }
+        }
+
+        if let Some(partial) = trailing_partial {
+            let mut snapshot = self.parser.clone();
+            snapshot.feed_line(&partial);
+            Ok(snapshot.into_state())
+        } else {
+            Ok(self.parser.state().clone())
+        }
+    }
+}
+
+/// Applies parsed OptiScaler state to a newly captured `ImageEntry` (auto-labeling with collision
+/// disambiguation and populating `Edit comparison details`). Leaves the entry unchanged if no
+/// upscaler information was found.
+pub fn apply_optiscaler_to_entry(
+    entry: &mut ImageEntry,
+    state: &OptiScalerState,
+    existing_labels: &[String],
+) -> bool {
+    if !state.has_upscaler_info() {
+        return false;
+    }
+
+    if let Some(base_label) = state.format_label(Some((entry.width, entry.height))) {
+        entry.label = disambiguate_label(&base_label, existing_labels);
+    }
+
+    let mut meta = ImageMetadata::default();
+    if let Some(tech) = state.detailed_technology() {
+        meta.technology = sanitize_text(&tech, 80);
+    }
+    if let Some(preset) = state.detailed_preset() {
+        meta.preset = sanitize_text(&preset, 80);
+    }
+    if let Some(res) = state.rendering_resolution_string() {
+        meta.rendering_resolution = sanitize_text(&res, 80);
+    }
+    entry.metadata = meta;
+    true
+}
+
+/// Populates comparison-level `GPU / hardware` from `OptiScaler.log` if detected and not already
+/// filled by the user. Returns `true` if `metadata.gpu` was updated.
+pub fn maybe_populate_gpu(metadata: &mut ComparisonMetadata, state: &OptiScalerState) -> bool {
+    if !metadata.gpu.trim().is_empty() {
+        return false;
+    }
+    let Some(gpu) = state.gpu_name.as_deref() else {
+        return false;
+    };
+    let cleaned = sanitize_text(gpu, 120);
+    if cleaned.is_empty() {
+        return false;
+    }
+    metadata.gpu = cleaned;
+    true
+}
+
+/// Ensures auto-generated labels are unique across the current comparison session by appending
+/// ` (2)`, ` (3)`, ... when an identical label already exists (case-insensitive).
+pub fn disambiguate_label(base: &str, existing_labels: &[String]) -> String {
+    let base_clean = sanitize_text(base, MAX_LABEL_CHARS);
+    if !existing_labels
+        .iter()
+        .any(|l| l.eq_ignore_ascii_case(&base_clean))
+    {
+        return base_clean;
+    }
+    for n in 2usize..=999 {
+        let suffix = format!(" ({n})");
+        let max_prefix = MAX_LABEL_CHARS.saturating_sub(suffix.len());
+        let prefix: String = base_clean.chars().take(max_prefix).collect();
+        let candidate = format!("{}{}", prefix.trim_end(), suffix);
+        if !existing_labels
+            .iter()
+            .any(|l| l.eq_ignore_ascii_case(&candidate))
+        {
+            return candidate;
+        }
+    }
+    base_clean
+}
+
+fn strip_spdlog_prefix(line: &str) -> (&str, bool) {
+    // Pattern 1 (default `OptiScaler/Logger.cpp`): `[HH:MM:SS.ffffff] [L] <message>`
+    if let Some(after_ts) = line.strip_prefix('[') {
+        if let Some(close_ts) = after_ts.find("] [") {
+            if looks_like_timestamp(&after_ts[..close_ts]) {
+                let after_level_open = &after_ts[close_ts + 3..];
+                if let Some(close_lvl) = after_level_open.find("] ") {
+                    return (&after_level_open[close_lvl + 2..], true);
+                }
+            }
+        }
+    }
+
+    // Pattern 2 (`#ifdef LOG_ASYNC`): `HH:MM:SS.ffffff\tL\t<message>`
+    if let Some(tab1) = line.find('\t') {
+        if looks_like_timestamp(&line[..tab1]) {
+            let rest = &line[tab1 + 1..];
+            if let Some(tab2) = rest.find('\t') {
+                return (&rest[tab2 + 1..], true);
+            }
+        }
+    }
+
+    (line, false)
+}
+
+fn looks_like_timestamp(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() >= 8
+        && bytes[0].is_ascii_digit()
+        && bytes[1].is_ascii_digit()
+        && bytes[2] == b':'
+        && bytes[3].is_ascii_digit()
+        && bytes[4].is_ascii_digit()
+        && bytes[5] == b':'
+        && bytes[6].is_ascii_digit()
+        && bytes[7].is_ascii_digit()
+}
+
+fn is_gpu_detail_line(trimmed: &str) -> bool {
+    trimmed.starts_with("vendorId:")
+        || trimmed.starts_with("dxgi is dxvk:")
+        || trimmed.starts_with("Upscaler support")
+        || trimmed.starts_with("deviceId:")
+}
+
+fn extract_between<'a>(haystack: &'a str, start_pat: &str, end_pat: &str) -> Option<&'a str> {
+    let start = haystack.find(start_pat)? + start_pat.len();
+    let rest = &haystack[start..];
+    let end = rest.find(end_pat)?;
+    let slice = rest[..end].trim();
+    if slice.is_empty() {
+        None
+    } else {
+        Some(slice)
+    }
+}
+
+fn normalize_upscaler_name(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(['.', ',', '!', ';'])
+        .trim()
+        .strip_suffix(" w/Dx12")
+        .unwrap_or(raw.trim().trim_end_matches(['.', ',', '!', ';']).trim())
+        .trim();
+
+    match trimmed.to_ascii_lowercase().as_str() {
+        "xess" => "XeSS".to_string(),
+        "dlss" => "DLSS".to_string(),
+        "dlssd" => "DLSSD".to_string(),
+        "fsr21" => "FSR 2.1.2".to_string(),
+        "fsr22" => "FSR 2.2.1".to_string(),
+        "fsr31" => "FSR 3.1".to_string(),
+        "ffx" => "FSR 3.X".to_string(),
+        _ => sanitize_text(trimmed, 40),
+    }
+}
+
+fn extract_semver_token(s: &str) -> Option<String> {
+    let token: String = s
+        .trim_start()
+        .chars()
+        .take_while(|c| c.is_ascii_digit() || *c == '.')
+        .collect();
+    let trimmed = token.trim_matches('.');
+    if trimmed.contains('.') && trimmed.chars().any(|c| c.is_ascii_digit()) {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn parse_leading_dimensions(s: &str) -> Option<(u32, u32)> {
+    let trimmed = s.trim_start();
+    let w_end = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    if w_end == 0 {
+        return None;
+    }
+    let w: u32 = trimmed[..w_end].parse().ok()?;
+    let after_w = &trimmed[w_end..];
+    let after_x = after_w
+        .strip_prefix('x')
+        .or_else(|| after_w.strip_prefix('X'))?;
+    let h_end = after_x
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(after_x.len());
+    if h_end == 0 {
+        return None;
+    }
+    let h: u32 = after_x[..h_end].parse().ok()?;
+    Some((w, h))
+}
+
+fn parse_leading_i32(s: &str) -> Option<i32> {
+    let trimmed = s.trim_start();
+    let mut end = 0usize;
+    for (idx, ch) in trimmed.char_indices() {
+        if (idx == 0 && ch == '-') || ch.is_ascii_digit() {
+            end = idx + ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    if end == 0 {
+        None
+    } else {
+        trimmed[..end].parse().ok()
+    }
+}
+
+fn parse_leading_u32(s: &str) -> Option<u32> {
+    let trimmed = s.trim_start();
+    let end = trimmed
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(trimmed.len());
+    if end == 0 {
+        None
+    } else {
+        trimmed[..end].parse().ok()
+    }
+}

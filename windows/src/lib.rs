@@ -5,10 +5,12 @@ pub mod hdr;
 pub mod icons;
 pub mod loader;
 pub mod model;
+pub mod optiscaler;
 pub mod renderer;
 pub mod session;
 pub mod state;
 pub mod ui;
+pub mod watch_folder;
 pub mod win32_move;
 
 use std::ffi::OsString;

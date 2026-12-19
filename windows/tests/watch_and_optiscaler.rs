@@ -1,0 +1,458 @@
+use std::fs::OpenOptions;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use upscale_compare::loader::decode_image_from_path;
+use upscale_compare::model::{ComparisonMetadata, ImageEntry, ImageFormatKind, ImageMetadata};
+use upscale_compare::optiscaler::{
+    apply_optiscaler_to_entry, maybe_populate_gpu, parse_optiscaler_log_str, OptiQualityPreset,
+    OptiScalerLogReader, OptiScalerState,
+};
+use upscale_compare::state::ComparisonState;
+use upscale_compare::watch_folder::{
+    is_supported_watch_image_path, FolderWatcher, WatchConfig, WatchEvent,
+};
+
+fn unique_temp_dir(label: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "upscale-compare-watch-{label}-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn make_tiny_png(r: u8, g: u8, b: u8) -> Vec<u8> {
+    let mut img = image::RgbaImage::new(8, 8);
+    for px in img.pixels_mut() {
+        *px = image::Rgba([r, g, b, 255]);
+    }
+    let mut out = Vec::new();
+    image::DynamicImage::ImageRgba8(img)
+        .write_to(&mut std::io::Cursor::new(&mut out), image::ImageFormat::Png)
+        .unwrap();
+    out
+}
+
+fn wait_for_event(watcher: &FolderWatcher, timeout: Duration) -> WatchEvent {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Some(ev) = watcher.poll() {
+            return ev;
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
+    panic!("timed out waiting for WatchEvent after {timeout:?}");
+}
+
+#[test]
+fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
+    // 1. Initial launch with DX12 XeSS Quality (1707x960 -> 2560x1440) + Detected GPUs block.
+    let log_part1 = "\
+[14:10:01.102345] [I] Detected GPUs:
+                      NVIDIA GeForce RTX 4090
+                          vendorId: 10DE, deviceId: 2684, VRAM: 24564MB
+                          dxgi is dxvk: false, d3d12 is vkd3d-proton: false
+                          Upscaler support - fsr4: false, dlss: true
+[14:10:02.210000] [I] XeSSProxy::InitXeSS XeSS Version: v2.0.1
+[14:10:02.450000] [I] DLSSFeature::ReadVersion DLSS v3.10.2 loaded.
+[14:10:02.610000] [I] FfxApiProxy::InitFfxDx12 FfxApi Dx12 version: 3.1.3
+[14:10:05.100000] [I] NVSDK_NGX_D3D12_CreateFeature Creating OptiScaler feature, HandleId: 1000000
+[14:10:05.100100] [I] NVSDK_NGX_D3D12_CreateFeature Creating XeSS upscaler feature
+[14:10:05.102300] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+";
+
+    let st1 = parse_optiscaler_log_str(log_part1);
+    assert_eq!(st1.gpu_name.as_deref(), Some("NVIDIA GeForce RTX 4090"));
+    assert_eq!(st1.upscaler.as_deref(), Some("XeSS"));
+    assert_eq!(st1.xess_version.as_deref(), Some("2.0.1"));
+    assert_eq!(st1.dlss_version.as_deref(), Some("3.10.2"));
+    assert_eq!(st1.ffx_version.as_deref(), Some("3.1.3"));
+    assert_eq!(st1.input_api.as_deref(), Some("DLSS"));
+    assert_eq!(st1.render_resolution, Some((1707, 960)));
+    assert_eq!(st1.display_resolution, Some((2560, 1440)));
+    assert_eq!(st1.quality_preset, Some(OptiQualityPreset::Quality));
+    assert_eq!(st1.detailed_technology().as_deref(), Some("XeSS 2.0.1"));
+    assert_eq!(st1.detailed_preset().as_deref(), Some("Quality"));
+    assert_eq!(
+        st1.rendering_resolution_string().as_deref(),
+        Some("1707x960")
+    );
+    assert_eq!(
+        st1.format_label(Some((2560, 1440))).as_deref(),
+        Some("XeSS · Quality · 960p → 1440p")
+    );
+
+    // 2. Runtime hot-swap to FSR 3.X/4 with FSR 4 auto-exposure confirmation + Performance mode.
+    let log_part2 = format!(
+        "{log_part1}\
+[14:12:15.001000] [I] FeatureProvider_Dx12::ChangeFeature changeBackend is true, counter: 1
+[14:12:15.001200] [I] FeatureProvider_Dx12::ChangeFeature changing backend to FSR 3.X/4
+[14:12:15.015000] [I] FeatureProvider_Dx12::ChangeFeature changeBackend is true, counter: 2
+[14:12:15.015100] [I] FeatureProvider_Dx12::ChangeFeature Creating new FSR 3.X/4 upscaler
+[14:12:15.015900] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:12:15.030000] [I] FeatureProvider_Dx12::ChangeFeature changeBackend is true, counter: 3
+[14:12:15.032000] [I] FFXFeatureDx12::InitFFX Using OptiScaler auto exposure instead of FSR's
+[14:12:15.040000] [I] FeatureProvider_Dx12::ChangeFeature init successful for FSR 3.X/4, upscaler changed
+"
+    );
+
+    let st2 = parse_optiscaler_log_str(&log_part2);
+    assert_eq!(st2.upscaler.as_deref(), Some("FSR 3.X/4"));
+    assert!(st2.fsr4_active);
+    assert_eq!(st2.short_upscaler_name().as_deref(), Some("FSR 4"));
+    assert_eq!(st2.detailed_technology().as_deref(), Some("FSR 4"));
+    assert_eq!(st2.detailed_preset().as_deref(), Some("Performance"));
+    assert_eq!(st2.render_resolution, Some((1280, 720)));
+    assert_eq!(
+        st2.format_label(Some((2560, 1440))).as_deref(),
+        Some("FSR 4 · Performance · 720p → 1440p")
+    );
+
+    // 3. Runtime hot-swap to DLSS DLAA with Debug-level Preset K override (11 -> K).
+    let log_part3 = format!(
+        "{log_part2}\
+[14:14:00.100000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to DLSS
+[14:14:00.120000] [I] FeatureProvider_Dx12::ChangeFeature Creating new DLSS upscaler
+[14:14:00.121000] [I] IFeature::SetInitParameters Render Resolution: 2560x1440, Display Resolution 2560x1440, Quality: 5
+[14:14:00.122000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 11
+[14:14:00.122100] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:
+[14:14:00.130000] [I] FeatureProvider_Dx12::ChangeFeature init successful for DLSS, upscaler changed
+"
+    );
+
+    let st3 = parse_optiscaler_log_str(&log_part3);
+    assert_eq!(st3.upscaler.as_deref(), Some("DLSS"));
+    assert!(!st3.fsr4_active);
+    assert_eq!(st3.detailed_technology().as_deref(), Some("DLSS 3.10.2"));
+    assert_eq!(st3.detailed_preset().as_deref(), Some("DLAA (Preset K)"));
+    assert_eq!(
+        st3.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS · DLAA (K) · 1440p")
+    );
+}
+
+#[test]
+fn parses_async_tab_format_legacy_codes_vulkan_dx11_and_ignores_framegen_lines() {
+    let log = "\
+18:01:00.001000\tI\tDetected GPUs:
+                      Microsoft Basic Render Driver
+                          vendorId: 1414, deviceId: 8C, VRAM: 0MB
+                      AMD Radeon RX 9070 XT
+                          vendorId: 1002, deviceId: 7550, VRAM: 16384MB
+                          dxgi is dxvk: false, d3d12 is vkd3d-proton: false
+                          Upscaler support - fsr4: fp8, dlss: false
+18:01:02.100000\tI\tNVSDK_NGX_VULKAN_CreateFeature Creating new FSR 2.2.1 upscaler
+18:01:02.100500\tI\tIFeature::SetInitParameters Render Resolution: 2560x1440, Display Resolution 3840x2160, Quality: 2
+18:01:03.000000\tI\tNVSDK_NGX_VULKAN_CreateFeature Creating new Nvngx_FG DLSSG feature with HandleId: 2000001
+18:01:05.200000\tD\tFFXFeatureDx12::EvaluateInternal Input Resolution: 2227x1253
+";
+
+    let st = parse_optiscaler_log_str(log);
+    assert_eq!(st.gpu_name.as_deref(), Some("AMD Radeon RX 9070 XT"));
+    // Frame Generation (`DLSSG`) line must NOT clobber the active upscaler (`FSR 2.2.1`).
+    assert_eq!(st.upscaler.as_deref(), Some("FSR 2.2.1"));
+    // Dynamic resolution update preserves display resolution while updating render resolution.
+    assert_eq!(st.render_resolution, Some((2227, 1253)));
+    assert_eq!(st.display_resolution, Some((3840, 2160)));
+    assert_eq!(
+        st.format_label(None).as_deref(),
+        Some("FSR 2.2.1 · Quality · 1253p → 2160p")
+    );
+
+    // Legacy lowercase backend names & `w/Dx12` suffix normalize cleanly.
+    let legacy = "[09:00:00.000000] [I] FeatureProvider_Dx11::ChangeFeature changing backend to XeSS w/Dx12\n\
+                  [09:00:00.001000] [I] IFeature::SetInitParameters Render Resolution: 1920x1080, Display Resolution 3840x2160, Quality: 3\n";
+    let st_legacy = parse_optiscaler_log_str(legacy);
+    assert_eq!(st_legacy.upscaler.as_deref(), Some("XeSS"));
+    assert_eq!(
+        st_legacy.format_label(None).as_deref(),
+        Some("XeSS · Ultra Performance · 1080p → 2160p")
+    );
+}
+
+#[test]
+fn incremental_log_reader_handles_appends_partial_lines_and_game_restart_truncation() {
+    let tmp_dir = unique_temp_dir("reader");
+    let log_path = tmp_dir.join("OptiScaler.log");
+
+    // Initial write with an unterminated trailing line.
+    std::fs::write(
+        &log_path,
+        "[10:00:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating XeSS upscaler feature\n\
+         [10:00:00.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+    )
+    .unwrap();
+
+    let mut reader = OptiScalerLogReader::new(log_path.clone());
+    let s1 = reader.refresh().unwrap();
+    assert_eq!(s1.upscaler.as_deref(), Some("XeSS"));
+    assert_eq!(s1.render_resolution, Some((1707, 960)));
+    assert_eq!(s1.quality_preset, Some(OptiQualityPreset::Quality));
+
+    // Complete that line and append a backend switch.
+    {
+        let mut f = OpenOptions::new().append(true).open(&log_path).unwrap();
+        writeln!(f).unwrap();
+        writeln!(
+            f,
+            "[10:01:00.000000] [I] FeatureProvider_Dx12::ChangeFeature init successful for DLSS, upscaler changed"
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "[10:01:00.002000] [I] IFeature::SetInitParameters Render Resolution: 1488x837, Display Resolution 2560x1440, Quality: 1"
+        )
+        .unwrap();
+    }
+    let s2 = reader.refresh().unwrap();
+    assert_eq!(s2.upscaler.as_deref(), Some("DLSS"));
+    assert_eq!(s2.render_resolution, Some((1488, 837)));
+    assert_eq!(s2.quality_preset, Some(OptiQualityPreset::Balanced));
+
+    // Simulate game restart truncating `OptiScaler.log` (`SingleFile=true`) to a shorter file.
+    std::fs::write(
+        &log_path,
+        "[11:00:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating FSR 2.1.2 upscaler feature\n",
+    )
+    .unwrap();
+    let s3 = reader.refresh().unwrap();
+    assert_eq!(s3.upscaler.as_deref(), Some("FSR 2.1.2"));
+    assert_eq!(s3.render_resolution, None);
+    assert_eq!(s3.quality_preset, None);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn auto_labeling_disambiguates_duplicates_populates_details_and_preserves_manual_gpu() {
+    let state = parse_optiscaler_log_str(
+        "[12:00:00.000000] [I] Detected GPUs:\n\
+                              NVIDIA GeForce RTX 4080 SUPER\n\
+                                  vendorId: 10DE, deviceId: 2702, VRAM: 16384MB\n\
+         [12:00:01.000000] [I] XeSSProxy::InitXeSS XeSS Version: v2.0.1\n\
+         [12:00:02.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating XeSS upscaler feature\n\
+         [12:00:02.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
+    );
+
+    let make_entry = |name: &str| ImageEntry {
+        id: format!("id-{name}"),
+        path: PathBuf::from(name),
+        name: name.to_string(),
+        label: name.trim_end_matches(".png").to_string(),
+        width: 2560,
+        height: 1440,
+        file_size: 1024,
+        format: ImageFormatKind::Png,
+        metadata: ImageMetadata::default(),
+    };
+
+    let mut e1 = make_entry("capture_001.png");
+    assert!(apply_optiscaler_to_entry(&mut e1, &state, &[]));
+    assert_eq!(e1.label, "XeSS · Quality · 960p → 1440p");
+    assert_eq!(e1.metadata.technology, "XeSS 2.0.1");
+    assert_eq!(e1.metadata.preset, "Quality");
+    assert_eq!(e1.metadata.rendering_resolution, "1707x960");
+
+    // Second screenshot with the exact same OptiScaler state gets a clean `(2)` disambiguator.
+    let mut e2 = make_entry("capture_002.png");
+    assert!(apply_optiscaler_to_entry(
+        &mut e2,
+        &state,
+        std::slice::from_ref(&e1.label)
+    ));
+    assert_eq!(e2.label, "XeSS · Quality · 960p → 1440p (2)");
+
+    // Empty OptiScaler state leaves filename label untouched.
+    let mut e3 = make_entry("manual_shot.png");
+    assert!(!apply_optiscaler_to_entry(
+        &mut e3,
+        &OptiScalerState::default(),
+        &[]
+    ));
+    assert_eq!(e3.label, "manual_shot");
+    assert_eq!(e3.metadata, ImageMetadata::default());
+
+    // Comparison-level GPU is filled when empty, and never overwrites a user-entered value.
+    let mut comp_meta = ComparisonMetadata::default();
+    assert!(maybe_populate_gpu(&mut comp_meta, &state));
+    assert_eq!(comp_meta.gpu, "NVIDIA GeForce RTX 4080 SUPER");
+
+    let mut custom_meta = ComparisonMetadata {
+        gpu: "My Custom GPU Rig".to_string(),
+        ..Default::default()
+    };
+    assert!(!maybe_populate_gpu(&mut custom_meta, &state));
+    assert_eq!(custom_meta.gpu, "My Custom GPU Rig");
+}
+
+#[test]
+fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_live() {
+    let tmp_dir = unique_temp_dir("live-opti");
+    let shots_dir = tmp_dir.join("screenshots");
+    std::fs::create_dir_all(&shots_dir).unwrap();
+    let log_path = tmp_dir.join("OptiScaler.log");
+
+    // Pre-existing screenshot must NOT be auto-imported when watching starts.
+    let preexisting = shots_dir.join("old_before_watch.png");
+    std::fs::write(&preexisting, make_tiny_png(10, 10, 10)).unwrap();
+
+    // Initial OptiScaler log: XeSS Quality 960p -> 1440p on RTX 4090.
+    std::fs::write(
+        &log_path,
+        "[15:00:00.000000] [I] Detected GPUs:\n\
+                              NVIDIA GeForce RTX 4090\n\
+                                  vendorId: 10DE, deviceId: 2684, VRAM: 24564MB\n\
+         [15:00:01.000000] [I] XeSSProxy::InitXeSS XeSS Version: v2.0.1\n\
+         [15:00:02.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating XeSS upscaler feature\n\
+         [15:00:02.005000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
+    )
+    .unwrap();
+
+    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(log_path.clone()));
+    cfg.poll_interval = Duration::from_millis(30);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    // Non-image files are ignored.
+    std::fs::write(shots_dir.join("notes.txt"), b"ignore me").unwrap();
+    std::fs::write(shots_dir.join("partial.tmp"), b"still saving").unwrap();
+
+    // Write shot_1.png incrementally across two writes to verify write-completion stabilization.
+    let png1 = make_tiny_png(220, 40, 40);
+    let shot1_path = shots_dir.join("shot_1.png");
+    let split = png1.len() / 2;
+    std::fs::write(&shot1_path, &png1[..split]).unwrap();
+    std::thread::sleep(Duration::from_millis(45));
+    {
+        let mut f = OpenOptions::new().append(true).open(&shot1_path).unwrap();
+        f.write_all(&png1[split..]).unwrap();
+        f.flush().unwrap();
+    }
+
+    let ev1 = wait_for_event(&watcher, Duration::from_secs(3));
+    let mut comp_state = ComparisonState::default();
+    match ev1 {
+        WatchEvent::NewScreenshot { path, optiscaler } => {
+            assert_eq!(path, shot1_path);
+            let mut decoded = decode_image_from_path(&path, None).unwrap();
+            let opti = optiscaler.expect("OptiScaler snapshot expected");
+            assert!(apply_optiscaler_to_entry(&mut decoded.entry, &opti, &[]));
+            assert!(maybe_populate_gpu(&mut comp_state.metadata, &opti));
+            assert_eq!(decoded.entry.label, "XeSS · Quality · 960p → 1440p");
+            assert_eq!(decoded.entry.metadata.technology, "XeSS 2.0.1");
+            assert_eq!(decoded.entry.metadata.preset, "Quality");
+            assert_eq!(decoded.entry.metadata.rendering_resolution, "1707x960");
+            assert_eq!(comp_state.metadata.gpu, "NVIDIA GeForce RTX 4090");
+            comp_state.add_images(vec![decoded.entry]).unwrap();
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+    // Original screenshot bytes untouched.
+    assert_eq!(std::fs::read(&shot1_path).unwrap(), png1);
+
+    // Switch upscaler in OptiScaler.log to FSR 4 Performance (720p -> 1440p) and drop shot_2.png.
+    {
+        let mut f = OpenOptions::new().append(true).open(&log_path).unwrap();
+        writeln!(
+            f,
+            "[15:02:00.000000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to FSR 3.X/4"
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "[15:02:00.010000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0"
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "[15:02:00.020000] [I] FFXFeatureDx12::InitFFX Using OptiScaler auto exposure instead of FSR's"
+        )
+        .unwrap();
+        writeln!(
+            f,
+            "[15:02:00.030000] [I] FeatureProvider_Dx12::ChangeFeature init successful for FSR 3.X/4, upscaler changed"
+        )
+        .unwrap();
+    }
+
+    let png2 = make_tiny_png(40, 220, 40);
+    let shot2_path = shots_dir.join("shot_2.png");
+    std::fs::write(&shot2_path, &png2).unwrap();
+
+    let ev2 = wait_for_event(&watcher, Duration::from_secs(3));
+    match ev2 {
+        WatchEvent::NewScreenshot { path, optiscaler } => {
+            assert_eq!(path, shot2_path);
+            let mut decoded = decode_image_from_path(&path, None).unwrap();
+            let opti = optiscaler.expect("OptiScaler snapshot expected");
+            let existing: Vec<String> = comp_state
+                .images
+                .iter()
+                .map(|img| img.display_label().to_string())
+                .collect();
+            assert!(apply_optiscaler_to_entry(
+                &mut decoded.entry,
+                &opti,
+                &existing
+            ));
+            assert_eq!(decoded.entry.label, "FSR 4 · Performance · 720p → 1440p");
+            assert_eq!(decoded.entry.metadata.technology, "FSR 4");
+            assert_eq!(decoded.entry.metadata.preset, "Performance");
+            assert_eq!(decoded.entry.metadata.rendering_resolution, "1280x720");
+            comp_state.add_images(vec![decoded.entry]).unwrap();
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+    assert_eq!(comp_state.images.len(), 2);
+    assert_eq!(std::fs::read(&shot2_path).unwrap(), png2);
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn watch_folder_standalone_without_optiscaler_and_supported_extensions_filter() {
+    for ext in [
+        "png", "PNG", "jpg", "JPEG", "webp", "bmp", "avif", "jxl", "jxr", "heic", "HEIF", "tif",
+        "TIFF",
+    ] {
+        let p = Path::new("shot").with_extension(ext);
+        assert!(
+            is_supported_watch_image_path(&p),
+            "expected .{ext} to be accepted by Watch Folder"
+        );
+    }
+    for rejected in ["json", "log", "ini", "tmp", "txt", "mp4", "dng"] {
+        let p = Path::new("file").with_extension(rejected);
+        assert!(
+            !is_supported_watch_image_path(&p),
+            "expected .{rejected} to be ignored by Watch Folder"
+        );
+    }
+
+    let tmp_dir = unique_temp_dir("standalone");
+    let mut cfg = WatchConfig::new(tmp_dir.clone(), None);
+    cfg.poll_interval = Duration::from_millis(30);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    let shot_path = tmp_dir.join("Standalone_Capture.png");
+    let png = make_tiny_png(80, 120, 240);
+    std::fs::write(&shot_path, &png).unwrap();
+
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot { path, optiscaler } => {
+            assert_eq!(path, shot_path);
+            assert!(optiscaler.is_none());
+            let decoded = decode_image_from_path(&path, None).unwrap();
+            assert_eq!(decoded.entry.label, "Standalone_Capture");
+            assert_eq!(decoded.entry.metadata, ImageMetadata::default());
+        }
+        WatchEvent::Error(e) => panic!("unexpected standalone watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
