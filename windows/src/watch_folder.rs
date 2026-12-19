@@ -1,0 +1,292 @@
+use crate::loader::detect_image_format;
+use crate::optiscaler::{OptiScalerLogReader, OptiScalerState};
+use std::collections::{HashMap, HashSet};
+use std::fs::File;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime};
+
+/// Supported screenshot file extensions monitored by Watch Folder (case-insensitive).
+pub const WATCH_SUPPORTED_EXTENSIONS: [&str; 12] = [
+    "png", "jpg", "jpeg", "webp", "bmp", "avif", "jxl", "jxr", "heic", "heif", "tif", "tiff",
+];
+
+/// Returns `true` when `path` has a supported screenshot image extension (case-insensitive).
+pub fn is_supported_watch_image_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            WATCH_SUPPORTED_EXTENSIONS
+                .iter()
+                .any(|&supported| ext.eq_ignore_ascii_case(supported))
+        })
+}
+
+/// Configuration for a Watch Folder session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WatchConfig {
+    pub folder: PathBuf,
+    pub optiscaler_log: Option<PathBuf>,
+    pub poll_interval: Duration,
+    /// Minimum consecutive stable polls (unchanged file size & modified time) before reading.
+    pub stable_polls_required: u32,
+    /// Maximum time to wait for a newly appearing file to finish writing before giving up.
+    pub write_timeout: Duration,
+}
+
+impl WatchConfig {
+    pub fn new(folder: PathBuf, optiscaler_log: Option<PathBuf>) -> Self {
+        Self {
+            folder,
+            optiscaler_log,
+            poll_interval: Duration::from_millis(250),
+            stable_polls_required: 2,
+            write_timeout: Duration::from_secs(30),
+        }
+    }
+}
+
+/// Events emitted from the background folder watcher to the UI thread.
+#[derive(Debug, Clone)]
+pub enum WatchEvent {
+    NewScreenshot {
+        path: PathBuf,
+        optiscaler: Option<OptiScalerState>,
+    },
+    Error(String),
+}
+
+struct PendingFile {
+    size: u64,
+    modified: Option<SystemTime>,
+    first_seen: Instant,
+    stable_polls: u32,
+}
+
+/// Pure-Rust, read-only background folder watcher using `std::fs::read_dir` polling and
+/// write-completion stabilization. Uses zero Win32 hooks, zero screen-capture APIs, and never
+/// writes to the watched directory or `OptiScaler.log`.
+pub struct FolderWatcher {
+    stop_tx: Option<Sender<()>>,
+    event_rx: Receiver<WatchEvent>,
+    thread: Option<JoinHandle<()>>,
+    config: WatchConfig,
+}
+
+impl FolderWatcher {
+    /// Starts watching `config.folder` on a background thread.
+    /// Captures a baseline snapshot of existing files synchronously so only screenshots created
+    /// *after* watching starts are imported.
+    pub fn start(config: WatchConfig, repaint: impl Fn() + Send + 'static) -> Result<Self, String> {
+        let meta = std::fs::metadata(&config.folder).map_err(|err| {
+            format!(
+                "Cannot watch folder {}: {err}",
+                config.folder.to_string_lossy()
+            )
+        })?;
+        if !meta.is_dir() {
+            return Err(format!(
+                "{} is not a directory.",
+                config.folder.to_string_lossy()
+            ));
+        }
+
+        // Snapshot existing files immediately so pre-existing screenshots are never imported.
+        let mut known_files = HashSet::new();
+        for path in scan_supported_files(&config.folder)? {
+            known_files.insert(path);
+        }
+
+        // Prime the OptiScaler log reader if configured (tolerating a not-yet-created log file).
+        let mut log_reader = config.optiscaler_log.clone().map(OptiScalerLogReader::new);
+        if let Some(reader) = log_reader.as_mut() {
+            let _ = reader.refresh();
+        }
+
+        let (stop_tx, stop_rx) = mpsc::channel::<()>();
+        let (event_tx, event_rx) = mpsc::channel::<WatchEvent>();
+        let worker_cfg = config.clone();
+
+        let thread = std::thread::Builder::new()
+            .name("watch-folder".to_string())
+            .spawn(move || {
+                watch_loop(
+                    worker_cfg,
+                    known_files,
+                    log_reader,
+                    stop_rx,
+                    event_tx,
+                    repaint,
+                );
+            })
+            .map_err(|err| format!("Failed to start Watch Folder thread: {err}"))?;
+
+        Ok(Self {
+            stop_tx: Some(stop_tx),
+            event_rx,
+            thread: Some(thread),
+            config,
+        })
+    }
+
+    pub fn config(&self) -> &WatchConfig {
+        &self.config
+    }
+
+    pub fn poll(&self) -> Option<WatchEvent> {
+        self.event_rx.try_recv().ok()
+    }
+
+    pub fn stop(&mut self) {
+        if let Some(tx) = self.stop_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for FolderWatcher {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+fn watch_loop(
+    config: WatchConfig,
+    mut known_files: HashSet<PathBuf>,
+    mut log_reader: Option<OptiScalerLogReader>,
+    stop_rx: Receiver<()>,
+    event_tx: Sender<WatchEvent>,
+    repaint: impl Fn() + Send + 'static,
+) {
+    let mut pending: HashMap<PathBuf, PendingFile> = HashMap::new();
+    let mut reported_read_error = false;
+
+    loop {
+        match stop_rx.recv_timeout(config.poll_interval) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        }
+
+        let current_files = match scan_supported_files(&config.folder) {
+            Ok(files) => {
+                reported_read_error = false;
+                files
+            }
+            Err(err) => {
+                if !reported_read_error {
+                    reported_read_error = true;
+                    let _ = event_tx.send(WatchEvent::Error(err));
+                    repaint();
+                }
+                continue;
+            }
+        };
+
+        let current_set: HashSet<PathBuf> = current_files.iter().cloned().collect();
+        // Clean up any pending entries whose temp/aborted file disappeared.
+        pending.retain(|p, _| current_set.contains(p));
+
+        let now = Instant::now();
+        let mut ready: Vec<(Option<SystemTime>, PathBuf)> = Vec::new();
+
+        for path in current_files {
+            if known_files.contains(&path) {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&path) else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let size = meta.len();
+            let modified = meta.modified().ok();
+
+            let entry = pending.entry(path.clone()).or_insert_with(|| PendingFile {
+                size,
+                modified,
+                first_seen: now,
+                stable_polls: 0,
+            });
+
+            if size > 0 && entry.size == size && entry.modified == modified {
+                entry.stable_polls = entry.stable_polls.saturating_add(1);
+            } else {
+                entry.size = size;
+                entry.modified = modified;
+                entry.stable_polls = 0;
+            }
+
+            if entry.stable_polls >= config.stable_polls_required
+                && file_header_is_readable_image(&path)
+            {
+                ready.push((modified, path));
+            } else if now.duration_since(entry.first_seen) >= config.write_timeout {
+                // Stop retrying files that never finish writing or are not valid images.
+                pending.remove(&path);
+                known_files.insert(path);
+            }
+        }
+
+        if !ready.is_empty() {
+            // Preserve chronological capture order if multiple files become ready together.
+            ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+            // Snapshot the latest OptiScaler state right when the new screenshot(s) settle.
+            let opti_snapshot = log_reader.as_mut().and_then(|reader| reader.refresh().ok());
+
+            for (_, path) in ready {
+                pending.remove(&path);
+                known_files.insert(path.clone());
+                if event_tx
+                    .send(WatchEvent::NewScreenshot {
+                        path,
+                        optiscaler: opti_snapshot.clone(),
+                    })
+                    .is_err()
+                {
+                    return;
+                }
+            }
+            repaint();
+        }
+    }
+}
+
+fn scan_supported_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
+    let entries = std::fs::read_dir(folder)
+        .map_err(|err| format!("Could not read watched folder {}: {err}", folder.display()))?;
+    let mut files = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if is_supported_watch_image_path(&path)
+            && entry.file_type().map(|ft| ft.is_file()).unwrap_or(false)
+        {
+            files.push(path);
+        }
+    }
+    Ok(files)
+}
+
+/// Checks read-only that the file can be opened without sharing violation and begins with a
+/// recognized supported image header. Never mutates file bytes.
+fn file_header_is_readable_image(path: &Path) -> bool {
+    let Ok(mut file) = File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 64];
+    let mut total = 0usize;
+    while total < header.len() {
+        match file.read(&mut header[total..]) {
+            Ok(0) => break,
+            Ok(n) => total += n,
+            Err(_) => return false,
+        }
+    }
+    total > 0 && detect_image_format(&header[..total]).is_some()
+}
