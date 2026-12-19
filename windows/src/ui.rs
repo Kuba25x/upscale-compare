@@ -9,9 +9,9 @@ use crate::geometry::{
 use crate::icons::{draw_brand_mark, draw_icon, draw_icon_with_stroke, Icon};
 use crate::loader::{BackgroundLoader, DecodedImage, LoadAction, LoadEvent, LoadRequest};
 use crate::model::{
-    format_bytes, format_physical_zoom, sanitize_text, slot_label, AlignmentMode, CompareMode,
-    ComparisonMetadata, ImageEntry, Point, Size, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IMAGES,
-    MAX_LABEL_CHARS, MAX_PIXELS, MIN_SIDE_PANES, ZOOM_PRESETS,
+    format_bytes, format_physical_zoom, slot_label, AlignmentMode, CompareMode, ComparisonMetadata,
+    ImageEntry, Point, Size, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS,
+    MAX_PIXELS, MIN_SIDE_PANES, ZOOM_PRESETS,
 };
 use crate::renderer::{
     BackdropStageSlot, ComparisonPaintCallback, FullUiBackdropBlurCallback, GpuImageStore,
@@ -688,9 +688,14 @@ struct InlineRename {
     just_opened: bool,
 }
 
+struct MetadataDraftEntry {
+    image: ImageEntry,
+    active_slot: Option<usize>,
+}
+
 struct MetadataDraft {
     metadata: ComparisonMetadata,
-    images: Vec<ImageEntry>,
+    entries: Vec<MetadataDraftEntry>,
     error: String,
 }
 
@@ -3333,9 +3338,24 @@ impl UpscaleCompareApp {
                     .on_hover_text("Comparison details")
                     .clicked()
                 {
+                    let entries = self
+                        .state
+                        .details_display_order()
+                        .into_iter()
+                        .filter_map(|item| {
+                            self.state
+                                .images
+                                .get(item.image_index)
+                                .cloned()
+                                .map(|image| MetadataDraftEntry {
+                                    image,
+                                    active_slot: item.active_slot,
+                                })
+                        })
+                        .collect();
                     self.metadata_draft = Some(MetadataDraft {
                         metadata: self.state.metadata.clone(),
-                        images: self.state.images.clone(),
+                        entries,
                         error: String::new(),
                     });
                     self.modal = Some(ActiveModal::Metadata);
@@ -4952,89 +4972,120 @@ impl UpscaleCompareApp {
 
         ui.add_space(17.0);
         let card_inner_w = (inner_w - 30.0).max(200.0); // 14px padding + 1px border per side
-        for image in &mut draft.images {
-            Frame::new()
-                .fill(BG_MODAL)
-                .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
-                .corner_radius(CornerRadius::same(7))
-                .inner_margin(Margin::same(14))
-                .show(ui, |ui| {
-                    ui.set_width(card_inner_w);
-                    ui.spacing_mut().item_spacing.y = 0.0;
+        for entry in &mut draft.entries {
+            let active_slot = entry.active_slot;
+            let image = &mut entry.image;
+            let card_id = image.id.clone();
+            ui.push_id(card_id, |ui| {
+                Frame::new()
+                    .fill(BG_MODAL)
+                    .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
+                    .corner_radius(CornerRadius::same(7))
+                    .inner_margin(Margin::same(14))
+                    .show(ui, |ui| {
+                        ui.set_width(card_inner_w);
+                        ui.spacing_mut().item_spacing.y = 0.0;
 
-                    // Compact 20px screenshot heading row (`.metadata-image-heading { margin-bottom: 13px; }`)
-                    let meta_summary = format!(
-                        "{} × {} · {} · {}",
-                        image.width,
-                        image.height,
-                        format_bytes(image.file_size),
-                        image.format.badge_name()
-                    );
-                    let meta_w = ui
-                        .painter()
-                        .layout_no_wrap(meta_summary.clone(), font_regular(10.0), TEXT_MUTED)
-                        .size()
-                        .x;
-                    ui.allocate_ui_with_layout(
-                        Vec2::new(card_inner_w, 20.0),
-                        Layout::left_to_right(Align::Center),
-                        |ui| {
-                            let label_max_w = (card_inner_w - meta_w - 16.0).max(80.0);
-                            let (label_rect, _) = ui
-                                .allocate_exact_size(Vec2::new(label_max_w, 20.0), Sense::hover());
-                            let label_galley = layout_truncated(
-                                ui.painter(),
-                                image.display_label(),
-                                font_semibold(12.0),
-                                TEXT_MODAL,
-                                label_max_w,
-                            );
-                            ui.painter().galley(
-                                Pos2::new(
-                                    label_rect.left(),
-                                    label_rect.center().y - label_galley.size().y * 0.5,
-                                ),
-                                label_galley,
-                                TEXT_MODAL,
-                            );
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                ui.label(
-                                    RichText::new(meta_summary)
-                                        .font(font_regular(10.0))
-                                        .color(TEXT_MUTED),
+                        // Compact 20px screenshot heading row (`.metadata-image-heading { margin-bottom: 13px; }`)
+                        let meta_summary = format!(
+                            "{} × {} · {} · {}",
+                            image.width,
+                            image.height,
+                            format_bytes(image.file_size),
+                            image.format.badge_name()
+                        );
+                        let meta_w = ui
+                            .painter()
+                            .layout_no_wrap(meta_summary.clone(), font_regular(10.0), TEXT_MUTED)
+                            .size()
+                            .x;
+                        let badge_reserved_w = if active_slot.is_some() { 28.0 } else { 0.0 };
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(card_inner_w, 20.0),
+                            Layout::left_to_right(Align::Center),
+                            |ui| {
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                if let Some(slot) = active_slot {
+                                    let pal = slot_badge_palette(slot);
+                                    let letter = slot_label(slot);
+                                    let (badge_rect, _) =
+                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::hover());
+                                    ui.painter().rect(
+                                        badge_rect,
+                                        CornerRadius::same(5),
+                                        pal.slot_bg,
+                                        Stroke::new(1.0_f32, pal.slot_border),
+                                        StrokeKind::Inside,
+                                    );
+                                    ui.painter().text(
+                                        badge_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        letter,
+                                        font_semibold(10.0),
+                                        pal.slot_text,
+                                    );
+                                    ui.add_space(8.0);
+                                }
+                                let label_max_w =
+                                    (card_inner_w - badge_reserved_w - meta_w - 16.0).max(80.0);
+                                let (label_rect, _) = ui.allocate_exact_size(
+                                    Vec2::new(label_max_w, 20.0),
+                                    Sense::hover(),
                                 );
-                            });
-                        },
-                    );
-                    ui.add_space(13.0);
+                                let label_galley = layout_truncated(
+                                    ui.painter(),
+                                    image.display_label(),
+                                    font_semibold(12.0),
+                                    TEXT_MODAL,
+                                    label_max_w,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(
+                                        label_rect.left(),
+                                        label_rect.center().y - label_galley.size().y * 0.5,
+                                    ),
+                                    label_galley,
+                                    TEXT_MODAL,
+                                );
+                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                    ui.label(
+                                        RichText::new(meta_summary)
+                                            .font(font_regular(10.0))
+                                            .color(TEXT_MUTED),
+                                    );
+                                });
+                            },
+                        );
+                        ui.add_space(13.0);
 
-                    let prev_x = ui.spacing().item_spacing.x;
-                    ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.columns(3, |cols| {
-                        labeled_input(
-                            &mut cols[0],
-                            "Upscaling technology",
-                            &mut image.metadata.technology,
-                            "",
-                            80,
-                        );
-                        labeled_input(
-                            &mut cols[1],
-                            "Quality preset",
-                            &mut image.metadata.preset,
-                            "",
-                            80,
-                        );
-                        labeled_input(
-                            &mut cols[2],
-                            "Rendering resolution",
-                            &mut image.metadata.rendering_resolution,
-                            "",
-                            80,
-                        );
+                        let prev_x = ui.spacing().item_spacing.x;
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.columns(3, |cols| {
+                            labeled_input(
+                                &mut cols[0],
+                                "Upscaling technology",
+                                &mut image.metadata.technology,
+                                "",
+                                80,
+                            );
+                            labeled_input(
+                                &mut cols[1],
+                                "Quality preset",
+                                &mut image.metadata.preset,
+                                "",
+                                80,
+                            );
+                            labeled_input(
+                                &mut cols[2],
+                                "Rendering resolution",
+                                &mut image.metadata.rendering_resolution,
+                                "",
+                                80,
+                            );
+                        });
+                        ui.spacing_mut().item_spacing.x = prev_x;
                     });
-                    ui.spacing_mut().item_spacing.x = prev_x;
-                });
+            });
             ui.add_space(17.0);
         }
 
@@ -5080,19 +5131,14 @@ impl UpscaleCompareApp {
         );
 
         if save {
-            if let Some(mut draft) = self.metadata_draft.take() {
-                draft.metadata.game = sanitize_text(&draft.metadata.game, 120);
-                draft.metadata.gpu = sanitize_text(&draft.metadata.gpu, 160);
-                draft.metadata.settings = sanitize_text(&draft.metadata.settings, 2000);
-                draft.metadata.description = sanitize_text(&draft.metadata.description, 2000);
-                for (existing, edited) in self.state.images.iter_mut().zip(draft.images.iter()) {
-                    existing.metadata.technology = sanitize_text(&edited.metadata.technology, 80);
-                    existing.metadata.preset = sanitize_text(&edited.metadata.preset, 80);
-                    existing.metadata.rendering_resolution =
-                        sanitize_text(&edited.metadata.rendering_resolution, 80);
-                }
-                self.state.metadata = draft.metadata;
-                self.state.dirty_session = true;
+            if let Some(draft) = self.metadata_draft.take() {
+                let updates: Vec<(String, crate::model::ImageMetadata)> = draft
+                    .entries
+                    .into_iter()
+                    .map(|entry| (entry.image.id, entry.image.metadata))
+                    .collect();
+                self.state
+                    .apply_comparison_details(draft.metadata, &updates);
                 self.save_session_now();
             }
             self.modal = None;
