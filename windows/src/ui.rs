@@ -14,7 +14,7 @@ use crate::model::{
     MAX_LABEL_CHARS, MAX_PIXELS, MIN_SIDE_PANES, ZOOM_PRESETS,
 };
 use crate::optiscaler::{
-    apply_optiscaler_to_entry, maybe_populate_gpu, OptiScalerLogReader, OptiScalerState,
+    apply_optiscaler_to_entry, maybe_populate_gpu, OptiScalerDirReader, OptiScalerState,
 };
 use crate::renderer::{
     BackdropStageSlot, ComparisonPaintCallback, FullUiBackdropBlurCallback, GpuImageStore,
@@ -715,7 +715,7 @@ enum PickerResult {
     PickWatchFolder {
         path: Option<PathBuf>,
     },
-    PickOptiScalerLog {
+    PickOptiScalerFolder {
         path: Option<PathBuf>,
     },
 }
@@ -729,6 +729,8 @@ struct WatchCapture {
     path: PathBuf,
     optiscaler: Option<OptiScalerState>,
 }
+
+type OptiScalerPreviewResult = Result<Option<(PathBuf, OptiScalerState)>, String>;
 
 pub struct UpscaleCompareApp {
     state: ComparisonState,
@@ -768,13 +770,13 @@ pub struct UpscaleCompareApp {
     pending_restore_session: Option<SavedSession>,
     pending_import: Option<PendingImport>,
     watch_folder_path: Option<PathBuf>,
-    watch_optiscaler_log_path: Option<PathBuf>,
+    watch_optiscaler_folder_path: Option<PathBuf>,
     watch_watcher: Option<FolderWatcher>,
     watch_queue: VecDeque<WatchCapture>,
     pending_watch_optiscaler: Option<OptiScalerState>,
     watch_loading_active: bool,
     watch_modal_error: Option<String>,
-    watch_preview_cache: Option<(PathBuf, Instant, Result<OptiScalerState, String>)>,
+    watch_preview_cache: Option<(PathBuf, Instant, OptiScalerPreviewResult)>,
     watch_limit_notified: bool,
 }
 
@@ -835,7 +837,7 @@ impl UpscaleCompareApp {
             pending_restore_session: None,
             pending_import: None,
             watch_folder_path: None,
-            watch_optiscaler_log_path: None,
+            watch_optiscaler_folder_path: None,
             watch_watcher: None,
             watch_queue: VecDeque::new(),
             pending_watch_optiscaler: None,
@@ -1064,16 +1066,14 @@ impl UpscaleCompareApp {
             .ok();
     }
 
-    fn request_optiscaler_log_dialog(&mut self, ctx: &egui::Context) {
+    fn request_optiscaler_folder_dialog(&mut self, ctx: &egui::Context) {
         if self.picker_open {
             return;
         }
         let initial_dir = self
-            .watch_optiscaler_log_path
-            .as_deref()
-            .and_then(|p| p.parent())
+            .watch_optiscaler_folder_path
+            .clone()
             .filter(|dir| dir.exists())
-            .map(PathBuf::from)
             .or_else(|| self.watch_folder_path.clone().filter(|dir| dir.exists()));
 
         self.picker_open = true;
@@ -1081,16 +1081,15 @@ impl UpscaleCompareApp {
         let ctx_clone = ctx.clone();
 
         std::thread::Builder::new()
-            .name("optiscaler-log-picker".to_string())
+            .name("optiscaler-folder-picker".to_string())
             .spawn(move || {
                 let mut dialog = rfd::FileDialog::new()
-                    .set_title("Select OptiScaler.log")
-                    .add_filter("OptiScaler log (*.log, *.txt)", &["log", "txt"]);
+                    .set_title("Choose OptiScaler folder (containing OptiScaler.ini)");
                 if let Some(dir) = initial_dir {
                     dialog = dialog.set_directory(dir);
                 }
-                let path = dialog.pick_file();
-                let _ = tx.send(PickerResult::PickOptiScalerLog { path });
+                let path = dialog.pick_folder();
+                let _ = tx.send(PickerResult::PickOptiScalerFolder { path });
                 ctx_clone.request_repaint();
             })
             .ok();
@@ -1102,8 +1101,8 @@ impl UpscaleCompareApp {
             return;
         };
         self.stop_watch_folder();
-        let log_path = self.watch_optiscaler_log_path.clone();
-        let cfg = WatchConfig::new(folder.clone(), log_path.clone());
+        let opti_folder = self.watch_optiscaler_folder_path.clone();
+        let cfg = WatchConfig::new(folder.clone(), opti_folder.clone());
         let ctx_clone = ctx.clone();
         match FolderWatcher::start(cfg, move || {
             ctx_clone.request_repaint();
@@ -1118,8 +1117,8 @@ impl UpscaleCompareApp {
                         .and_then(|n| n.to_str())
                         .filter(|s| !s.is_empty())
                         .unwrap_or("folder");
-                    let msg = if log_path.is_some() {
-                        format!("Watching {folder_name} with OptiScaler.log")
+                    let msg = if opti_folder.is_some() {
+                        format!("Watching {folder_name} with OptiScaler")
                     } else {
                         format!("Watching {folder_name} for new screenshots")
                     };
@@ -1141,15 +1140,15 @@ impl UpscaleCompareApp {
         self.watch_limit_notified = false;
     }
 
-    fn optiscaler_log_preview(&mut self) -> Option<Result<OptiScalerState, String>> {
-        let path = self.watch_optiscaler_log_path.clone()?;
+    fn optiscaler_folder_preview(&mut self) -> Option<OptiScalerPreviewResult> {
+        let path = self.watch_optiscaler_folder_path.clone()?;
         let now = Instant::now();
         if let Some((cached_path, fetched_at, res)) = &self.watch_preview_cache {
             if cached_path == &path && now.duration_since(*fetched_at) < Duration::from_secs(1) {
                 return Some(res.clone());
             }
         }
-        let mut reader = OptiScalerLogReader::new(path.clone());
+        let mut reader = OptiScalerDirReader::new(path.clone());
         let res = reader.refresh();
         self.watch_preview_cache = Some((path, now, res.clone()));
         Some(res)
@@ -1378,9 +1377,9 @@ impl UpscaleCompareApp {
                         }
                     }
                 }
-                PickerResult::PickOptiScalerLog { path } => {
+                PickerResult::PickOptiScalerFolder { path } => {
                     if let Some(path) = path {
-                        self.watch_optiscaler_log_path = Some(path);
+                        self.watch_optiscaler_folder_path = Some(path);
                         self.watch_preview_cache = None;
                         if self.is_watching() {
                             self.start_watch_folder(ctx, true);
@@ -2114,9 +2113,9 @@ impl UpscaleCompareApp {
                             .and_then(|p| p.file_name())
                             .and_then(|n| n.to_str())
                             .unwrap_or("folder");
-                        let hover_text = if self.watch_optiscaler_log_path.is_some() {
+                        let hover_text = if self.watch_optiscaler_folder_path.is_some() {
                             format!(
-                                "Watching {folder_hint} with OptiScaler.log — click to manage or stop"
+                                "Watching {folder_hint} with OptiScaler — click to manage or stop"
                             )
                         } else {
                             format!("Watching {folder_hint} — click to manage or stop")
@@ -2146,8 +2145,11 @@ impl UpscaleCompareApp {
                         } else {
                             pill_rect.center().x
                         };
-                        ui.painter()
-                            .circle_filled(Pos2::new(dot_x, pill_rect.center().y), 3.5, ACCENT);
+                        ui.painter().circle_filled(
+                            Pos2::new(dot_x, pill_rect.center().y),
+                            3.5,
+                            ACCENT,
+                        );
                         if show_label {
                             ui.painter().galley(
                                 Pos2::new(
@@ -2920,7 +2922,7 @@ impl UpscaleCompareApp {
                     Vec2::new(watch_w, row_h),
                 );
                 let watch_resp = ui.allocate_rect(watch_rect, Sense::click()).on_hover_text(
-                    "Automatically import new screenshots (optional OptiScaler.log)",
+                    "Automatically import new screenshots (optional OptiScaler folder)",
                 );
                 let (watch_bg, watch_border, watch_fg) = if watching {
                     if watch_resp.hovered() {
@@ -5267,7 +5269,7 @@ impl UpscaleCompareApp {
                     11.5,
                     !self.picker_open,
                 )
-                .on_hover_text("Automatically import new screenshots (optional OptiScaler.log)");
+                .on_hover_text("Automatically import new screenshots (optional OptiScaler folder)");
                 if watching {
                     // Subtle green active dot at top-right corner of the Watch folder button.
                     ui.painter().circle_filled(
@@ -5893,81 +5895,94 @@ impl UpscaleCompareApp {
             },
         );
 
-        // 2. OptiScaler.log (optional)
+        // 2. OptiScaler folder (optional)
         ui.add_space(14.0);
         ui.label(
-            RichText::new("OptiScaler.log (optional)")
+            RichText::new("OptiScaler folder (optional)")
                 .font(font_semibold(12.0))
                 .color(TEXT_LABEL),
         );
         ui.add_space(5.0);
 
-        let has_log = self.watch_optiscaler_log_path.is_some();
-        let log_btns_w = if has_log {
+        let has_opti_folder = self.watch_optiscaler_folder_path.is_some();
+        let opti_btns_w = if has_opti_folder {
             browse_w + row_gap + clear_w + row_gap
         } else {
             browse_w + row_gap
         };
-        let log_box_w = (inner_w - log_btns_w).max(120.0);
-        let mut clear_log = false;
+        let opti_box_w = (inner_w - opti_btns_w).max(120.0);
+        let mut clear_opti_folder = false;
 
         ui.allocate_ui_with_layout(
             Vec2::new(inner_w, 34.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 ui.spacing_mut().item_spacing.x = row_gap;
-                let (log_text, is_placeholder) = match &self.watch_optiscaler_log_path {
+                let (folder_text, is_placeholder) = match &self.watch_optiscaler_folder_path {
                     Some(p) => (p.to_string_lossy().into_owned(), false),
                     None => ("None — use screenshot filenames".to_string(), true),
                 };
-                render_readonly_path_box(ui, log_box_w, 34.0, &log_text, is_placeholder);
+                render_readonly_path_box(ui, opti_box_w, 34.0, &folder_text, is_placeholder);
                 if secondary_button(ui, "Browse…", Vec2::new(browse_w, 34.0), !busy_picker)
                     .clicked()
                 {
-                    self.request_optiscaler_log_dialog(ctx);
+                    self.request_optiscaler_folder_dialog(ctx);
                 }
-                if has_log
+                if has_opti_folder
                     && secondary_button(ui, "Clear", Vec2::new(clear_w, 34.0), !busy_picker)
                         .clicked()
                 {
-                    clear_log = true;
+                    clear_opti_folder = true;
                 }
             },
         );
 
-        if clear_log {
-            self.watch_optiscaler_log_path = None;
+        if clear_opti_folder {
+            self.watch_optiscaler_folder_path = None;
             self.watch_preview_cache = None;
             if self.is_watching() {
                 self.start_watch_folder(ctx, true);
             }
         }
 
-        // Live OptiScaler.log status preview when a log file is configured
-        if let Some(preview) = self.optiscaler_log_preview() {
+        // Live OptiScaler status preview when an OptiScaler folder is configured
+        if let Some(preview) = self.optiscaler_folder_preview() {
             ui.add_space(6.0);
             match preview {
-                Ok(opti_state) => {
+                Ok(Some((log_path, opti_state))) => {
+                    let log_name = log_path
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .unwrap_or("OptiScaler.log");
                     if let Some(summary) = opti_state.preview_summary() {
                         ui.label(
-                            RichText::new(format!("Detected: {summary}"))
+                            RichText::new(format!("Detected ({log_name}): {summary}"))
                                 .font(font_regular(11.0))
                                 .color(ACCENT),
                         );
                     } else {
                         ui.label(
-                            RichText::new(
-                                "Log file ready — waiting for OptiScaler upscaler activity.",
-                            )
+                            RichText::new(format!(
+                                "Found {log_name} — waiting for OptiScaler upscaler activity."
+                            ))
                             .font(font_regular(11.0))
                             .color(TEXT_MUTED),
                         );
                     }
                 }
+                Ok(None) => {
+                    ui.label(
+                        RichText::new(
+                            "No OptiScaler*.log found yet — will detect automatically once the game starts.",
+                        )
+                        .font(font_regular(11.0))
+                        .color(TEXT_MUTED),
+                    );
+                }
                 Err(_) => {
                     ui.label(
                         RichText::new(
-                            "Log file not readable yet — will read automatically once created.",
+                            "OptiScaler log not readable yet — will retry automatically as screenshots arrive.",
                         )
                         .font(font_regular(11.0))
                         .color(TEXT_MUTED),
@@ -5987,7 +6002,7 @@ impl UpscaleCompareApp {
                 ui.set_width((inner_w - 24.0).max(120.0));
                 ui.label(
                     RichText::new(
-                        "When OptiScaler.log is selected, each new screenshot is automatically named and its Edit comparison details (upscaler, quality preset, render resolution, and GPU) are filled in. Set LogToFile=true in OptiScaler.ini (LogLevel=2 Info or lower; SingleFile=true).",
+                        "Pick the game folder containing OptiScaler.ini. As each screenshot arrives, Upscale Compare automatically reads the latest OptiScaler*.log (works with SingleFile=true or false) to name the image and fill Edit comparison details. Set LogToFile=true in OptiScaler.ini (LogLevel=2 Info or lower).",
                     )
                     .font(font_regular(11.0))
                     .color(TEXT_MUTED),

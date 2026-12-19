@@ -1,5 +1,5 @@
 use crate::loader::detect_image_format;
-use crate::optiscaler::{OptiScalerLogReader, OptiScalerState};
+use crate::optiscaler::{OptiScalerDirReader, OptiScalerState};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -28,7 +28,9 @@ pub fn is_supported_watch_image_path(path: &Path) -> bool {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WatchConfig {
     pub folder: PathBuf,
-    pub optiscaler_log: Option<PathBuf>,
+    /// Optional game/OptiScaler folder where `OptiScaler.ini` and `OptiScaler*.log` live
+    /// (also accepts a direct `.log` path if supplied programmatically).
+    pub optiscaler_folder: Option<PathBuf>,
     pub poll_interval: Duration,
     /// Minimum consecutive stable polls (unchanged file size & modified time) before reading.
     pub stable_polls_required: u32,
@@ -37,10 +39,10 @@ pub struct WatchConfig {
 }
 
 impl WatchConfig {
-    pub fn new(folder: PathBuf, optiscaler_log: Option<PathBuf>) -> Self {
+    pub fn new(folder: PathBuf, optiscaler_folder: Option<PathBuf>) -> Self {
         Self {
             folder,
-            optiscaler_log,
+            optiscaler_folder,
             poll_interval: Duration::from_millis(250),
             stable_polls_required: 2,
             write_timeout: Duration::from_secs(30),
@@ -67,7 +69,7 @@ struct PendingFile {
 
 /// Pure-Rust, read-only background folder watcher using `std::fs::read_dir` polling and
 /// write-completion stabilization. Uses zero Win32 hooks, zero screen-capture APIs, and never
-/// writes to the watched directory or `OptiScaler.log`.
+/// writes to the watched directory or `OptiScaler*.log`.
 pub struct FolderWatcher {
     stop_tx: Option<Sender<()>>,
     event_rx: Receiver<WatchEvent>,
@@ -99,8 +101,11 @@ impl FolderWatcher {
             known_files.insert(path);
         }
 
-        // Prime the OptiScaler log reader if configured (tolerating a not-yet-created log file).
-        let mut log_reader = config.optiscaler_log.clone().map(OptiScalerLogReader::new);
+        // Prime the OptiScaler folder reader if configured (tolerating a folder with no log yet).
+        let mut log_reader = config
+            .optiscaler_folder
+            .clone()
+            .map(OptiScalerDirReader::new);
         if let Some(reader) = log_reader.as_mut() {
             let _ = reader.refresh();
         }
@@ -158,7 +163,7 @@ impl Drop for FolderWatcher {
 fn watch_loop(
     config: WatchConfig,
     mut known_files: HashSet<PathBuf>,
-    mut log_reader: Option<OptiScalerLogReader>,
+    mut log_reader: Option<OptiScalerDirReader>,
     stop_rx: Receiver<()>,
     event_tx: Sender<WatchEvent>,
     repaint: impl Fn() + Send + 'static,
@@ -237,8 +242,12 @@ fn watch_loop(
             // Preserve chronological capture order if multiple files become ready together.
             ready.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
 
-            // Snapshot the latest OptiScaler state right when the new screenshot(s) settle.
-            let opti_snapshot = log_reader.as_mut().and_then(|reader| reader.refresh().ok());
+            // Snapshot the latest OptiScaler*.log inside the configured folder right as the
+            // screenshot(s) settle.
+            let opti_snapshot = log_reader
+                .as_mut()
+                .and_then(|reader| reader.refresh().ok().flatten())
+                .map(|(_, state)| state);
 
             for (_, path) in ready {
                 pending.remove(&path);

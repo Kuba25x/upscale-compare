@@ -717,6 +717,115 @@ impl OptiScalerLogReader {
     }
 }
 
+/// Returns `true` if `file_name` matches `OptiScaler.log` or a timestamped `OptiScaler*.log`
+/// file created when `SingleFile=false` (case-insensitive).
+pub fn is_optiscaler_log_filename(file_name: &str) -> bool {
+    let lower = file_name.to_ascii_lowercase();
+    lower.starts_with("optiscaler") && lower.ends_with(".log")
+}
+
+/// Resolves the active OptiScaler log file from a directory (or returns `dir_or_file` directly if
+/// it is already a regular file).
+///
+/// Inside a folder, scans for `OptiScaler.log` and `OptiScaler*.log` files (supporting both
+/// `SingleFile=true` and `SingleFile=false`) and returns the most recently modified file.
+/// Ties on modification time prefer `OptiScaler.log`, then the lexicographically largest filename
+/// (e.g. highest tick/timestamp suffix). Returns `None` if no matching log exists yet.
+pub fn resolve_latest_optiscaler_log(dir_or_file: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(dir_or_file).ok()?;
+    if meta.is_file() {
+        return Some(dir_or_file.to_path_buf());
+    }
+    if !meta.is_dir() {
+        return None;
+    }
+
+    let entries = std::fs::read_dir(dir_or_file).ok()?;
+    let mut best: Option<(std::time::SystemTime, bool, String, PathBuf)> = None;
+
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        let Some(name_str) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if !is_optiscaler_log_filename(name_str) {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+        let lower_name = name_str.to_ascii_lowercase();
+        let is_canonical = lower_name == "optiscaler.log";
+        let candidate = (modified, is_canonical, lower_name, path);
+
+        let replace = match &best {
+            None => true,
+            Some(current) => {
+                (candidate.0, candidate.1, &candidate.2) > (current.0, current.1, &current.2)
+            }
+        };
+        if replace {
+            best = Some(candidate);
+        }
+    }
+
+    best.map(|(_, _, _, path)| path)
+}
+
+/// Incremental, read-only OptiScaler log reader rooted at a game/OptiScaler folder (or direct log
+/// file). Automatically picks up newly created `OptiScaler.log` / `OptiScaler_<ticks>.log` files
+/// when a game launches or restarts after Watch Folder has already started.
+pub struct OptiScalerDirReader {
+    source: PathBuf,
+    active: Option<OptiScalerLogReader>,
+}
+
+impl OptiScalerDirReader {
+    pub fn new(source: PathBuf) -> Self {
+        Self {
+            source,
+            active: None,
+        }
+    }
+
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
+    /// Resolves the latest `OptiScaler*.log` in `source` and incrementally parses any new lines.
+    /// Returns `Ok(None)` when `source` exists (or is not yet populated) and has no matching log
+    /// file yet, or `Ok(Some((resolved_log_path, state)))` when a log file is present.
+    pub fn refresh(&mut self) -> Result<Option<(PathBuf, OptiScalerState)>, String> {
+        let Some(resolved) = resolve_latest_optiscaler_log(&self.source) else {
+            self.active = None;
+            return Ok(None);
+        };
+
+        let needs_new_reader = self
+            .active
+            .as_ref()
+            .is_none_or(|reader| reader.path() != resolved.as_path());
+        if needs_new_reader {
+            self.active = Some(OptiScalerLogReader::new(resolved.clone()));
+        }
+
+        let reader = self
+            .active
+            .as_mut()
+            .expect("active OptiScalerLogReader was just initialized");
+        let state = reader.refresh()?;
+        Ok(Some((resolved, state)))
+    }
+}
+
 /// Applies parsed OptiScaler state to a newly captured `ImageEntry` (auto-labeling with collision
 /// disambiguation and populating `Edit comparison details`). Leaves the entry unchanged if no
 /// upscaler information was found.

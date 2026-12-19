@@ -5,8 +5,9 @@ use std::time::{Duration, Instant};
 use upscale_compare::loader::decode_image_from_path;
 use upscale_compare::model::{ComparisonMetadata, ImageEntry, ImageFormatKind, ImageMetadata};
 use upscale_compare::optiscaler::{
-    apply_optiscaler_to_entry, maybe_populate_gpu, parse_optiscaler_log_str, OptiQualityPreset,
-    OptiScalerLogReader, OptiScalerState,
+    apply_optiscaler_to_entry, maybe_populate_gpu, parse_optiscaler_log_str,
+    resolve_latest_optiscaler_log, OptiQualityPreset, OptiScalerDirReader, OptiScalerLogReader,
+    OptiScalerState,
 };
 use upscale_compare::state::ComparisonState;
 use upscale_compare::watch_folder::{
@@ -288,17 +289,123 @@ fn auto_labeling_disambiguates_duplicates_populates_details_and_preserves_manual
 }
 
 #[test]
+fn resolves_optiscaler_log_from_folder_before_launch_single_file_and_timestamped() {
+    let tmp_dir = unique_temp_dir("opti-folder-resolve");
+    let game_dir = tmp_dir.join("game");
+    std::fs::create_dir_all(&game_dir).unwrap();
+
+    // 1. Before game launch: only OptiScaler.ini and unrelated logs exist -> resolves to None.
+    std::fs::write(game_dir.join("OptiScaler.ini"), "[Log]\nLogToFile=true\n").unwrap();
+    std::fs::write(game_dir.join("other_mod.log"), "unrelated log\n").unwrap();
+    assert_eq!(resolve_latest_optiscaler_log(&game_dir), None);
+
+    let mut dir_reader = OptiScalerDirReader::new(game_dir.clone());
+    assert_eq!(dir_reader.refresh().unwrap(), None);
+
+    // 2. SingleFile=true: `OptiScaler.log` appears.
+    let single_log = game_dir.join("OptiScaler.log");
+    std::fs::write(
+        &single_log,
+        "[10:00:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating XeSS upscaler feature\n\
+         [10:00:00.005000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_latest_optiscaler_log(&game_dir),
+        Some(single_log.clone())
+    );
+    let (resolved1, state1) = dir_reader
+        .refresh()
+        .unwrap()
+        .expect("expected OptiScaler.log");
+    assert_eq!(resolved1, single_log);
+    assert_eq!(state1.upscaler.as_deref(), Some("XeSS"));
+
+    // 3. SingleFile=false: newer timestamped `OptiScaler_1700000100.log` appears and takes over.
+    std::thread::sleep(Duration::from_millis(25));
+    let ts_log_1 = game_dir.join("OptiScaler_1700000100.log");
+    std::fs::write(
+        &ts_log_1,
+        "[11:00:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature\n\
+         [11:00:00.005000] [I] IFeature::SetInitParameters Render Resolution: 1488x837, Display Resolution 2560x1440, Quality: 1\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_latest_optiscaler_log(&game_dir),
+        Some(ts_log_1.clone())
+    );
+    let (resolved2, state2) = dir_reader
+        .refresh()
+        .unwrap()
+        .expect("expected timestamped log 1");
+    assert_eq!(resolved2, ts_log_1);
+    assert_eq!(state2.upscaler.as_deref(), Some("DLSS"));
+    assert_eq!(state2.quality_preset, Some(OptiQualityPreset::Balanced));
+
+    // 4. Subsequent launch creates an even newer `OptiScaler_1700000200.log`.
+    std::thread::sleep(Duration::from_millis(25));
+    let ts_log_2 = game_dir.join("OptiScaler_1700000200.log");
+    std::fs::write(
+        &ts_log_2,
+        "[12:00:00.000000] [I] FeatureProvider_Dx12::ChangeFeature init successful for FSR 3.X/4, upscaler changed\n\
+         [12:00:00.002000] [I] FFXFeatureDx12::InitFFX Using OptiScaler auto exposure instead of FSR's\n\
+         [12:00:00.005000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0\n",
+    )
+    .unwrap();
+    assert_eq!(
+        resolve_latest_optiscaler_log(&game_dir),
+        Some(ts_log_2.clone())
+    );
+    let (resolved3, state3) = dir_reader
+        .refresh()
+        .unwrap()
+        .expect("expected timestamped log 2");
+    assert_eq!(resolved3, ts_log_2);
+    assert_eq!(state3.short_upscaler_name().as_deref(), Some("FSR 4"));
+    assert_eq!(state3.quality_preset, Some(OptiQualityPreset::Performance));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
 fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_live() {
     let tmp_dir = unique_temp_dir("live-opti");
     let shots_dir = tmp_dir.join("screenshots");
+    let opti_dir = tmp_dir.join("game_optiscaler");
     std::fs::create_dir_all(&shots_dir).unwrap();
-    let log_path = tmp_dir.join("OptiScaler.log");
+    std::fs::create_dir_all(&opti_dir).unwrap();
 
     // Pre-existing screenshot must NOT be auto-imported when watching starts.
     let preexisting = shots_dir.join("old_before_watch.png");
     std::fs::write(&preexisting, make_tiny_png(10, 10, 10)).unwrap();
 
-    // Initial OptiScaler log: XeSS Quality 960p -> 1440p on RTX 4090.
+    // Start Watch Folder BEFORE launching the game (no OptiScaler*.log exists in `opti_dir` yet).
+    std::fs::write(opti_dir.join("OptiScaler.ini"), "[Log]\nLogToFile=true\n").unwrap();
+    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(opti_dir.clone()));
+    cfg.poll_interval = Duration::from_millis(30);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    // Non-image files are ignored.
+    std::fs::write(shots_dir.join("notes.txt"), b"ignore me").unwrap();
+    std::fs::write(shots_dir.join("partial.tmp"), b"still saving").unwrap();
+
+    // 1. Screenshot captured before OptiScaler creates a log falls back cleanly to filename.
+    let png0 = make_tiny_png(120, 120, 120);
+    let shot0_path = shots_dir.join("pre_launch.png");
+    std::fs::write(&shot0_path, &png0).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot { path, optiscaler } => {
+            assert_eq!(path, shot0_path);
+            assert!(optiscaler.is_none());
+            let decoded = decode_image_from_path(&path, None).unwrap();
+            assert_eq!(decoded.entry.label, "pre_launch");
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    // 2. Game launches and creates `OptiScaler.log`: XeSS Quality 960p -> 1440p on RTX 4090.
+    let log_path = opti_dir.join("OptiScaler.log");
     std::fs::write(
         &log_path,
         "[15:00:00.000000] [I] Detected GPUs:\n\
@@ -309,15 +416,6 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
          [15:00:02.005000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
     )
     .unwrap();
-
-    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(log_path.clone()));
-    cfg.poll_interval = Duration::from_millis(30);
-    cfg.stable_polls_required = 2;
-    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
-
-    // Non-image files are ignored.
-    std::fs::write(shots_dir.join("notes.txt"), b"ignore me").unwrap();
-    std::fs::write(shots_dir.join("partial.tmp"), b"still saving").unwrap();
 
     // Write shot_1.png incrementally across two writes to verify write-completion stabilization.
     let png1 = make_tiny_png(220, 40, 40);
@@ -352,30 +450,18 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
     // Original screenshot bytes untouched.
     assert_eq!(std::fs::read(&shot1_path).unwrap(), png1);
 
-    // Switch upscaler in OptiScaler.log to FSR 4 Performance (720p -> 1440p) and drop shot_2.png.
-    {
-        let mut f = OpenOptions::new().append(true).open(&log_path).unwrap();
-        writeln!(
-            f,
-            "[15:02:00.000000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to FSR 3.X/4"
-        )
-        .unwrap();
-        writeln!(
-            f,
-            "[15:02:00.010000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0"
-        )
-        .unwrap();
-        writeln!(
-            f,
-            "[15:02:00.020000] [I] FFXFeatureDx12::InitFFX Using OptiScaler auto exposure instead of FSR's"
-        )
-        .unwrap();
-        writeln!(
-            f,
-            "[15:02:00.030000] [I] FeatureProvider_Dx12::ChangeFeature init successful for FSR 3.X/4, upscaler changed"
-        )
-        .unwrap();
-    }
+    // 3. Game restarts with `SingleFile=false`, writing a newer timestamped `OptiScaler_987654.log`
+    //    for FSR 4 Performance (720p -> 1440p), and we capture shot_2.png.
+    std::thread::sleep(Duration::from_millis(25));
+    let ts_log_path = opti_dir.join("OptiScaler_987654.log");
+    std::fs::write(
+        &ts_log_path,
+        "[15:02:00.000000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to FSR 3.X/4\n\
+         [15:02:00.010000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0\n\
+         [15:02:00.020000] [I] FFXFeatureDx12::InitFFX Using OptiScaler auto exposure instead of FSR's\n\
+         [15:02:00.030000] [I] FeatureProvider_Dx12::ChangeFeature init successful for FSR 3.X/4, upscaler changed\n",
+    )
+    .unwrap();
 
     let png2 = make_tiny_png(40, 220, 40);
     let shot2_path = shots_dir.join("shot_2.png");
