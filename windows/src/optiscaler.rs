@@ -263,16 +263,50 @@ impl OptiScalerState {
     }
 }
 
+#[derive(Debug, Clone, Default)]
+struct DlssPresetTracker {
+    override_active: bool,
+    preset_for_all: Option<u32>,
+    override_by_quality: [Option<u32>; 6],
+    original_by_quality: [Option<u32>; 6],
+    external_preset: Option<u32>,
+    saw_preset_log: bool,
+}
+
+impl DlssPresetTracker {
+    fn clear_override(&mut self) {
+        self.override_active = false;
+        self.preset_for_all = None;
+        self.override_by_quality = [None; 6];
+    }
+
+    fn effective_code(&self, quality_idx: Option<usize>) -> Option<u32> {
+        let orig_q = quality_idx.and_then(|idx| self.original_by_quality[idx]);
+        if self.override_active {
+            // Mirrors `DLSSFeature::ProcessInitParams` precedence:
+            // `RenderPresetForAll` -> per-quality override -> original game preset.
+            let per_q = quality_idx.and_then(|idx| self.override_by_quality[idx]);
+            self.preset_for_all.or(per_q).or(orig_q)
+        } else {
+            orig_q.or(self.external_preset)
+        }
+    }
+}
+
 /// Stateful streaming parser for `OptiScaler.log`.
 #[derive(Debug, Clone, Default)]
 pub struct OptiScalerLogParser {
     state: OptiScalerState,
     in_gpu_block: bool,
-    dlss_preset_override_active: bool,
-    dlss_preset_for_all: Option<u32>,
-    dlss_override_by_quality: [Option<u32>; 6],
-    dlss_original_by_quality: [Option<u32>; 6],
-    dlss_external_preset: Option<u32>,
+    dlss_presets: DlssPresetTracker,
+    dlssd_presets: DlssPresetTracker,
+    /// Non-DLSS input wrapper (`"XeSS"`, `"FSR 3.1"`, `"FSR 3"`, `"FSR 2"`) currently creating
+    /// an internal NGX feature via `CreateDLSSContext` -> `NVSDK_NGX_*_CreateFeature`.
+    pending_create_input: Option<&'static str>,
+    /// Non-DLSS input wrapper currently dispatching a frame via `NVSDK_NGX_*_EvaluateFeature`.
+    pending_eval_input: Option<&'static str>,
+    /// True while inside `CreateDLSSContext*` (only invoked by non-DLSS input wrappers).
+    in_non_dlss_create_context: bool,
 }
 
 impl OptiScalerLogParser {
@@ -286,6 +320,18 @@ impl OptiScalerLogParser {
 
     pub fn into_state(self) -> OptiScalerState {
         self.state
+    }
+
+    /// Returns `true` if the log has emitted any DLSS/DLSSD preset lines for the currently active
+    /// DLSS family upscaler (indicating `LogLevel=1` Debug preset telemetry is present).
+    pub fn saw_active_dlss_preset_log(&self) -> bool {
+        if self.state.upscaler.as_deref() == Some("DLSSD") {
+            self.dlssd_presets.saw_preset_log
+        } else if self.state.is_dlss_family() {
+            self.dlss_presets.saw_preset_log
+        } else {
+            false
+        }
     }
 
     /// Feeds a single line (with or without trailing `\r\n`) into the parser.
@@ -362,35 +408,206 @@ impl OptiScalerLogParser {
     }
 
     fn parse_input_api_hint(&mut self, body: &str) {
-        // Function names emitted by `LOG_INFO` / `LOG_FUNC` in `OptiScaler/inputs/`.
-        if !body.contains("DLSSG")
-            && !body.contains("Nvngx_FG")
-            && (body.contains("NVSDK_NGX_D3D12_CreateFeature")
-                || body.contains("NVSDK_NGX_D3D11_CreateFeature")
-                || body.contains("NVSDK_NGX_VULKAN_CreateFeature"))
-        {
-            self.state.input_api = Some("DLSS".to_string());
-        } else if body.contains("hkxessD3D12Init")
-            || body.contains("hkxessD3D11Init")
-            || body.contains("hkxessVKInit")
-            || body.contains("XeSS_Dx12")
-            || body.contains("XeSS_Dx11")
-            || body.contains("XeSS_Vulkan")
-        {
+        // OptiScaler prefixes every `LOG_INFO`/`LOG_DEBUG` line with `__FUNCTION__`.
+        // Matching the leading function token avoids false positives from hook-setup logs
+        // (e.g. `HookFSR2ExeInputs ffxFsr2ContextCreate_Dx12: 7FF...`).
+        //
+        // Crucially, all non-DLSS input wrappers (`XeSS_*`, `FfxApi_*`, `FSR3_*`, `FSR2_*`)
+        // internally delegate to `CreateDLSSContext` -> `NVSDK_NGX_*_CreateFeature` and
+        // `NVSDK_NGX_*_EvaluateFeature`. Mirroring OptiScaler's `State::setInputApiName`,
+        // we track `pending_create_input` / `pending_eval_input` so delegated NGX calls never
+        // overwrite an active FSR/XeSS input back to `"DLSS"`, while genuine direct DLSS calls
+        // switch `input_api` back to `"DLSS"`.
+        let fn_name = body.split_whitespace().next().unwrap_or("");
+
+        // 1. XeSS inputs (`OptiScaler/inputs/XeSS_Dx12.cpp`, `XeSS_Dx11.cpp`, `XeSS_Vulkan.cpp`).
+        if matches!(
+            fn_name,
+            "hk_xessD3D12Execute" | "hk_xessD3D11Execute" | "hk_xessVKExecute"
+        ) {
+            self.pending_create_input = Some("XeSS");
+            self.pending_eval_input = Some("XeSS");
             self.state.input_api = Some("XeSS".to_string());
-        } else if body.contains("FfxApi_Dx12")
-            || body.contains("FfxApi_Vk")
-            || body.contains("hkffxCreateContext")
-        {
+            return;
+        }
+        if matches!(
+            fn_name,
+            "hk_xessD3D12CreateContext"
+                | "hk_xessD3D12Init"
+                | "hk_xessD3D11CreateContext"
+                | "hk_xessD3D11Init"
+                | "hk_xessVKCreateContext"
+                | "hk_xessVKInit"
+                | "hkxessD3D12Init"
+                | "hkxessD3D11Init"
+                | "hkxessVKInit"
+        ) {
+            self.pending_create_input = Some("XeSS");
+            self.state.input_api = Some("XeSS".to_string());
+            return;
+        }
+        if fn_name == "hk_xessDestroyContext" {
+            self.pending_create_input = None;
+            self.pending_eval_input = None;
+            self.in_non_dlss_create_context = false;
+            return;
+        }
+
+        // 2. FfxApi / FSR 3.1 inputs (`OptiScaler/inputs/FfxApi_Dx12.cpp`, `FfxApi_Vk.cpp`).
+        //    Guard against Frame Generation (`*FG`) and early-returning FG/swapchain calls.
+        if matches!(fn_name, "ffxDispatch_Dx12" | "ffxDispatch_Vk") {
+            if body.contains("internalResolution:") || body.contains("handle:") {
+                self.pending_create_input = Some("FSR 3.1");
+                self.pending_eval_input = Some("FSR 3.1");
+                self.state.input_api = Some("FSR 3.1".to_string());
+            }
+            return;
+        }
+        if matches!(fn_name, "ffxCreateContext_Dx12" | "ffxCreateContext_Vk") {
+            if body.contains("context created:") || body.contains("Custom context index:") {
+                self.pending_create_input = Some("FSR 3.1");
+                self.state.input_api = Some("FSR 3.1".to_string());
+            }
+            return;
+        }
+        if fn_name.starts_with("FfxApi_") && !fn_name.contains("FG") {
+            self.pending_create_input = Some("FSR 3.1");
             self.state.input_api = Some("FSR 3.1".to_string());
-        } else if body.contains("FSR3_Dx12") || body.contains("hkffxFsr3UpscalerContextCreate") {
-            self.state.input_api = Some("FSR 3".to_string());
-        } else if body.contains("FSR2_Dx12")
-            || body.contains("FSR2_Dx11")
-            || body.contains("FSR2_Vk")
-            || body.contains("hkffxFsr2ContextCreate")
+            return;
+        }
+        if matches!(fn_name, "ffxDestroyContext_Dx12" | "ffxDestroyContext_Vk") {
+            self.pending_create_input = None;
+            self.pending_eval_input = None;
+            self.in_non_dlss_create_context = false;
+            return;
+        }
+
+        // 3. FSR 3 inputs (`OptiScaler/inputs/FSR3_Dx12.cpp`).
+        if fn_name.starts_with("ffxFsr3") && !fn_name.contains("FG") {
+            if fn_name.contains("Destroy") {
+                self.pending_create_input = None;
+                self.pending_eval_input = None;
+                self.in_non_dlss_create_context = false;
+            } else if fn_name.contains("ContextDispatch") {
+                if !body.contains("not enabled, skipping") {
+                    self.pending_create_input = Some("FSR 3");
+                    self.pending_eval_input = Some("FSR 3");
+                    self.state.input_api = Some("FSR 3".to_string());
+                }
+            } else if fn_name.contains("ContextCreate")
+                && !body.contains("create error:")
+                && !body.contains("not found")
+            {
+                self.pending_create_input = Some("FSR 3");
+                self.state.input_api = Some("FSR 3".to_string());
+            }
+            return;
+        }
+
+        // 4. FSR 2 inputs (`OptiScaler/inputs/FSR2_Dx12.cpp`, `FSR2_Dx11.cpp`, `FSR2_Vk.cpp`).
+        if fn_name.starts_with("ffxFsr2") {
+            if fn_name.contains("Destroy") {
+                self.pending_create_input = None;
+                self.pending_eval_input = None;
+                self.in_non_dlss_create_context = false;
+            } else if fn_name.contains("ContextDispatch") {
+                if !body.contains("not enabled, skipping") {
+                    self.pending_create_input = Some("FSR 2");
+                    self.pending_eval_input = Some("FSR 2");
+                    self.state.input_api = Some("FSR 2".to_string());
+                }
+            } else if fn_name.contains("ContextCreate")
+                && !body.contains("ccResult:")
+                && !body.contains("not found")
+            {
+                self.pending_create_input = Some("FSR 2");
+                self.state.input_api = Some("FSR 2".to_string());
+            }
+            return;
+        }
+
+        // 5. Internal non-DLSS -> NGX bridge (`CreateDLSSContext*` inside FSR2/FSR3/FfxApi/XeSS).
+        if fn_name.starts_with("CreateDLSSContext") {
+            if body.contains("context created:") {
+                self.in_non_dlss_create_context = false;
+                self.pending_create_input = None;
+            } else {
+                self.in_non_dlss_create_context = true;
+            }
+            return;
+        }
+
+        // 6. NGX feature release clears pending delegation state before the next feature is created.
+        if matches!(
+            fn_name,
+            "NVSDK_NGX_D3D12_ReleaseFeature"
+                | "NVSDK_NGX_D3D11_ReleaseFeature"
+                | "NVSDK_NGX_VULKAN_ReleaseFeature"
+        ) && body.contains("releasing feature with id")
         {
-            self.state.input_api = Some("FSR 2".to_string());
+            self.pending_create_input = None;
+            self.pending_eval_input = None;
+            self.in_non_dlss_create_context = false;
+            return;
+        }
+
+        // 7. NGX feature creation (`NVSDK_NGX_*_CreateFeature` in v0.9.5 / `TryCreateOptiFeature`
+        //    in master). Guard against Frame Generation (`DLSSG`/`Nvngx_FG`) and native passthrough.
+        if matches!(
+            fn_name,
+            "NVSDK_NGX_D3D12_CreateFeature"
+                | "NVSDK_NGX_D3D11_CreateFeature"
+                | "NVSDK_NGX_VULKAN_CreateFeature"
+                | "NVSDK_NGX_VULKAN_CreateFeature1"
+                | "TryCreateOptiFeature"
+        ) {
+            let is_upscaler_create = !body.contains("DLSSG")
+                && !body.contains("Nvngx_FG")
+                && !body.contains("FrameGeneration")
+                && !body.contains("Passthrough")
+                && !body.contains("calling D3D12_CreateFeature")
+                && !body.contains("CreateFeature result")
+                && (body.contains("HandleId:")
+                    || body.contains("Creating ")
+                    || body.contains("creating "));
+            if is_upscaler_create {
+                if let Some(non_dlss) = self.pending_create_input {
+                    self.state.input_api = Some(non_dlss.to_string());
+                } else if !self.in_non_dlss_create_context {
+                    self.state.input_api = Some("DLSS".to_string());
+                }
+            }
+            return;
+        }
+
+        // 8. Per-frame NGX upscaler evaluation (`LogLevel=1`):
+        //    `NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: ...` (v0.9.5)
+        //    `NVSDK_NGX_D3D12_EvaluateFeature EvaluateFeature - Handle: 1000000, CmdList: ...` (master)
+        //    OptiScaler upscaler handles live in `1_000_000..2_000_000` (`DLSS_MOD_ID_OFFSET`..
+        //    `DLSSG_MOD_ID_OFFSET`), cleanly excluding native NGX (<1M) and DLSSG FG (>=2M).
+        if matches!(
+            fn_name,
+            "NVSDK_NGX_D3D12_EvaluateFeature"
+                | "NVSDK_NGX_D3D11_EvaluateFeature"
+                | "NVSDK_NGX_VULKAN_EvaluateFeature"
+        ) && !body.contains("DLSSG")
+            && !body.contains("Passthrough")
+            && !body.contains("native DLSS")
+            && !body.contains("null")
+            && !body.contains("result")
+        {
+            if let Some(pos) = body.find("Handle:") {
+                if let Some(handle_id) = parse_leading_u32(&body[pos + "Handle:".len()..]) {
+                    if (1_000_000..2_000_000).contains(&handle_id) {
+                        self.in_non_dlss_create_context = false;
+                        if let Some(non_dlss) = self.pending_eval_input.take() {
+                            self.state.input_api = Some(non_dlss.to_string());
+                        } else {
+                            self.state.input_api = Some("DLSS".to_string());
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -484,11 +701,13 @@ impl OptiScalerLogParser {
             return;
         }
 
-        // 6. DX11 initial creation (`NVNGX_DLSS_Dx11.cpp`):
-        //    `Creating new <UpscalerDisplayName> feature`
+        // 6. DX11 / v0.9.5 initial creation (`NVNGX_DLSS_Dx11.cpp`, `NVNGX_DLSS_Dx12.cpp`):
+        //    `Creating new <UpscalerDisplayName> feature` / `creating new DLSSD feature`
         //    Guard against `Creating new Nvngx_FG DLSSG feature with HandleId:` (Frame Generation, not upscaler).
         if !body.contains("DLSSG") && !body.contains("Nvngx_FG") {
-            if let Some(name) = extract_between(body, "Creating new ", " feature") {
+            if let Some(name) = extract_between(body, "Creating new ", " feature")
+                .or_else(|| extract_between(body, "creating new ", " feature"))
+            {
                 self.set_active_upscaler(name);
                 return;
             }
@@ -522,32 +741,46 @@ impl OptiScalerLogParser {
 
     fn parse_resolution_and_quality(&mut self, body: &str) {
         // Primary (`IFeature::SetInitParameters`, Info level):
-        //   `Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2`
-        if let Some(pos) = body.find("Render Resolution:") {
-            let rest = &body[pos + "Render Resolution:".len()..];
-            if let Some((rw, rh)) = parse_leading_dimensions(rest) {
-                if rw > 0 && rh > 0 {
-                    self.state.render_resolution = Some((rw, rh));
-                }
-            }
-            if let Some(dpos) = rest.find("Display Resolution") {
-                let drest = rest[dpos + "Display Resolution".len()..]
-                    .trim_start()
-                    .trim_start_matches(':');
-                if let Some((dw, dh)) = parse_leading_dimensions(drest) {
-                    if dw > 0 && dh > 0 {
-                        self.state.display_resolution = Some((dw, dh));
+        //   `IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2`
+        // Require `SetInitParameters` so Debug-level menu/capability probes like
+        // `hk_xessGetInputResolution Display Resolution: ... Render Resolution: ..., Quality: 102`
+        // (which logs XeSS quality enum 100..=105) and `NVSDK_NGX_DLSS_GetOptimalSettingsCallback`
+        // never clobber the active `quality_preset` or `render_resolution`.
+        if body.contains("SetInitParameters") {
+            if let Some(pos) = body.find("Render Resolution:") {
+                // Feature creation has passed `NVSDK_NGX_*_CreateFeature` and entered `SetInitParameters`;
+                // clear `pending_create_input` so a subsequent direct DLSS `CreateFeature` is not
+                // misattributed to a previous FSR/XeSS wrapper.
+                self.pending_create_input = None;
+                self.in_non_dlss_create_context = false;
+
+                let rest = &body[pos + "Render Resolution:".len()..];
+                if let Some((rw, rh)) = parse_leading_dimensions(rest) {
+                    if rw > 0 && rh > 0 {
+                        self.state.render_resolution = Some((rw, rh));
                     }
                 }
-            }
-            if let Some(qpos) = rest.find("Quality:") {
-                let qrest = rest[qpos + "Quality:".len()..].trim_start();
-                if let Some(code) = parse_leading_i32(qrest) {
-                    self.state.quality_preset = OptiQualityPreset::from_ngx_code(code);
-                    self.recompute_dlss_preset_letter();
+                if let Some(dpos) = rest.find("Display Resolution") {
+                    let drest = rest[dpos + "Display Resolution".len()..]
+                        .trim_start()
+                        .trim_start_matches(':');
+                    if let Some((dw, dh)) = parse_leading_dimensions(drest) {
+                        if dw > 0 && dh > 0 {
+                            self.state.display_resolution = Some((dw, dh));
+                        }
+                    }
                 }
+                if let Some(qpos) = rest.find("Quality:") {
+                    let qrest = rest[qpos + "Quality:".len()..].trim_start();
+                    if let Some(code) = parse_leading_i32(qrest) {
+                        if let Some(preset) = OptiQualityPreset::from_ngx_code(code) {
+                            self.state.quality_preset = Some(preset);
+                            self.recompute_dlss_preset_letter();
+                        }
+                    }
+                }
+                return;
             }
-            return;
         }
 
         // Dynamic/init DLSS size log (`DLSSFeature::ProcessEvaluateParams` / `ProcessInitParams`, Debug level):
@@ -585,19 +818,34 @@ impl OptiScalerLogParser {
     fn parse_dlss_preset(&mut self, body: &str) {
         // External override (`NvApiHooks.cpp`, Debug level):
         //   `DLSS External override: 13` / `DLSSD External override: 11`
-        for needle in ["DLSS External override:", "DLSSD External override:"] {
-            if let Some(pos) = body.find(needle) {
-                if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                    self.dlss_external_preset = normalize_dlss_preset_code(v);
-                    self.recompute_dlss_preset_letter();
-                }
-                return;
+        if let Some(pos) = body.find("DLSSD External override:") {
+            if let Some(v) = parse_leading_u32(&body[pos + "DLSSD External override:".len()..]) {
+                self.dlssd_presets.external_preset = normalize_dlss_preset_code(v);
+                self.dlssd_presets.saw_preset_log = true;
+                self.recompute_dlss_preset_letter();
             }
+            return;
         }
+        if let Some(pos) = body.find("DLSS External override:") {
+            if let Some(v) = parse_leading_u32(&body[pos + "DLSS External override:".len()..]) {
+                self.dlss_presets.external_preset = normalize_dlss_preset_code(v);
+                self.dlss_presets.saw_preset_log = true;
+                self.recompute_dlss_preset_letter();
+            }
+            return;
+        }
+
+        let is_dlssd = body.contains("DLSSDFeature::");
+        let tracker = if is_dlssd {
+            &mut self.dlssd_presets
+        } else {
+            &mut self.dlss_presets
+        };
 
         // `DLSSFeature::ProcessInitParams` / `DLSSDFeature::ProcessInitParams` (Debug level):
         if body.contains("Preset override active") {
-            self.dlss_preset_override_active = true;
+            tracker.override_active = true;
+            tracker.saw_preset_log = true;
             self.recompute_dlss_preset_letter();
             return;
         }
@@ -612,17 +860,16 @@ impl OptiScalerLogParser {
         ];
 
         // Restoring original presets when OptiScaler override is disabled:
-        //   `Restoring Preset_Quality 5`
+        //   `Restoring Preset_Quality 5` or `Restoring Preset_Quality 2147483659`
         if body.contains("Restoring Preset_") {
-            if self.dlss_preset_override_active {
-                self.dlss_preset_override_active = false;
-                self.dlss_preset_for_all = None;
-                self.dlss_override_by_quality = [None; 6];
+            if tracker.override_active {
+                tracker.clear_override();
             }
+            tracker.saw_preset_log = true;
             for (needle, idx) in PRESET_SLOT_MAPPINGS {
                 if let Some(pos) = body.find(needle) {
                     if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                        self.dlss_original_by_quality[idx] = normalize_dlss_preset_code(v);
+                        tracker.original_by_quality[idx] = normalize_dlss_preset_code(v);
                     }
                     break;
                 }
@@ -633,11 +880,19 @@ impl OptiScalerLogParser {
 
         // Active / detected presets from game or external driver override:
         //   `Original Preset_Quality 13` or `Original Preset_Quality 2147483659` (`0x80000000 | 11`)
+        // If `override_active` was previously true, entering a fresh `Original Preset_*` block
+        // means either override is now off (`else` branch) or a new override init is starting
+        // (whose immediately following `RenderPreset*` / `Preset override active` lines will
+        // re-arm override cleanly).
         if body.contains("Original Preset_") {
+            if tracker.override_active {
+                tracker.clear_override();
+            }
+            tracker.saw_preset_log = true;
             for (needle, idx) in PRESET_SLOT_MAPPINGS {
                 if let Some(pos) = body.find(needle) {
                     if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                        self.dlss_original_by_quality[idx] = normalize_dlss_preset_code(v);
+                        tracker.original_by_quality[idx] = normalize_dlss_preset_code(v);
                         self.recompute_dlss_preset_letter();
                     }
                     return;
@@ -650,8 +905,9 @@ impl OptiScalerLogParser {
         //   `RenderPresetForAll: 13`, `RenderPresetQuality: 11`, etc.
         if let Some(pos) = body.find("RenderPresetForAll:") {
             if let Some(v) = parse_leading_u32(&body[pos + "RenderPresetForAll:".len()..]) {
-                self.dlss_preset_override_active = true;
-                self.dlss_preset_for_all = normalize_dlss_preset_code(v);
+                tracker.override_active = true;
+                tracker.saw_preset_log = true;
+                tracker.preset_for_all = normalize_dlss_preset_code(v);
                 self.recompute_dlss_preset_letter();
             }
             return;
@@ -668,8 +924,9 @@ impl OptiScalerLogParser {
         for (needle, idx) in CONFIG_SLOT_MAPPINGS {
             if let Some(pos) = body.find(needle) {
                 if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                    self.dlss_preset_override_active = true;
-                    self.dlss_override_by_quality[idx] = normalize_dlss_preset_code(v);
+                    tracker.override_active = true;
+                    tracker.saw_preset_log = true;
+                    tracker.override_by_quality[idx] = normalize_dlss_preset_code(v);
                     self.recompute_dlss_preset_letter();
                 }
                 return;
@@ -681,8 +938,9 @@ impl OptiScalerLogParser {
         for (needle, idx) in PRESET_SLOT_MAPPINGS {
             if let Some(pos) = body.find(needle) {
                 if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                    self.dlss_preset_override_active = true;
-                    self.dlss_override_by_quality[idx] = normalize_dlss_preset_code(v);
+                    tracker.override_active = true;
+                    tracker.saw_preset_log = true;
+                    tracker.override_by_quality[idx] = normalize_dlss_preset_code(v);
                     self.recompute_dlss_preset_letter();
                 }
                 return;
@@ -691,10 +949,14 @@ impl OptiScalerLogParser {
     }
 
     fn recompute_dlss_preset_letter(&mut self) {
-        if !self.state.is_dlss_family() {
+        let tracker = if self.state.upscaler.as_deref() == Some("DLSSD") {
+            &self.dlssd_presets
+        } else if self.state.is_dlss_family() {
+            &self.dlss_presets
+        } else {
             self.state.dlss_preset_letter = None;
             return;
-        }
+        };
         let quality_idx = self.state.quality_preset.map(|q| match q {
             OptiQualityPreset::Performance => 0,
             OptiQualityPreset::Balanced => 1,
@@ -703,16 +965,7 @@ impl OptiScalerLogParser {
             OptiQualityPreset::UltraQuality => 4,
             OptiQualityPreset::NativeAa => 5,
         });
-        let code = if self.dlss_preset_override_active {
-            // Mirrors `DLSSFeature::ProcessInitParams` precedence:
-            // `RenderPresetForAll` -> per-quality override -> original game preset.
-            let per_q = quality_idx.and_then(|idx| self.dlss_override_by_quality[idx]);
-            let orig_q = quality_idx.and_then(|idx| self.dlss_original_by_quality[idx]);
-            self.dlss_preset_for_all.or(per_q).or(orig_q)
-        } else {
-            let orig_q = quality_idx.and_then(|idx| self.dlss_original_by_quality[idx]);
-            orig_q.or(self.dlss_external_preset)
-        };
+        let code = tracker.effective_code(quality_idx);
         self.state.dlss_preset_letter = code.and_then(dlss_preset_number_to_letter);
     }
 }
@@ -771,6 +1024,10 @@ impl OptiScalerLogReader {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn saw_active_dlss_preset_log(&self) -> bool {
+        self.parser.saw_active_dlss_preset_log()
     }
 
     /// Reads any newly appended bytes from `OptiScaler.log` (read-only) and returns the latest
@@ -891,14 +1148,23 @@ pub fn resolve_latest_optiscaler_log(dir_or_file: &Path) -> Option<PathBuf> {
     best.map(|(_, _, _, path)| path)
 }
 
-/// Optional read-only fallback that reads configured `[DLSS]` render preset overrides from
-/// `OptiScaler.ini` when no DLSS preset line was present in `OptiScaler.log` (e.g. `LogLevel=2`).
+/// Optional read-only fallback that reads configured `[DLSS]` (or `[DLSSD]`) render preset
+/// overrides from `OptiScaler.ini` when no DLSS preset line was present in `OptiScaler.log`
+/// (e.g. `LogLevel=2`).
 pub fn read_dlss_preset_from_optiscaler_ini(
     ini_path: &Path,
     quality_preset: Option<OptiQualityPreset>,
 ) -> Option<String> {
+    read_dlss_section_preset_from_optiscaler_ini(ini_path, "DLSS", quality_preset)
+}
+
+fn read_dlss_section_preset_from_optiscaler_ini(
+    ini_path: &Path,
+    target_section: &str,
+    quality_preset: Option<OptiQualityPreset>,
+) -> Option<String> {
     let contents = std::fs::read_to_string(ini_path).ok()?;
-    let mut in_dlss_section = false;
+    let mut in_section = false;
     let mut override_enabled = false;
     let mut preset_for_all: Option<u32> = None;
     let mut preset_by_quality: [Option<u32>; 6] = [None; 6];
@@ -912,10 +1178,10 @@ pub fn read_dlss_preset_from_optiscaler_ini(
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
         {
-            in_dlss_section = section.trim().eq_ignore_ascii_case("DLSS");
+            in_section = section.trim().eq_ignore_ascii_case(target_section);
             continue;
         }
-        if !in_dlss_section {
+        if !in_section {
             continue;
         }
         let Some((raw_key, raw_val)) = no_comment.split_once('=') else {
@@ -1014,12 +1280,22 @@ impl OptiScalerDirReader {
             .as_mut()
             .expect("active OptiScalerLogReader was just initialized");
         let mut state = reader.refresh()?;
-        if state.is_dlss_family() && state.dlss_preset_letter.is_none() {
+        if state.is_dlss_family()
+            && state.dlss_preset_letter.is_none()
+            && !reader.saw_active_dlss_preset_log()
+        {
             if let Some(dir) = resolved.parent() {
                 let ini_path = dir.join("OptiScaler.ini");
-                if let Some(letter) =
-                    read_dlss_preset_from_optiscaler_ini(&ini_path, state.quality_preset)
-                {
+                let section = if state.upscaler.as_deref() == Some("DLSSD") {
+                    "DLSSD"
+                } else {
+                    "DLSS"
+                };
+                if let Some(letter) = read_dlss_section_preset_from_optiscaler_ini(
+                    &ini_path,
+                    section,
+                    state.quality_preset,
+                ) {
                     state.dlss_preset_letter = Some(letter);
                 }
             }

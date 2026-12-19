@@ -848,3 +848,167 @@ fn falls_back_to_optiscaler_ini_dlss_preset_when_log_has_no_debug_preset_lines()
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn preserves_game_default_dlss_preset_with_override_off_despite_debug_probes_and_override_toggles()
+{
+    // Reproduces real LogLevel=1 gameplay (e.g. The Witcher 3 + OptiScaler v0.9.5-final) where:
+    // - RenderPresetOverride is OFF, so OptiScaler logs `Original Preset_* 2147483659` etc.
+    // - The game's graphics menu also invokes `hk_xessGetInputResolution` (Quality: 102, XeSS enum)
+    //   and `NVSDK_NGX_DLSS_GetOptimalSettingsCallback` (`Display Resolution: ... Render Resolution: ...`).
+    //   Neither probe may wipe `quality_preset` or `render_resolution` or drop the DLSS preset letter.
+    let log = "\
+[18:47:13.570046] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB
+[18:47:55.000000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
+[18:47:57.080000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000
+[18:47:57.080100] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler
+[18:47:57.085000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+[18:47:57.086000] [I] DLSSFeatureDx12::Init Creating DLSS feature
+[18:47:57.086438] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 2147483659
+[18:47:57.086446] [D] DLSSFeature::ProcessInitParams Original Preset_UltraQuality 2147483659
+[18:47:57.086453] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659
+[18:47:57.086460] [D] DLSSFeature::ProcessInitParams Original Preset_Balanced 2147483659
+[18:47:57.086467] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 2147483661
+[18:47:57.086474] [D] DLSSFeature::ProcessInitParams Original Preset_UltraPerformance 2147483660
+[18:47:58.100000] [D] hk_xessGetInputResolution Display Resolution: 2560x1440 Render Resolution: 1280x720, Quality: 102
+[18:47:58.100100] [D] NVSDK_NGX_DLSS_GetOptimalSettingsCallback: Display Resolution: 2560x1440 Render Resolution: 1280x720
+[18:47:58.200000] [D] DLSSDFeature::ProcessInitParams Original Preset_Quality 0
+";
+
+    let st = parse_optiscaler_log_str(log);
+    assert_eq!(st.quality_preset, Some(OptiQualityPreset::Quality));
+    assert_eq!(st.render_resolution, Some((1707, 960)));
+    assert_eq!(st.dlss_preset_letter.as_deref(), Some("K"));
+    assert_eq!(
+        st.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS K · Quality · 960p → 1440p")
+    );
+    assert_eq!(st.detailed_preset().as_deref(), Some("Quality (Preset K)"));
+
+    // Turning RenderPresetOverride ON (`M`), then later entering a fresh override-off
+    // `Original Preset_*` block (even without a `Restoring Preset_*` line), returns cleanly to `K`.
+    let toggled = format!(
+        "{log}\
+[18:48:00.000000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 13
+[18:48:00.000100] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:
+[18:48:00.000200] [D] DLSSFeature::ProcessInitParams Preset_Quality 13
+"
+    );
+    let st_on = parse_optiscaler_log_str(&toggled);
+    assert_eq!(st_on.dlss_preset_letter.as_deref(), Some("M"));
+
+    let back_to_original = format!(
+        "{toggled}\
+[18:49:00.000000] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 2147483659
+[18:49:00.000100] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659
+"
+    );
+    let st_off = parse_optiscaler_log_str(&back_to_original);
+    assert_eq!(st_off.dlss_preset_letter.as_deref(), Some("K"));
+    assert_eq!(
+        st_off.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS K · Quality · 960p → 1440p")
+    );
+}
+
+#[test]
+fn tracks_mid_session_game_input_api_switches_across_dlss_fsr_and_xess() {
+    let mut parser = upscale_compare::optiscaler::OptiScalerLogParser::new();
+
+    // Startup hook registration lines must NOT set input_api to FSR 2/3 before the game chooses.
+    for line in [
+        "[19:00:00.000000] [I] HookFSR2ExeInputs Trying to hook FSR2 methods",
+        "[19:00:00.001000] [D] HookFSR2ExeInputs ffxFsr2ContextCreate_Dx12: 7FF600001000",
+        "[19:00:00.002000] [D] HookFSR3Inputs ffxFsr3UpscalerContextCreate_Dx12: 7FF600002000",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.state().input_api, None);
+
+    // 1. Game starts with DLSS input (direct NGX CreateFeature + EvaluateFeature) + DLSSG FG.
+    for line in [
+        "[19:01:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000",
+        "[19:01:00.000100] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[19:01:00.000200] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+        "[19:01:00.005000] [I] NVSDK_NGX_D3D12_CreateFeature Creating new modded DLSSG feature with HandleId: 2000001",
+        "[19:01:00.016000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: 1234",
+        "[19:01:00.017000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 2000001, CmdList: 1234",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.state().input_api.as_deref(), Some("DLSS"));
+    assert_eq!(parser.state().upscaler.as_deref(), Some("DLSS"));
+
+    // 2. Game switches to FSR 2 input (OptiScaler internally delegates via CreateDLSSContext ->
+    //    NVSDK_NGX_D3D12_CreateFeature & EvaluateFeature; Input must update to "FSR 2"!).
+    for line in [
+        "[19:02:00.000000] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000000",
+        "[19:02:00.001000] [D] ffxFsr2ContextCreate_Dx12 ",
+        "[19:02:00.001500] [I] ffxFsr2ContextCreate_Dx12 context created: 7FF001",
+        "[19:02:00.010000] [D] ffxFsr2ContextDispatch_Dx12 ",
+        "[19:02:00.010100] [D] CreateDLSSContext ",
+        "[19:02:00.010200] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000001",
+        "[19:02:00.010300] [I] NVSDK_NGX_D3D12_CreateFeature Creating new xess upscaler",
+        "[19:02:00.010400] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+        "[19:02:00.010500] [D] ffxFsr2ContextDispatch_Dx12 handle: 1000001, internalResolution: 1707x960",
+        "[19:02:00.010600] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000001, CmdList: 1234",
+        // DLSSG FG evaluation must NOT flip Input back to DLSS.
+        "[19:02:00.011000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 2000001, CmdList: 1234",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.state().input_api.as_deref(), Some("FSR 2"));
+    assert_eq!(parser.state().upscaler.as_deref(), Some("XeSS"));
+
+    // 3. Game switches to FSR 3.1 (FfxApi) input (with FG swapchain dispatch ignored).
+    for line in [
+        "[19:03:00.000000] [I] ffxFsr2ContextDestroy_Dx12 result: 0",
+        "[19:03:00.001000] [I] ffxCreateContext_Dx12 context created: 7FF002",
+        "[19:03:00.002000] [D] ffxDispatch_Dx12 context: 7FF002, type: FFX_API_DISPATCH_DESC_TYPE_UPSCALE",
+        "[19:03:00.002100] [D] CreateDLSSContext context: 7FF002",
+        "[19:03:00.002200] [I] TryCreateOptiFeature Creating OptiScaler feature, HandleId: 1000002",
+        "[19:03:00.002300] [I] TryCreateOptiFeature Creating FSR 3.X/4 upscaler feature",
+        "[19:03:00.002400] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+        "[19:03:00.002500] [I] CreateDLSSContext context created: 7FF002",
+        "[19:03:00.002600] [D] ffxDispatch_Dx12 handle: 1000002, internalResolution: 1707x960",
+        "[19:03:00.002700] [D] NVSDK_NGX_D3D12_EvaluateFeature EvaluateFeature - Handle: 1000002, CmdList: 0x1234",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.state().input_api.as_deref(), Some("FSR 3.1"));
+    assert_eq!(parser.state().upscaler.as_deref(), Some("FSR 3.X/4"));
+
+    // 4. Game switches to XeSS input (note: hk_xessD3D12Execute logs BEFORE CreateDLSSContext
+    //    and does NOT log a second time before EvaluateFeature on frame 1).
+    for line in [
+        "[19:04:00.000000] [I] ffxDestroyContext_Dx12 result: 0",
+        "[19:04:00.001000] [D] hk_xessD3D12CreateContext ",
+        "[19:04:00.001100] [D] hk_xessD3D12Init ",
+        "[19:04:00.010000] [D] hk_xessD3D12Execute ",
+        "[19:04:00.010100] [D] CreateDLSSContext ",
+        "[19:04:00.010200] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000003",
+        "[19:04:00.010300] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[19:04:00.010400] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+        "[19:04:00.010500] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000003, CmdList: 1234",
+        // Frame 2 of XeSS:
+        "[19:04:00.026000] [D] hk_xessD3D12Execute ",
+        "[19:04:00.026100] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000003, CmdList: 1234",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.state().input_api.as_deref(), Some("XeSS"));
+    assert_eq!(parser.state().upscaler.as_deref(), Some("DLSS"));
+
+    // 5. Game switches BACK to DLSS input (direct NGX CreateFeature + EvaluateFeature).
+    for line in [
+        "[19:05:00.000000] [D] hk_xessDestroyContext hContext: 1",
+        "[19:05:00.001000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000004",
+        "[19:05:00.001100] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[19:05:00.001200] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+        "[19:05:00.016000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000004, CmdList: 1234",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.state().input_api.as_deref(), Some("DLSS"));
+    assert_eq!(parser.state().upscaler.as_deref(), Some("DLSS"));
+}
