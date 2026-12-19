@@ -73,7 +73,8 @@ pub struct OptiScalerState {
     pub display_resolution: Option<(u32, u32)>,
     /// Active `NVSDK_NGX_PerfQuality_Value` quality preset.
     pub quality_preset: Option<OptiQualityPreset>,
-    /// Optional DLSS render preset letter override (e.g. `"K"`, `"J"`) when logged at Debug level.
+    /// Active DLSS render preset letter (e.g. `"M"`, `"K"`, `"J"`, `"E"`) parsed from active,
+    /// external-override, or OptiScaler-override Debug log lines.
     pub dlss_preset_letter: Option<String>,
     /// Primary hardware GPU adapter name parsed from `Detected GPUs:`.
     pub gpu_name: Option<String>,
@@ -119,35 +120,44 @@ impl OptiScalerState {
     }
 
     /// Detailed upscaler technology string for `Edit comparison details` (`ImageMetadata.technology`).
+    /// When OptiScaler translates between different input and output backends (e.g. DLSS input
+    /// translated to XeSS or FSR output), appends `(<input> input)`.
     pub fn detailed_technology(&self) -> Option<String> {
         let raw = self.upscaler.as_deref()?;
-        match raw {
-            "DLSS" => Some(match &self.dlss_version {
+        let base = match raw {
+            "DLSS" => match &self.dlss_version {
                 Some(v) => format!("DLSS {v}"),
                 None => "DLSS".to_string(),
-            }),
-            "DLSSD" => Some(match &self.dlss_version {
+            },
+            "DLSSD" => match &self.dlss_version {
                 Some(v) => format!("DLSS RR {v}"),
                 None => "DLSS RR".to_string(),
-            }),
-            "XeSS" => Some(match &self.xess_version {
+            },
+            "XeSS" => match &self.xess_version {
                 Some(v) => format!("XeSS {v}"),
                 None => "XeSS".to_string(),
-            }),
+            },
             r if r.starts_with("FSR 3") || r == "FFX" => {
                 if self.fsr4_active {
-                    Some(match &self.ffx_version {
+                    match &self.ffx_version {
                         Some(v) if v.starts_with("4.") => format!("FSR {v}"),
                         _ => "FSR 4".to_string(),
-                    })
+                    }
                 } else if let Some(v) = &self.ffx_version {
-                    Some(format!("FSR {v}"))
+                    format!("FSR {v}")
                 } else {
-                    Some(r.to_string())
+                    r.to_string()
                 }
             }
-            other => Some(other.to_string()),
+            other => other.to_string(),
+        };
+
+        if let Some(input) = self.input_api.as_deref() {
+            if input_differs_from_output(input, &base) {
+                return Some(format!("{base} ({input} input)"));
+            }
         }
+        Some(base)
     }
 
     /// Quality preset string for `Edit comparison details` (`ImageMetadata.preset`).
@@ -181,25 +191,22 @@ impl OptiScalerState {
         let is_dlss = self.is_dlss_family();
         let mut parts: Vec<String> = Vec::with_capacity(3);
 
-        if let Some(name) = self.short_upscaler_name() {
-            parts.push(name);
-        }
-
-        if let Some(preset) = self.quality_preset {
-            let p_name = preset.display_name(is_dlss);
+        if let Some(mut name) = self.short_upscaler_name() {
             if is_dlss {
                 if let Some(letter) = &self.dlss_preset_letter {
-                    parts.push(format!("{p_name} ({letter})"));
-                } else {
-                    parts.push(p_name.to_string());
+                    name.push(' ');
+                    name.push_str(letter);
                 }
-            } else {
-                parts.push(p_name.to_string());
             }
+            parts.push(name);
         } else if is_dlss {
             if let Some(letter) = &self.dlss_preset_letter {
                 parts.push(format!("Preset {letter}"));
             }
+        }
+
+        if let Some(preset) = self.quality_preset {
+            parts.push(preset.display_name(is_dlss).to_string());
         }
 
         let display = self.display_resolution.or(screenshot_dims);
@@ -266,7 +273,9 @@ pub struct OptiScalerLogParser {
     in_gpu_block: bool,
     dlss_preset_override_active: bool,
     dlss_preset_for_all: Option<u32>,
-    dlss_preset_by_quality: [Option<u32>; 6],
+    dlss_override_by_quality: [Option<u32>; 6],
+    dlss_original_by_quality: [Option<u32>; 6],
+    dlss_external_preset: Option<u32>,
 }
 
 impl OptiScalerLogParser {
@@ -334,14 +343,16 @@ impl OptiScalerLogParser {
         self.parse_version_lines(body);
         self.parse_upscaler_lifecycle(body);
         self.parse_resolution_and_quality(body);
-        self.parse_dlss_preset_override(body);
+        self.parse_dlss_preset(body);
     }
 
     fn parse_input_api_hint(&mut self, body: &str) {
         // Function names emitted by `LOG_INFO` / `LOG_FUNC` in `OptiScaler/inputs/`.
-        if body.contains("NVSDK_NGX_D3D12_CreateFeature")
-            || body.contains("NVSDK_NGX_D3D11_CreateFeature")
-            || body.contains("NVSDK_NGX_VULKAN_CreateFeature")
+        if !body.contains("DLSSG")
+            && !body.contains("Nvngx_FG")
+            && (body.contains("NVSDK_NGX_D3D12_CreateFeature")
+                || body.contains("NVSDK_NGX_D3D11_CreateFeature")
+                || body.contains("NVSDK_NGX_VULKAN_CreateFeature"))
         {
             self.state.input_api = Some("DLSS".to_string());
         } else if body.contains("hkxessD3D12Init")
@@ -556,20 +567,72 @@ impl OptiScalerLogParser {
         }
     }
 
-    fn parse_dlss_preset_override(&mut self, body: &str) {
-        // `DLSSFeature::ProcessInitParams` (Debug level):
+    fn parse_dlss_preset(&mut self, body: &str) {
+        // External override (`NvApiHooks.cpp`, Debug level):
+        //   `DLSS External override: 13` / `DLSSD External override: 11`
+        for needle in ["DLSS External override:", "DLSSD External override:"] {
+            if let Some(pos) = body.find(needle) {
+                if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
+                    self.dlss_external_preset = if v > 0 { Some(v) } else { None };
+                    self.recompute_dlss_preset_letter();
+                }
+                return;
+            }
+        }
+
+        // `DLSSFeature::ProcessInitParams` / `DLSSDFeature::ProcessInitParams` (Debug level):
         if body.contains("Preset override active") {
             self.dlss_preset_override_active = true;
-            return;
-        }
-        if body.contains("Restoring Preset_") {
-            self.dlss_preset_override_active = false;
-            self.dlss_preset_for_all = None;
-            self.dlss_preset_by_quality = [None; 6];
-            self.state.dlss_preset_letter = None;
+            self.recompute_dlss_preset_letter();
             return;
         }
 
+        const PRESET_SLOT_MAPPINGS: [(&str, usize); 6] = [
+            ("Preset_Performance ", 0),
+            ("Preset_Balanced ", 1),
+            ("Preset_Quality ", 2),
+            ("Preset_UltraPerformance ", 3),
+            ("Preset_UltraQuality ", 4),
+            ("Preset_DLAA ", 5),
+        ];
+
+        // Restoring original presets when OptiScaler override is disabled:
+        //   `Restoring Preset_Quality 5`
+        if body.contains("Restoring Preset_") {
+            if self.dlss_preset_override_active {
+                self.dlss_preset_override_active = false;
+                self.dlss_preset_for_all = None;
+                self.dlss_override_by_quality = [None; 6];
+            }
+            for (needle, idx) in PRESET_SLOT_MAPPINGS {
+                if let Some(pos) = body.find(needle) {
+                    if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
+                        self.dlss_original_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                    }
+                    break;
+                }
+            }
+            self.recompute_dlss_preset_letter();
+            return;
+        }
+
+        // Active / detected presets from game or external driver override:
+        //   `Original Preset_Quality 13`
+        if body.contains("Original Preset_") {
+            for (needle, idx) in PRESET_SLOT_MAPPINGS {
+                if let Some(pos) = body.find(needle) {
+                    if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
+                        self.dlss_original_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                        self.recompute_dlss_preset_letter();
+                    }
+                    return;
+                }
+            }
+            return;
+        }
+
+        // OptiScaler config override lines (`DLSSFeature::ProcessInitParams`):
+        //   `RenderPresetForAll: 13`, `RenderPresetQuality: 11`, etc.
         if let Some(pos) = body.find("RenderPresetForAll:") {
             if let Some(v) = parse_leading_u32(&body[pos + "RenderPresetForAll:".len()..]) {
                 self.dlss_preset_override_active = true;
@@ -579,49 +642,83 @@ impl OptiScalerLogParser {
             return;
         }
 
-        let mappings: [(&str, usize); 6] = [
-            ("Preset_Performance ", 0),
-            ("Preset_Balanced ", 1),
-            ("Preset_Quality ", 2),
-            ("Preset_UltraPerformance ", 3),
-            ("Preset_UltraQuality ", 4),
-            ("Preset_DLAA ", 5),
+        const CONFIG_SLOT_MAPPINGS: [(&str, usize); 6] = [
+            ("RenderPresetPerformance:", 0),
+            ("RenderPresetBalanced:", 1),
+            ("RenderPresetQuality:", 2),
+            ("RenderPresetUltraPerformance:", 3),
+            ("RenderPresetUltraQuality:", 4),
+            ("RenderPresetDLAA:", 5),
         ];
-        if self.dlss_preset_override_active && !body.contains("Original Preset_") {
-            for (needle, idx) in mappings {
-                if let Some(pos) = body.find(needle) {
-                    if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                        self.dlss_preset_by_quality[idx] = if v > 0 { Some(v) } else { None };
-                        self.recompute_dlss_preset_letter();
-                    }
-                    return;
+        for (needle, idx) in CONFIG_SLOT_MAPPINGS {
+            if let Some(pos) = body.find(needle) {
+                if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
+                    self.dlss_preset_override_active = true;
+                    self.dlss_override_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                    self.recompute_dlss_preset_letter();
                 }
+                return;
+            }
+        }
+
+        // Effective overridden presets logged after `Preset override active, config overrides:`:
+        //   `Preset_Quality 13`
+        for (needle, idx) in PRESET_SLOT_MAPPINGS {
+            if let Some(pos) = body.find(needle) {
+                if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
+                    self.dlss_preset_override_active = true;
+                    self.dlss_override_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                    self.recompute_dlss_preset_letter();
+                }
+                return;
             }
         }
     }
 
     fn recompute_dlss_preset_letter(&mut self) {
-        if !self.dlss_preset_override_active {
+        if !self.state.is_dlss_family() {
             self.state.dlss_preset_letter = None;
             return;
         }
-        let code = self.dlss_preset_for_all.or_else(|| {
-            let idx = match self.state.quality_preset? {
-                OptiQualityPreset::Performance => 0,
-                OptiQualityPreset::Balanced => 1,
-                OptiQualityPreset::Quality => 2,
-                OptiQualityPreset::UltraPerformance => 3,
-                OptiQualityPreset::UltraQuality => 4,
-                OptiQualityPreset::NativeAa => 5,
-            };
-            self.dlss_preset_by_quality[idx]
+        let quality_idx = self.state.quality_preset.map(|q| match q {
+            OptiQualityPreset::Performance => 0,
+            OptiQualityPreset::Balanced => 1,
+            OptiQualityPreset::Quality => 2,
+            OptiQualityPreset::UltraPerformance => 3,
+            OptiQualityPreset::UltraQuality => 4,
+            OptiQualityPreset::NativeAa => 5,
         });
+        let code = if self.dlss_preset_override_active {
+            // Mirrors `DLSSFeature::ProcessInitParams` precedence:
+            // `RenderPresetForAll` -> per-quality override -> original game preset.
+            let per_q = quality_idx.and_then(|idx| self.dlss_override_by_quality[idx]);
+            let orig_q = quality_idx.and_then(|idx| self.dlss_original_by_quality[idx]);
+            self.dlss_preset_for_all.or(per_q).or(orig_q)
+        } else {
+            let orig_q = quality_idx.and_then(|idx| self.dlss_original_by_quality[idx]);
+            orig_q.or(self.dlss_external_preset)
+        };
         self.state.dlss_preset_letter = code.and_then(dlss_preset_number_to_letter);
     }
 }
 
-/// Converts an NVIDIA NGX DLSS render preset integer (`1` = `A`, ..., `10` = `J`, `11` = `K`, ...)
-/// to its preset letter. `0` means default/unset and returns `None`.
+/// Returns `true` when OptiScaler's game-side input API differs from the active output upscaler
+/// (e.g. `DLSS` input translated to `XeSS 2.0.1` or `FSR 3.1.3`, or `FSR 3.1` input upgraded to
+/// `FSR 4`), so `Edit comparison details` can record both backends clearly.
+fn input_differs_from_output(input_api: &str, output_tech: &str) -> bool {
+    match input_api {
+        "DLSS" => !output_tech.starts_with("DLSS"),
+        "XeSS" => !output_tech.starts_with("XeSS"),
+        "FSR 3.1" => !output_tech.starts_with("FSR 3.1"),
+        "FSR 3" => !output_tech.starts_with("FSR 3"),
+        "FSR 2" => !output_tech.starts_with("FSR 2"),
+        other => !output_tech.eq_ignore_ascii_case(other),
+    }
+}
+
+/// Converts an NVIDIA NGX DLSS render preset integer (`1` = `A`, ..., `10` = `J`, `11` = `K`,
+/// `13` = `M`, ...) to its preset letter. `0` (Default) and `0x00FFFFFF` (`NV_PRESET_LATEST`)
+/// return `None`.
 pub fn dlss_preset_number_to_letter(code: u32) -> Option<String> {
     if (1..=26).contains(&code) {
         let ch = (b'A' + (code as u8 - 1)) as char;

@@ -74,7 +74,10 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     assert_eq!(st1.render_resolution, Some((1707, 960)));
     assert_eq!(st1.display_resolution, Some((2560, 1440)));
     assert_eq!(st1.quality_preset, Some(OptiQualityPreset::Quality));
-    assert_eq!(st1.detailed_technology().as_deref(), Some("XeSS 2.0.1"));
+    assert_eq!(
+        st1.detailed_technology().as_deref(),
+        Some("XeSS 2.0.1 (DLSS input)")
+    );
     assert_eq!(st1.detailed_preset().as_deref(), Some("Quality"));
     assert_eq!(
         st1.rendering_resolution_string().as_deref(),
@@ -103,7 +106,10 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     assert_eq!(st2.upscaler.as_deref(), Some("FSR 3.X/4"));
     assert!(st2.fsr4_active);
     assert_eq!(st2.short_upscaler_name().as_deref(), Some("FSR 4"));
-    assert_eq!(st2.detailed_technology().as_deref(), Some("FSR 4"));
+    assert_eq!(
+        st2.detailed_technology().as_deref(),
+        Some("FSR 4 (DLSS input)")
+    );
     assert_eq!(st2.detailed_preset().as_deref(), Some("Performance"));
     assert_eq!(st2.render_resolution, Some((1280, 720)));
     assert_eq!(
@@ -126,11 +132,12 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     let st3 = parse_optiscaler_log_str(&log_part3);
     assert_eq!(st3.upscaler.as_deref(), Some("DLSS"));
     assert!(!st3.fsr4_active);
+    // Input is DLSS and output is DLSS -> no redundant `(DLSS input)` suffix.
     assert_eq!(st3.detailed_technology().as_deref(), Some("DLSS 3.10.2"));
     assert_eq!(st3.detailed_preset().as_deref(), Some("DLAA (Preset K)"));
     assert_eq!(
         st3.format_label(Some((2560, 1440))).as_deref(),
-        Some("DLSS · DLAA (K) · 1440p")
+        Some("DLSS K · DLAA · 1440p")
     );
 }
 
@@ -252,7 +259,7 @@ fn auto_labeling_disambiguates_duplicates_populates_details_and_preserves_manual
     let mut e1 = make_entry("capture_001.png");
     assert!(apply_optiscaler_to_entry(&mut e1, &state, &[]));
     assert_eq!(e1.label, "XeSS · Quality · 960p → 1440p");
-    assert_eq!(e1.metadata.technology, "XeSS 2.0.1");
+    assert_eq!(e1.metadata.technology, "XeSS 2.0.1 (DLSS input)");
     assert_eq!(e1.metadata.preset, "Quality");
     assert_eq!(e1.metadata.rendering_resolution, "1707x960");
 
@@ -439,7 +446,7 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
             assert!(apply_optiscaler_to_entry(&mut decoded.entry, &opti, &[]));
             assert!(maybe_populate_gpu(&mut comp_state.metadata, &opti));
             assert_eq!(decoded.entry.label, "XeSS · Quality · 960p → 1440p");
-            assert_eq!(decoded.entry.metadata.technology, "XeSS 2.0.1");
+            assert_eq!(decoded.entry.metadata.technology, "XeSS 2.0.1 (DLSS input)");
             assert_eq!(decoded.entry.metadata.preset, "Quality");
             assert_eq!(decoded.entry.metadata.rendering_resolution, "1707x960");
             assert_eq!(comp_state.metadata.gpu, "NVIDIA GeForce RTX 4090");
@@ -541,4 +548,166 @@ fn watch_folder_standalone_without_optiscaler_and_supported_extensions_filter() 
 
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs() {
+    // 1. Active/detected game preset (no OptiScaler override): Quality -> Preset M (13).
+    let active_native = "\
+[16:00:00.000000] [I] DLSSFeature::ReadVersion DLSS v3.10.2 loaded.
+[16:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
+[16:00:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+[16:00:01.002000] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 11
+[16:00:01.002100] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 13
+[16:00:01.002200] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 10
+";
+    let st_active = parse_optiscaler_log_str(active_native);
+    assert_eq!(st_active.dlss_preset_letter.as_deref(), Some("M"));
+    assert_eq!(
+        st_active.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS M · Quality · 960p → 1440p")
+    );
+    assert_eq!(
+        st_active.detailed_technology().as_deref(),
+        Some("DLSS 3.10.2")
+    );
+    assert_eq!(
+        st_active.detailed_preset().as_deref(),
+        Some("Quality (Preset M)")
+    );
+
+    // 2. OptiScaler per-quality override: RenderPresetForAll=0, Preset_Quality=10 (J),
+    //    then RenderPresetForAll=13 (M), then disabling override restores Original Preset_Quality=5 (E).
+    let override_per_q = format!(
+        "{active_native}\
+[16:01:00.000000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 0
+[16:01:00.000100] [D] DLSSFeature::ProcessInitParams RenderPresetQuality: 10
+[16:01:00.000200] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:
+[16:01:00.000300] [D] DLSSFeature::ProcessInitParams Preset_Quality 10
+"
+    );
+    let st_j = parse_optiscaler_log_str(&override_per_q);
+    assert_eq!(st_j.dlss_preset_letter.as_deref(), Some("J"));
+    assert_eq!(
+        st_j.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS J · Quality · 960p → 1440p")
+    );
+    assert_eq!(
+        st_j.detailed_preset().as_deref(),
+        Some("Quality (Preset J)")
+    );
+
+    let restored_e = format!(
+        "{override_per_q}\
+[16:02:00.000000] [D] DLSSFeature::ProcessInitParams Restoring Preset_DLAA 0
+[16:02:00.000100] [D] DLSSFeature::ProcessInitParams Restoring Preset_Quality 5
+"
+    );
+    let st_e = parse_optiscaler_log_str(&restored_e);
+    assert_eq!(st_e.dlss_preset_letter.as_deref(), Some("E"));
+    assert_eq!(
+        st_e.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS E · Quality · 960p → 1440p")
+    );
+    assert_eq!(
+        st_e.detailed_preset().as_deref(),
+        Some("Quality (Preset E)")
+    );
+
+    // 3. External override (NvApiHooks) and Default (0) / NV_PRESET_LATEST (0x00FFFFFF).
+    let external_k = "\
+[16:03:00.000000] [D] NvApiHooks::GetSetting DLSS External override: 11
+[16:03:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
+[16:03:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+";
+    let st_ext = parse_optiscaler_log_str(external_k);
+    assert_eq!(st_ext.dlss_preset_letter.as_deref(), Some("K"));
+    assert_eq!(
+        st_ext.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS K · Quality · 960p → 1440p")
+    );
+
+    let default_zero = "\
+[16:04:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
+[16:04:00.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+[16:04:00.002000] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 0
+";
+    let st_default = parse_optiscaler_log_str(default_zero);
+    assert_eq!(st_default.dlss_preset_letter, None);
+    assert_eq!(
+        st_default.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS · Quality · 960p → 1440p")
+    );
+    assert_eq!(st_default.detailed_preset().as_deref(), Some("Quality"));
+
+    let latest_sentinel = "\
+[16:05:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
+[16:05:00.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+[16:05:00.002000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 16777215
+";
+    let st_latest = parse_optiscaler_log_str(latest_sentinel);
+    assert_eq!(st_latest.dlss_preset_letter, None);
+    assert_eq!(
+        st_latest.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS · Quality · 960p → 1440p")
+    );
+}
+
+#[test]
+fn formats_input_vs_output_upscaler_details_when_translating_backends() {
+    // 1. DLSS input -> FSR 3.1 output.
+    let dlss_to_fsr31 = "\
+[17:00:00.000000] [I] FfxApiProxy::InitFfxDx12 FfxApi Dx12 version: 3.1.3
+[17:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating FSR 3.X/4 upscaler feature
+[17:00:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+";
+    let st_dlss_fsr = parse_optiscaler_log_str(dlss_to_fsr31);
+    assert_eq!(
+        st_dlss_fsr.detailed_technology().as_deref(),
+        Some("FSR 3.1.3 (DLSS input)")
+    );
+    assert_eq!(
+        st_dlss_fsr.format_label(Some((2560, 1440))).as_deref(),
+        Some("FSR 3.1 · Quality · 960p → 1440p")
+    );
+
+    // 2. FSR 3.1 input -> DLSS output with Preset M (13): both input->output and preset letter recorded cleanly.
+    let fsr31_to_dlss_m = "\
+[17:01:00.000000] [I] DLSSFeature::ReadVersion DLSS v3.10.2 loaded.
+[17:01:01.000000] [I] FfxApi_Dx12::hkffxCreateContext Creating DLSS upscaler feature
+[17:01:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+[17:01:01.002000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 13
+[17:01:01.002100] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:
+[17:01:01.002200] [D] DLSSFeature::ProcessInitParams Preset_Quality 13
+";
+    let st_fsr_dlss = parse_optiscaler_log_str(fsr31_to_dlss_m);
+    assert_eq!(
+        st_fsr_dlss.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS M · Quality · 960p → 1440p")
+    );
+    assert_eq!(
+        st_fsr_dlss.detailed_technology().as_deref(),
+        Some("DLSS 3.10.2 (FSR 3.1 input)")
+    );
+    assert_eq!(
+        st_fsr_dlss.detailed_preset().as_deref(),
+        Some("Quality (Preset M)")
+    );
+
+    // 3. Same input and output (XeSS -> XeSS, FSR 3.1 -> FSR 3.1.3): no redundant `(input)` suffix.
+    let xess_native = "\
+[17:02:00.000000] [I] XeSSProxy::InitXeSS XeSS Version: v2.0.1
+[17:02:01.000000] [I] hkxessD3D12Init Creating XeSS upscaler feature
+[17:02:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+";
+    let st_xess = parse_optiscaler_log_str(xess_native);
+    assert_eq!(st_xess.detailed_technology().as_deref(), Some("XeSS 2.0.1"));
+
+    let fsr31_native = "\
+[17:03:00.000000] [I] FfxApiProxy::InitFfxDx12 FfxApi Dx12 version: 3.1.3
+[17:03:01.000000] [I] FfxApi_Dx12::hkffxCreateContext Creating FSR 3.X/4 upscaler feature
+[17:03:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+";
+    let st_fsr31 = parse_optiscaler_log_str(fsr31_native);
+    assert_eq!(st_fsr31.detailed_technology().as_deref(), Some("FSR 3.1.3"));
 }
