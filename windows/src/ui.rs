@@ -776,6 +776,7 @@ pub struct UpscaleCompareApp {
     pending_watch_optiscaler: Option<OptiScalerState>,
     watch_loading_active: bool,
     watch_modal_error: Option<String>,
+    watch_preview_reader: Option<OptiScalerDirReader>,
     watch_preview_cache: Option<(PathBuf, Instant, OptiScalerPreviewResult)>,
     watch_limit_notified: bool,
 }
@@ -843,6 +844,7 @@ impl UpscaleCompareApp {
             pending_watch_optiscaler: None,
             watch_loading_active: false,
             watch_modal_error: None,
+            watch_preview_reader: None,
             watch_preview_cache: None,
             watch_limit_notified: false,
         };
@@ -1148,8 +1150,18 @@ impl UpscaleCompareApp {
                 return Some(res.clone());
             }
         }
-        let mut reader = OptiScalerDirReader::new(path.clone());
-        let res = reader.refresh();
+        let needs_new = self
+            .watch_preview_reader
+            .as_ref()
+            .is_none_or(|reader| reader.source() != path.as_path());
+        if needs_new {
+            self.watch_preview_reader = Some(OptiScalerDirReader::new(path.clone()));
+        }
+        let res = self
+            .watch_preview_reader
+            .as_mut()
+            .expect("watch_preview_reader was just initialized")
+            .refresh();
         self.watch_preview_cache = Some((path, now, res.clone()));
         Some(res)
     }
@@ -5515,7 +5527,7 @@ impl UpscaleCompareApp {
 
                     let prev_x = ui.spacing().item_spacing.x;
                     ui.spacing_mut().item_spacing.x = 10.0;
-                    ui.columns(3, |cols| {
+                    ui.columns(2, |cols| {
                         labeled_input(
                             &mut cols[0],
                             "Upscaling technology",
@@ -5523,15 +5535,19 @@ impl UpscaleCompareApp {
                             "",
                             80,
                         );
+                        labeled_input(&mut cols[1], "Input", &mut image.metadata.input, "", 80);
+                    });
+                    ui.add_space(10.0);
+                    ui.columns(2, |cols| {
                         labeled_input(
-                            &mut cols[1],
+                            &mut cols[0],
                             "Quality preset",
                             &mut image.metadata.preset,
                             "",
                             80,
                         );
                         labeled_input(
-                            &mut cols[2],
+                            &mut cols[1],
                             "Rendering resolution",
                             &mut image.metadata.rendering_resolution,
                             "",
@@ -5592,6 +5608,7 @@ impl UpscaleCompareApp {
                 draft.metadata.description = sanitize_text(&draft.metadata.description, 2000);
                 for (existing, edited) in self.state.images.iter_mut().zip(draft.images.iter()) {
                     existing.metadata.technology = sanitize_text(&edited.metadata.technology, 80);
+                    existing.metadata.input = sanitize_text(&edited.metadata.input, 80);
                     existing.metadata.preset = sanitize_text(&edited.metadata.preset, 80);
                     existing.metadata.rendering_resolution =
                         sanitize_text(&edited.metadata.rendering_resolution, 80);
@@ -5939,6 +5956,7 @@ impl UpscaleCompareApp {
 
         if clear_opti_folder {
             self.watch_optiscaler_folder_path = None;
+            self.watch_preview_reader = None;
             self.watch_preview_cache = None;
             if self.is_watching() {
                 self.start_watch_folder(ctx, true);
@@ -6002,7 +6020,7 @@ impl UpscaleCompareApp {
                 ui.set_width((inner_w - 24.0).max(120.0));
                 ui.label(
                     RichText::new(
-                        "Pick the game folder containing OptiScaler.ini. As each screenshot arrives, Upscale Compare automatically reads the latest OptiScaler*.log (works with SingleFile=true or false) to name the image and fill Edit comparison details. Set LogToFile=true in OptiScaler.ini (LogLevel=2 Info or lower).",
+                        "Pick the game folder containing OptiScaler.ini. As each screenshot arrives, Upscale Compare automatically reads the latest OptiScaler*.log (works with SingleFile=true or false) to name the image and fill Edit comparison details. Set LogToFile=true in OptiScaler.ini (use LogLevel=1 Debug for live DLSS preset letters).",
                     )
                     .font(font_regular(11.0))
                     .color(TEXT_MUTED),

@@ -101,14 +101,10 @@ impl FolderWatcher {
             known_files.insert(path);
         }
 
-        // Prime the OptiScaler folder reader if configured (tolerating a folder with no log yet).
-        let mut log_reader = config
+        let log_reader = config
             .optiscaler_folder
             .clone()
             .map(OptiScalerDirReader::new);
-        if let Some(reader) = log_reader.as_mut() {
-            let _ = reader.refresh();
-        }
 
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (event_tx, event_rx) = mpsc::channel::<WatchEvent>();
@@ -168,6 +164,12 @@ fn watch_loop(
     event_tx: Sender<WatchEvent>,
     repaint: impl Fn() + Send + 'static,
 ) {
+    // Prime the OptiScaler folder reader on the background thread so multi-tens-of-MB Debug logs
+    // never stall the UI thread when Watch Folder starts.
+    if let Some(reader) = log_reader.as_mut() {
+        let _ = reader.refresh();
+    }
+
     let mut pending: HashMap<PathBuf, PendingFile> = HashMap::new();
     let mut reported_read_error = false;
 

@@ -140,8 +140,13 @@ impl Default for ComparisonConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ImageMetadata {
+    #[serde(default)]
     pub technology: String,
+    #[serde(default)]
+    pub input: String,
+    #[serde(default)]
     pub preset: String,
+    #[serde(default)]
     pub rendering_resolution: String,
 }
 

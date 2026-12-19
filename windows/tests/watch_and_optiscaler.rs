@@ -74,10 +74,8 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     assert_eq!(st1.render_resolution, Some((1707, 960)));
     assert_eq!(st1.display_resolution, Some((2560, 1440)));
     assert_eq!(st1.quality_preset, Some(OptiQualityPreset::Quality));
-    assert_eq!(
-        st1.detailed_technology().as_deref(),
-        Some("XeSS 2.0.1 (DLSS input)")
-    );
+    assert_eq!(st1.detailed_technology().as_deref(), Some("XeSS 2.0.1"));
+    assert_eq!(st1.detailed_input().as_deref(), Some("DLSS"));
     assert_eq!(st1.detailed_preset().as_deref(), Some("Quality"));
     assert_eq!(
         st1.rendering_resolution_string().as_deref(),
@@ -106,10 +104,8 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     assert_eq!(st2.upscaler.as_deref(), Some("FSR 3.X/4"));
     assert!(st2.fsr4_active);
     assert_eq!(st2.short_upscaler_name().as_deref(), Some("FSR 4"));
-    assert_eq!(
-        st2.detailed_technology().as_deref(),
-        Some("FSR 4 (DLSS input)")
-    );
+    assert_eq!(st2.detailed_technology().as_deref(), Some("FSR 4"));
+    assert_eq!(st2.detailed_input().as_deref(), Some("DLSS"));
     assert_eq!(st2.detailed_preset().as_deref(), Some("Performance"));
     assert_eq!(st2.render_resolution, Some((1280, 720)));
     assert_eq!(
@@ -132,8 +128,8 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     let st3 = parse_optiscaler_log_str(&log_part3);
     assert_eq!(st3.upscaler.as_deref(), Some("DLSS"));
     assert!(!st3.fsr4_active);
-    // Input is DLSS and output is DLSS -> no redundant `(DLSS input)` suffix.
     assert_eq!(st3.detailed_technology().as_deref(), Some("DLSS 3.10.2"));
+    assert_eq!(st3.detailed_input().as_deref(), Some("DLSS"));
     assert_eq!(st3.detailed_preset().as_deref(), Some("DLAA (Preset K)"));
     assert_eq!(
         st3.format_label(Some((2560, 1440))).as_deref(),
@@ -259,7 +255,8 @@ fn auto_labeling_disambiguates_duplicates_populates_details_and_preserves_manual
     let mut e1 = make_entry("capture_001.png");
     assert!(apply_optiscaler_to_entry(&mut e1, &state, &[]));
     assert_eq!(e1.label, "XeSS · Quality · 960p → 1440p");
-    assert_eq!(e1.metadata.technology, "XeSS 2.0.1 (DLSS input)");
+    assert_eq!(e1.metadata.technology, "XeSS 2.0.1");
+    assert_eq!(e1.metadata.input, "DLSS");
     assert_eq!(e1.metadata.preset, "Quality");
     assert_eq!(e1.metadata.rendering_resolution, "1707x960");
 
@@ -446,7 +443,8 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
             assert!(apply_optiscaler_to_entry(&mut decoded.entry, &opti, &[]));
             assert!(maybe_populate_gpu(&mut comp_state.metadata, &opti));
             assert_eq!(decoded.entry.label, "XeSS · Quality · 960p → 1440p");
-            assert_eq!(decoded.entry.metadata.technology, "XeSS 2.0.1 (DLSS input)");
+            assert_eq!(decoded.entry.metadata.technology, "XeSS 2.0.1");
+            assert_eq!(decoded.entry.metadata.input, "DLSS");
             assert_eq!(decoded.entry.metadata.preset, "Quality");
             assert_eq!(decoded.entry.metadata.rendering_resolution, "1707x960");
             assert_eq!(comp_state.metadata.gpu, "NVIDIA GeForce RTX 4090");
@@ -654,7 +652,7 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
 }
 
 #[test]
-fn formats_input_vs_output_upscaler_details_when_translating_backends() {
+fn formats_clean_technology_and_dedicated_input_field_when_translating_backends() {
     // 1. DLSS input -> FSR 3.1 output.
     let dlss_to_fsr31 = "\
 [17:00:00.000000] [I] FfxApiProxy::InitFfxDx12 FfxApi Dx12 version: 3.1.3
@@ -664,16 +662,17 @@ fn formats_input_vs_output_upscaler_details_when_translating_backends() {
     let st_dlss_fsr = parse_optiscaler_log_str(dlss_to_fsr31);
     assert_eq!(
         st_dlss_fsr.detailed_technology().as_deref(),
-        Some("FSR 3.1.3 (DLSS input)")
+        Some("FSR 3.1.3")
     );
+    assert_eq!(st_dlss_fsr.detailed_input().as_deref(), Some("DLSS"));
     assert_eq!(
         st_dlss_fsr.format_label(Some((2560, 1440))).as_deref(),
         Some("FSR 3.1 · Quality · 960p → 1440p")
     );
 
-    // 2. FSR 3.1 input -> DLSS output with Preset M (13): both input->output and preset letter recorded cleanly.
+    // 2. FSR 3.1 input -> DLSS output with Preset M (13): clean technology, dedicated input, and preset letter.
     let fsr31_to_dlss_m = "\
-[17:01:00.000000] [I] DLSSFeature::ReadVersion DLSS v3.10.2 loaded.
+[17:01:00.000000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
 [17:01:01.000000] [I] FfxApi_Dx12::hkffxCreateContext Creating DLSS upscaler feature
 [17:01:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
 [17:01:01.002000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 13
@@ -687,27 +686,165 @@ fn formats_input_vs_output_upscaler_details_when_translating_backends() {
     );
     assert_eq!(
         st_fsr_dlss.detailed_technology().as_deref(),
-        Some("DLSS 3.10.2 (FSR 3.1 input)")
+        Some("DLSS 310.9.1")
     );
+    assert_eq!(st_fsr_dlss.detailed_input().as_deref(), Some("FSR 3.1"));
     assert_eq!(
         st_fsr_dlss.detailed_preset().as_deref(),
         Some("Quality (Preset M)")
     );
 
-    // 3. Same input and output (XeSS -> XeSS, FSR 3.1 -> FSR 3.1.3): no redundant `(input)` suffix.
-    let xess_native = "\
-[17:02:00.000000] [I] XeSSProxy::InitXeSS XeSS Version: v2.0.1
-[17:02:01.000000] [I] hkxessD3D12Init Creating XeSS upscaler feature
-[17:02:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
-";
-    let st_xess = parse_optiscaler_log_str(xess_native);
-    assert_eq!(st_xess.detailed_technology().as_deref(), Some("XeSS 2.0.1"));
+    let mut entry = ImageEntry {
+        id: "id-fsr-dlss".to_string(),
+        path: PathBuf::from("shot.png"),
+        name: "shot.png".to_string(),
+        label: "shot".to_string(),
+        width: 2560,
+        height: 1440,
+        file_size: 1024,
+        format: ImageFormatKind::Png,
+        metadata: ImageMetadata::default(),
+    };
+    assert!(apply_optiscaler_to_entry(&mut entry, &st_fsr_dlss, &[]));
+    assert_eq!(entry.label, "DLSS M · Quality · 960p → 1440p");
+    assert_eq!(entry.metadata.technology, "DLSS 310.9.1");
+    assert_eq!(entry.metadata.input, "FSR 3.1");
+    assert_eq!(entry.metadata.preset, "Quality (Preset M)");
+    assert_eq!(entry.metadata.rendering_resolution, "1707x960");
+}
 
-    let fsr31_native = "\
-[17:03:00.000000] [I] FfxApiProxy::InitFfxDx12 FfxApi Dx12 version: 3.1.3
-[17:03:01.000000] [I] FfxApi_Dx12::hkffxCreateContext Creating FSR 3.X/4 upscaler feature
-[17:03:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+#[test]
+fn parses_optiscaler_v095_bit31_dlss_presets_and_gpu_lines_including_large_debug_logs() {
+    // Exact real-world `OptiScaler v0.9.5-final` log lines (The Witcher 3, RTX 5060 Ti, LogLevel=1).
+    let v095_header = "\
+[18:46:54.704402] [W] OptiScaler v0.9.5-final (90d9568) loaded
+[18:47:01.761487] [I] hkD3D12CreateDevice Adapter Desc: NVIDIA GeForce RTX 5060 Ti
+[18:47:07.977801] [I] hkD3D12CreateDevice Adapter Desc: Microsoft Basic Render Driver
+[18:47:13.570046] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB
+[18:47:55.000000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
+[18:47:57.080000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
+[18:47:57.085000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2
+[18:47:57.086438] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 2147483659
+[18:47:57.086446] [D] DLSSFeature::ProcessInitParams Original Preset_UltraQuality 2147483659
+[18:47:57.086453] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659
+[18:47:57.086460] [D] DLSSFeature::ProcessInitParams Original Preset_Balanced 2147483659
+[18:47:57.086467] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 2147483661
+[18:47:57.086474] [D] DLSSFeature::ProcessInitParams Original Preset_UltraPerformance 2147483660
 ";
-    let st_fsr31 = parse_optiscaler_log_str(fsr31_native);
-    assert_eq!(st_fsr31.detailed_technology().as_deref(), Some("FSR 3.1.3"));
+
+    // Quality (2) -> 2147483659 = 0x80000000 | 11 -> Preset K.
+    let st_q = parse_optiscaler_log_str(v095_header);
+    assert_eq!(st_q.gpu_name.as_deref(), Some("NVIDIA GeForce RTX 5060 Ti"));
+    assert_eq!(st_q.dlss_preset_letter.as_deref(), Some("K"));
+    assert_eq!(
+        st_q.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS K · Quality · 960p → 1440p")
+    );
+    assert_eq!(st_q.detailed_technology().as_deref(), Some("DLSS 310.9.1"));
+    assert_eq!(st_q.detailed_input().as_deref(), Some("DLSS"));
+    assert_eq!(
+        st_q.detailed_preset().as_deref(),
+        Some("Quality (Preset K)")
+    );
+
+    // Performance (0) -> 2147483661 = 0x80000000 | 13 -> Preset M.
+    let perf_log = format!(
+        "{v095_header}[18:48:10.000000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0\n"
+    );
+    let st_p = parse_optiscaler_log_str(&perf_log);
+    assert_eq!(st_p.dlss_preset_letter.as_deref(), Some("M"));
+    assert_eq!(
+        st_p.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS M · Performance · 720p → 1440p")
+    );
+
+    // Ultra Performance (3) -> 2147483660 = 0x80000000 | 12 -> Preset L.
+    let up_log = format!(
+        "{v095_header}[18:48:20.000000] [I] IFeature::SetInitParameters Render Resolution: 853x480, Display Resolution 2560x1440, Quality: 3\n"
+    );
+    let st_up = parse_optiscaler_log_str(&up_log);
+    assert_eq!(st_up.dlss_preset_letter.as_deref(), Some("L"));
+    assert_eq!(
+        st_up.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS L · Ultra Performance · 480p → 1440p")
+    );
+
+    // Large Debug log (> 5 MB of per-frame noise after startup): startup GPU and bit-31 presets
+    // must still be preserved by `OptiScalerLogReader`, and subsequent refreshes remain incremental.
+    let tmp_dir = unique_temp_dir("large-v095-log");
+    let log_path = tmp_dir.join("OptiScaler.log");
+    {
+        let mut f = std::io::BufWriter::new(std::fs::File::create(&log_path).unwrap());
+        f.write_all(v095_header.as_bytes()).unwrap();
+        let noise = "[18:49:00.000000] [D] DLSSFeatureDx12::Evaluate frame=12345 jitter=(0.125,-0.25) exposure=1.000000\n";
+        for _ in 0..60_000 {
+            f.write_all(noise.as_bytes()).unwrap();
+        }
+        f.flush().unwrap();
+    }
+    assert!(std::fs::metadata(&log_path).unwrap().len() > 5 * 1024 * 1024);
+
+    let mut reader = OptiScalerLogReader::new(log_path.clone());
+    let st_large = reader.refresh().unwrap();
+    assert_eq!(
+        st_large.gpu_name.as_deref(),
+        Some("NVIDIA GeForce RTX 5060 Ti")
+    );
+    assert_eq!(st_large.dlss_preset_letter.as_deref(), Some("K"));
+    assert_eq!(
+        st_large.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS K · Quality · 960p → 1440p")
+    );
+
+    // Appending a runtime Quality -> Performance switch after the 5 MB noise updates incrementally.
+    {
+        let mut f = OpenOptions::new().append(true).open(&log_path).unwrap();
+        writeln!(
+            f,
+            "[18:55:00.000000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0"
+        )
+        .unwrap();
+    }
+    let st_large2 = reader.refresh().unwrap();
+    assert_eq!(
+        st_large2.gpu_name.as_deref(),
+        Some("NVIDIA GeForce RTX 5060 Ti")
+    );
+    assert_eq!(st_large2.dlss_preset_letter.as_deref(), Some("M"));
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn falls_back_to_optiscaler_ini_dlss_preset_when_log_has_no_debug_preset_lines() {
+    let tmp_dir = unique_temp_dir("ini-preset-fallback");
+    std::fs::write(
+        tmp_dir.join("OptiScaler.ini"),
+        "[Log]\nLogToFile=true\nLogLevel=2\n\n[DLSS]\nRenderPresetOverride=true\nRenderPresetForAll=auto\nRenderPresetQuality=13\n",
+    )
+    .unwrap();
+    std::fs::write(
+        tmp_dir.join("OptiScaler.log"),
+        "[19:00:00.000000] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB\n\
+         [19:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature\n\
+         [19:00:01.005000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
+    )
+    .unwrap();
+
+    let mut dir_reader = OptiScalerDirReader::new(tmp_dir.clone());
+    let (_, state) = dir_reader
+        .refresh()
+        .unwrap()
+        .expect("expected OptiScaler.log state");
+    assert_eq!(
+        state.gpu_name.as_deref(),
+        Some("NVIDIA GeForce RTX 5060 Ti")
+    );
+    assert_eq!(state.dlss_preset_letter.as_deref(), Some("M"));
+    assert_eq!(
+        state.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS M · Quality · 960p → 1440p")
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

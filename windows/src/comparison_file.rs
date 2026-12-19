@@ -52,6 +52,8 @@ pub struct ExportedImageDetails {
     #[serde(default)]
     pub technology: String,
     #[serde(default)]
+    pub input: String,
+    #[serde(default)]
     pub preset: String,
     #[serde(default)]
     pub rendering_resolution: String,
@@ -61,6 +63,7 @@ impl From<&ImageMetadata> for ExportedImageDetails {
     fn from(meta: &ImageMetadata) -> Self {
         Self {
             technology: meta.technology.clone(),
+            input: meta.input.clone(),
             preset: meta.preset.clone(),
             rendering_resolution: meta.rendering_resolution.clone(),
         }
@@ -71,6 +74,7 @@ impl ExportedImageDetails {
     pub fn into_sanitized_metadata(self) -> ImageMetadata {
         ImageMetadata {
             technology: sanitize_text(&self.technology, 80),
+            input: sanitize_text(&self.input, 80),
             preset: sanitize_text(&self.preset, 80),
             rendering_resolution: sanitize_text(&self.rendering_resolution, 80),
         }

@@ -120,8 +120,6 @@ impl OptiScalerState {
     }
 
     /// Detailed upscaler technology string for `Edit comparison details` (`ImageMetadata.technology`).
-    /// When OptiScaler translates between different input and output backends (e.g. DLSS input
-    /// translated to XeSS or FSR output), appends `(<input> input)`.
     pub fn detailed_technology(&self) -> Option<String> {
         let raw = self.upscaler.as_deref()?;
         let base = match raw {
@@ -151,13 +149,12 @@ impl OptiScalerState {
             }
             other => other.to_string(),
         };
-
-        if let Some(input) = self.input_api.as_deref() {
-            if input_differs_from_output(input, &base) {
-                return Some(format!("{base} ({input} input)"));
-            }
-        }
         Some(base)
+    }
+
+    /// Game-side input backend string for `Edit comparison details` (`ImageMetadata.input`).
+    pub fn detailed_input(&self) -> Option<String> {
+        self.input_api.clone()
     }
 
     /// Quality preset string for `Edit comparison details` (`ImageMetadata.preset`).
@@ -306,24 +303,7 @@ impl OptiScalerLogParser {
                 if trimmed.is_empty() {
                     self.in_gpu_block = false;
                 } else if !is_gpu_detail_line(trimmed) {
-                    let is_basic_driver = trimmed
-                        .to_ascii_lowercase()
-                        .contains("microsoft basic render driver");
-                    let replace = match self.state.gpu_name.as_deref() {
-                        None => true,
-                        Some(existing) => {
-                            existing
-                                .to_ascii_lowercase()
-                                .contains("microsoft basic render driver")
-                                && !is_basic_driver
-                        }
-                    };
-                    if replace {
-                        let cleaned = sanitize_text(trimmed, 120);
-                        if !cleaned.is_empty() {
-                            self.state.gpu_name = Some(cleaned);
-                        }
-                    }
+                    self.set_gpu_name(trimmed, false);
                 }
                 return;
             }
@@ -338,12 +318,47 @@ impl OptiScalerLogParser {
             return;
         }
 
-        // Fast substring filters before parsing detailed fields so 100 MB Trace logs stream quickly.
+        // Fast substring filters before parsing detailed fields so multi-tens-of-MB Debug/Trace
+        // logs stream quickly without dropping startup/init lines.
+        self.parse_gpu_lines(body);
         self.parse_input_api_hint(body);
         self.parse_version_lines(body);
         self.parse_upscaler_lifecycle(body);
         self.parse_resolution_and_quality(body);
         self.parse_dlss_preset(body);
+    }
+
+    fn set_gpu_name(&mut self, candidate: &str, prefer: bool) {
+        let cleaned = sanitize_text(candidate.trim(), 120);
+        if cleaned.is_empty()
+            || cleaned
+                .to_ascii_lowercase()
+                .contains("microsoft basic render driver")
+        {
+            return;
+        }
+        if prefer || self.state.gpu_name.is_none() {
+            self.state.gpu_name = Some(cleaned);
+        }
+    }
+
+    fn parse_gpu_lines(&mut self, body: &str) {
+        // `CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB`
+        if let Some(pos) = body.find("CheckForGPU Adapter:") {
+            let rest = &body[pos + "CheckForGPU Adapter:".len()..];
+            let name = match rest.find(", VRAM:") {
+                Some(end) => &rest[..end],
+                None => rest,
+            };
+            self.set_gpu_name(name, true);
+            return;
+        }
+
+        // `hkD3D12CreateDevice Adapter Desc: NVIDIA GeForce RTX 5060 Ti`
+        if let Some(pos) = body.find("Adapter Desc:") {
+            let name = &body[pos + "Adapter Desc:".len()..];
+            self.set_gpu_name(name, false);
+        }
     }
 
     fn parse_input_api_hint(&mut self, body: &str) {
@@ -573,7 +588,7 @@ impl OptiScalerLogParser {
         for needle in ["DLSS External override:", "DLSSD External override:"] {
             if let Some(pos) = body.find(needle) {
                 if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                    self.dlss_external_preset = if v > 0 { Some(v) } else { None };
+                    self.dlss_external_preset = normalize_dlss_preset_code(v);
                     self.recompute_dlss_preset_letter();
                 }
                 return;
@@ -607,7 +622,7 @@ impl OptiScalerLogParser {
             for (needle, idx) in PRESET_SLOT_MAPPINGS {
                 if let Some(pos) = body.find(needle) {
                     if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                        self.dlss_original_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                        self.dlss_original_by_quality[idx] = normalize_dlss_preset_code(v);
                     }
                     break;
                 }
@@ -617,12 +632,12 @@ impl OptiScalerLogParser {
         }
 
         // Active / detected presets from game or external driver override:
-        //   `Original Preset_Quality 13`
+        //   `Original Preset_Quality 13` or `Original Preset_Quality 2147483659` (`0x80000000 | 11`)
         if body.contains("Original Preset_") {
             for (needle, idx) in PRESET_SLOT_MAPPINGS {
                 if let Some(pos) = body.find(needle) {
                     if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                        self.dlss_original_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                        self.dlss_original_by_quality[idx] = normalize_dlss_preset_code(v);
                         self.recompute_dlss_preset_letter();
                     }
                     return;
@@ -636,7 +651,7 @@ impl OptiScalerLogParser {
         if let Some(pos) = body.find("RenderPresetForAll:") {
             if let Some(v) = parse_leading_u32(&body[pos + "RenderPresetForAll:".len()..]) {
                 self.dlss_preset_override_active = true;
-                self.dlss_preset_for_all = if v > 0 { Some(v) } else { None };
+                self.dlss_preset_for_all = normalize_dlss_preset_code(v);
                 self.recompute_dlss_preset_letter();
             }
             return;
@@ -654,7 +669,7 @@ impl OptiScalerLogParser {
             if let Some(pos) = body.find(needle) {
                 if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
                     self.dlss_preset_override_active = true;
-                    self.dlss_override_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                    self.dlss_override_by_quality[idx] = normalize_dlss_preset_code(v);
                     self.recompute_dlss_preset_letter();
                 }
                 return;
@@ -667,7 +682,7 @@ impl OptiScalerLogParser {
             if let Some(pos) = body.find(needle) {
                 if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
                     self.dlss_preset_override_active = true;
-                    self.dlss_override_by_quality[idx] = if v > 0 { Some(v) } else { None };
+                    self.dlss_override_by_quality[idx] = normalize_dlss_preset_code(v);
                     self.recompute_dlss_preset_letter();
                 }
                 return;
@@ -702,26 +717,24 @@ impl OptiScalerLogParser {
     }
 }
 
-/// Returns `true` when OptiScaler's game-side input API differs from the active output upscaler
-/// (e.g. `DLSS` input translated to `XeSS 2.0.1` or `FSR 3.1.3`, or `FSR 3.1` input upgraded to
-/// `FSR 4`), so `Edit comparison details` can record both backends clearly.
-fn input_differs_from_output(input_api: &str, output_tech: &str) -> bool {
-    match input_api {
-        "DLSS" => !output_tech.starts_with("DLSS"),
-        "XeSS" => !output_tech.starts_with("XeSS"),
-        "FSR 3.1" => !output_tech.starts_with("FSR 3.1"),
-        "FSR 3" => !output_tech.starts_with("FSR 3"),
-        "FSR 2" => !output_tech.starts_with("FSR 2"),
-        other => !output_tech.eq_ignore_ascii_case(other),
+/// Strips NVIDIA NGX's high bit (`0x8000_0000`, observed on OptiScaler v0.9.5+ preset reads such as
+/// `2147483659 = 0x8000_0000 | 11`) and maps `0` (Default) to `None`.
+fn normalize_dlss_preset_code(raw: u32) -> Option<u32> {
+    let stripped = raw & 0x7FFF_FFFF;
+    if stripped == 0 {
+        None
+    } else {
+        Some(stripped)
     }
 }
 
-/// Converts an NVIDIA NGX DLSS render preset integer (`1` = `A`, ..., `10` = `J`, `11` = `K`,
-/// `13` = `M`, ...) to its preset letter. `0` (Default) and `0x00FFFFFF` (`NV_PRESET_LATEST`)
-/// return `None`.
+/// Converts an NVIDIA NGX DLSS render preset integer (with or without bit 31 `0x8000_0000` set:
+/// `1` = `A`, ..., `10` = `J`, `11` = `K`, `12` = `L`, `13` = `M`, ..., `15` = `O`) to its preset
+/// letter. `0` (Default) and `0x00FF_FFFF` (`NV_PRESET_LATEST`) return `None`.
 pub fn dlss_preset_number_to_letter(code: u32) -> Option<String> {
-    if (1..=26).contains(&code) {
-        let ch = (b'A' + (code as u8 - 1)) as char;
+    let stripped = code & 0x7FFF_FFFF;
+    if (1..=15).contains(&stripped) {
+        let ch = (b'A' + (stripped as u8 - 1)) as char;
         Some(ch.to_string())
     } else {
         None
@@ -738,8 +751,9 @@ pub fn parse_optiscaler_log_str(contents: &str) -> OptiScalerState {
 }
 
 /// Incremental, read-only `OptiScaler.log` reader that tracks byte offset so repeated reads
-/// on large Trace logs take sub-millisecond time and O(1) RAM, while automatically resetting
-/// if the log is recreated/truncated on game restart (`SingleFile=true`).
+/// on large Debug/Trace logs take sub-millisecond time and O(1) RAM, while always starting from
+/// byte 0 on initial open so startup GPU/preset lines are never skipped and automatically
+/// resetting if the log is recreated/truncated on game restart (`SingleFile=true`).
 pub struct OptiScalerLogReader {
     path: PathBuf,
     byte_offset: u64,
@@ -775,7 +789,7 @@ impl OptiScalerLogReader {
             self.parser = OptiScalerLogParser::new();
         }
 
-        let mut reader = BufReader::new(file);
+        let mut reader = BufReader::with_capacity(64 * 1024, file);
         if self.byte_offset > 0 {
             reader
                 .seek(SeekFrom::Start(self.byte_offset))
@@ -877,6 +891,87 @@ pub fn resolve_latest_optiscaler_log(dir_or_file: &Path) -> Option<PathBuf> {
     best.map(|(_, _, _, path)| path)
 }
 
+/// Optional read-only fallback that reads configured `[DLSS]` render preset overrides from
+/// `OptiScaler.ini` when no DLSS preset line was present in `OptiScaler.log` (e.g. `LogLevel=2`).
+pub fn read_dlss_preset_from_optiscaler_ini(
+    ini_path: &Path,
+    quality_preset: Option<OptiQualityPreset>,
+) -> Option<String> {
+    let contents = std::fs::read_to_string(ini_path).ok()?;
+    let mut in_dlss_section = false;
+    let mut override_enabled = false;
+    let mut preset_for_all: Option<u32> = None;
+    let mut preset_by_quality: [Option<u32>; 6] = [None; 6];
+
+    for raw_line in contents.lines() {
+        let no_comment = raw_line.split([';', '#']).next().unwrap_or("").trim();
+        if no_comment.is_empty() {
+            continue;
+        }
+        if let Some(section) = no_comment
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            in_dlss_section = section.trim().eq_ignore_ascii_case("DLSS");
+            continue;
+        }
+        if !in_dlss_section {
+            continue;
+        }
+        let Some((raw_key, raw_val)) = no_comment.split_once('=') else {
+            continue;
+        };
+        let key = raw_key.trim().to_ascii_lowercase();
+        let val = raw_val.trim();
+        match key.as_str() {
+            "renderpresetoverride" => {
+                override_enabled = val.eq_ignore_ascii_case("true") || val == "1";
+            }
+            "renderpresetforall" => {
+                preset_for_all = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            "renderpresetperformance" => {
+                preset_by_quality[0] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            "renderpresetbalanced" => {
+                preset_by_quality[1] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            "renderpresetquality" => {
+                preset_by_quality[2] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            "renderpresetultraperformance" => {
+                preset_by_quality[3] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            "renderpresetultraquality" => {
+                preset_by_quality[4] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            "renderpresetdlaa" => {
+                preset_by_quality[5] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
+            }
+            _ => {}
+        }
+    }
+
+    if !override_enabled {
+        return None;
+    }
+
+    let per_q = quality_preset.and_then(|q| {
+        let idx = match q {
+            OptiQualityPreset::Performance => 0,
+            OptiQualityPreset::Balanced => 1,
+            OptiQualityPreset::Quality => 2,
+            OptiQualityPreset::UltraPerformance => 3,
+            OptiQualityPreset::UltraQuality => 4,
+            OptiQualityPreset::NativeAa => 5,
+        };
+        preset_by_quality[idx]
+    });
+    preset_for_all
+        .or(per_q)
+        .and_then(dlss_preset_number_to_letter)
+}
+
 /// Incremental, read-only OptiScaler log reader rooted at a game/OptiScaler folder (or direct log
 /// file). Automatically picks up newly created `OptiScaler.log` / `OptiScaler_<ticks>.log` files
 /// when a game launches or restarts after Watch Folder has already started.
@@ -918,7 +1013,17 @@ impl OptiScalerDirReader {
             .active
             .as_mut()
             .expect("active OptiScalerLogReader was just initialized");
-        let state = reader.refresh()?;
+        let mut state = reader.refresh()?;
+        if state.is_dlss_family() && state.dlss_preset_letter.is_none() {
+            if let Some(dir) = resolved.parent() {
+                let ini_path = dir.join("OptiScaler.ini");
+                if let Some(letter) =
+                    read_dlss_preset_from_optiscaler_ini(&ini_path, state.quality_preset)
+                {
+                    state.dlss_preset_letter = Some(letter);
+                }
+            }
+        }
         Ok(Some((resolved, state)))
     }
 }
@@ -942,6 +1047,9 @@ pub fn apply_optiscaler_to_entry(
     let mut meta = ImageMetadata::default();
     if let Some(tech) = state.detailed_technology() {
         meta.technology = sanitize_text(&tech, 80);
+    }
+    if let Some(input) = state.detailed_input() {
+        meta.input = sanitize_text(&input, 80);
     }
     if let Some(preset) = state.detailed_preset() {
         meta.preset = sanitize_text(&preset, 80);
