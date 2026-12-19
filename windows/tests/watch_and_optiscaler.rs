@@ -128,9 +128,12 @@ fn parses_realistic_dx12_optiscaler_log_and_tracks_runtime_backend_switches() {
     let st3 = parse_optiscaler_log_str(&log_part3);
     assert_eq!(st3.upscaler.as_deref(), Some("DLSS"));
     assert!(!st3.fsr4_active);
-    assert_eq!(st3.detailed_technology().as_deref(), Some("DLSS 3.10.2"));
+    assert_eq!(
+        st3.detailed_technology().as_deref(),
+        Some("DLSS (Preset K)")
+    );
     assert_eq!(st3.detailed_input().as_deref(), Some("DLSS"));
-    assert_eq!(st3.detailed_preset().as_deref(), Some("DLAA (Preset K)"));
+    assert_eq!(st3.detailed_preset().as_deref(), Some("DLAA"));
     assert_eq!(
         st3.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS K · DLAA · 1440p")
@@ -567,12 +570,9 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
     );
     assert_eq!(
         st_active.detailed_technology().as_deref(),
-        Some("DLSS 3.10.2")
+        Some("DLSS (Preset M)")
     );
-    assert_eq!(
-        st_active.detailed_preset().as_deref(),
-        Some("Quality (Preset M)")
-    );
+    assert_eq!(st_active.detailed_preset().as_deref(), Some("Quality"));
 
     // 2. OptiScaler per-quality override: RenderPresetForAll=0, Preset_Quality=10 (J),
     //    then RenderPresetForAll=13 (M), then disabling override restores Original Preset_Quality=5 (E).
@@ -591,9 +591,10 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
         Some("DLSS J · Quality · 960p → 1440p")
     );
     assert_eq!(
-        st_j.detailed_preset().as_deref(),
-        Some("Quality (Preset J)")
+        st_j.detailed_technology().as_deref(),
+        Some("DLSS (Preset J)")
     );
+    assert_eq!(st_j.detailed_preset().as_deref(), Some("Quality"));
 
     let restored_e = format!(
         "{override_per_q}\
@@ -608,9 +609,10 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
         Some("DLSS E · Quality · 960p → 1440p")
     );
     assert_eq!(
-        st_e.detailed_preset().as_deref(),
-        Some("Quality (Preset E)")
+        st_e.detailed_technology().as_deref(),
+        Some("DLSS (Preset E)")
     );
+    assert_eq!(st_e.detailed_preset().as_deref(), Some("Quality"));
 
     // 3. External override (NvApiHooks) and Default (0) / NV_PRESET_LATEST (0x00FFFFFF).
     let external_k = "\
@@ -624,6 +626,11 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
         st_ext.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS K · Quality · 960p → 1440p")
     );
+    assert_eq!(
+        st_ext.detailed_technology().as_deref(),
+        Some("DLSS (Preset K)")
+    );
+    assert_eq!(st_ext.detailed_preset().as_deref(), Some("Quality"));
 
     let default_zero = "\
 [16:04:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
@@ -636,6 +643,7 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
         st_default.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS · Quality · 960p → 1440p")
     );
+    assert_eq!(st_default.detailed_technology().as_deref(), Some("DLSS"));
     assert_eq!(st_default.detailed_preset().as_deref(), Some("Quality"));
 
     let latest_sentinel = "\
@@ -649,6 +657,7 @@ fn extracts_dlss_preset_letters_from_active_override_external_and_restored_logs(
         st_latest.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS · Quality · 960p → 1440p")
     );
+    assert_eq!(st_latest.detailed_technology().as_deref(), Some("DLSS"));
 }
 
 #[test]
@@ -670,7 +679,8 @@ fn formats_clean_technology_and_dedicated_input_field_when_translating_backends(
         Some("FSR 3.1 · Quality · 960p → 1440p")
     );
 
-    // 2. FSR 3.1 input -> DLSS output with Preset M (13): clean technology, dedicated input, and preset letter.
+    // 2. FSR 3.1 input -> DLSS output with Preset M (13): technology carries `(Preset M)` without
+    //    DLL version, dedicated input carries `FSR 3.1`, and quality preset stays clean (`Quality`).
     let fsr31_to_dlss_m = "\
 [17:01:00.000000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
 [17:01:01.000000] [I] FfxApi_Dx12::hkffxCreateContext Creating DLSS upscaler feature
@@ -686,13 +696,10 @@ fn formats_clean_technology_and_dedicated_input_field_when_translating_backends(
     );
     assert_eq!(
         st_fsr_dlss.detailed_technology().as_deref(),
-        Some("DLSS 310.9.1")
+        Some("DLSS (Preset M)")
     );
     assert_eq!(st_fsr_dlss.detailed_input().as_deref(), Some("FSR 3.1"));
-    assert_eq!(
-        st_fsr_dlss.detailed_preset().as_deref(),
-        Some("Quality (Preset M)")
-    );
+    assert_eq!(st_fsr_dlss.detailed_preset().as_deref(), Some("Quality"));
 
     let mut entry = ImageEntry {
         id: "id-fsr-dlss".to_string(),
@@ -707,9 +714,9 @@ fn formats_clean_technology_and_dedicated_input_field_when_translating_backends(
     };
     assert!(apply_optiscaler_to_entry(&mut entry, &st_fsr_dlss, &[]));
     assert_eq!(entry.label, "DLSS M · Quality · 960p → 1440p");
-    assert_eq!(entry.metadata.technology, "DLSS 310.9.1");
+    assert_eq!(entry.metadata.technology, "DLSS (Preset M)");
     assert_eq!(entry.metadata.input, "FSR 3.1");
-    assert_eq!(entry.metadata.preset, "Quality (Preset M)");
+    assert_eq!(entry.metadata.preset, "Quality");
     assert_eq!(entry.metadata.rendering_resolution, "1707x960");
 }
 
@@ -740,12 +747,12 @@ fn parses_optiscaler_v095_bit31_dlss_presets_and_gpu_lines_including_large_debug
         st_q.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS K · Quality · 960p → 1440p")
     );
-    assert_eq!(st_q.detailed_technology().as_deref(), Some("DLSS 310.9.1"));
-    assert_eq!(st_q.detailed_input().as_deref(), Some("DLSS"));
     assert_eq!(
-        st_q.detailed_preset().as_deref(),
-        Some("Quality (Preset K)")
+        st_q.detailed_technology().as_deref(),
+        Some("DLSS (Preset K)")
     );
+    assert_eq!(st_q.detailed_input().as_deref(), Some("DLSS"));
+    assert_eq!(st_q.detailed_preset().as_deref(), Some("Quality"));
 
     // Performance (0) -> 2147483661 = 0x80000000 | 13 -> Preset M.
     let perf_log = format!(
@@ -883,7 +890,8 @@ fn preserves_game_default_dlss_preset_with_override_off_despite_debug_probes_and
         st.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS K · Quality · 960p → 1440p")
     );
-    assert_eq!(st.detailed_preset().as_deref(), Some("Quality (Preset K)"));
+    assert_eq!(st.detailed_technology().as_deref(), Some("DLSS (Preset K)"));
+    assert_eq!(st.detailed_preset().as_deref(), Some("Quality"));
 
     // Turning RenderPresetOverride ON (`M`), then later entering a fresh override-off
     // `Original Preset_*` block (even without a `Restoring Preset_*` line), returns cleanly to `K`.
@@ -896,6 +904,11 @@ fn preserves_game_default_dlss_preset_with_override_off_despite_debug_probes_and
     );
     let st_on = parse_optiscaler_log_str(&toggled);
     assert_eq!(st_on.dlss_preset_letter.as_deref(), Some("M"));
+    assert_eq!(
+        st_on.detailed_technology().as_deref(),
+        Some("DLSS (Preset M)")
+    );
+    assert_eq!(st_on.detailed_preset().as_deref(), Some("Quality"));
 
     let back_to_original = format!(
         "{toggled}\
@@ -909,6 +922,11 @@ fn preserves_game_default_dlss_preset_with_override_off_despite_debug_probes_and
         st_off.format_label(Some((2560, 1440))).as_deref(),
         Some("DLSS K · Quality · 960p → 1440p")
     );
+    assert_eq!(
+        st_off.detailed_technology().as_deref(),
+        Some("DLSS (Preset K)")
+    );
+    assert_eq!(st_off.detailed_preset().as_deref(), Some("Quality"));
 }
 
 #[test]
@@ -1011,4 +1029,243 @@ fn tracks_mid_session_game_input_api_switches_across_dlss_fsr_and_xess() {
     }
     assert_eq!(parser.state().input_api.as_deref(), Some("DLSS"));
     assert_eq!(parser.state().upscaler.as_deref(), Some("DLSS"));
+}
+
+#[test]
+fn formats_dlss_rr_without_dll_version_and_with_clean_quality_preset() {
+    let dlssd_with_preset = "\
+[20:00:00.000000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
+[20:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating new DLSSD feature for Ray Reconstruction
+[20:00:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1969x1107, Display Resolution 2560x1440, Quality: 2
+[20:00:01.002000] [D] DLSSDFeature::ProcessInitParams Original Preset_Quality 2147483659
+";
+    let st = parse_optiscaler_log_str(dlssd_with_preset);
+    assert_eq!(
+        st.detailed_technology().as_deref(),
+        Some("DLSS RR (Preset K)")
+    );
+    assert_eq!(st.detailed_preset().as_deref(), Some("Quality"));
+    assert_eq!(
+        st.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS RR K · Quality · 1107p → 1440p")
+    );
+
+    let dlssd_no_preset = "\
+[20:00:00.000000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
+[20:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating new DLSSD feature for Ray Reconstruction
+[20:00:01.001000] [I] IFeature::SetInitParameters Render Resolution: 1969x1107, Display Resolution 2560x1440, Quality: 2
+";
+    let st_plain = parse_optiscaler_log_str(dlssd_no_preset);
+    assert_eq!(st_plain.detailed_technology().as_deref(), Some("DLSS RR"));
+    assert_eq!(st_plain.detailed_preset().as_deref(), Some("Quality"));
+    assert_eq!(
+        st_plain.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS RR · Quality · 1107p → 1440p")
+    );
+}
+
+#[test]
+fn release_feature_clears_active_upscaler_while_ignoring_dlssg_and_superseded_handles() {
+    let mut parser = upscale_compare::optiscaler::OptiScalerLogParser::new();
+
+    for line in [
+        "[21:00:00.000000] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB",
+        "[21:00:00.100000] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.",
+        "[21:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000",
+        "[21:00:01.000100] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature",
+        "[21:00:01.000200] [I] IFeature::SetInitParameters Render Resolution: 1969x1107, Display Resolution 2560x1440, Quality: 2",
+        "[21:00:01.000300] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659",
+    ] {
+        parser.feed_line(line);
+    }
+    assert!(parser.effective_state().has_upscaler_info());
+
+    // Releasing a modded DLSSG FG handle (>= 2_000_000) or native NGX handle (< 1_000_000)
+    // must NOT clear the active upscaler.
+    parser.feed_line(
+        "[21:00:02.000000] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 2000001",
+    );
+    parser.feed_line(
+        "[21:00:02.100000] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 42",
+    );
+    assert_eq!(parser.effective_state().upscaler.as_deref(), Some("DLSS"));
+
+    // Creating a new handle (1000001) and then releasing the old handle (1000000) keeps 1000001 active.
+    for line in [
+        "[21:00:03.000000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000001",
+        "[21:00:03.000100] [I] NVSDK_NGX_D3D12_CreateFeature Creating XeSS upscaler feature",
+        "[21:00:03.000200] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2",
+        "[21:00:03.000500] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000000",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.effective_state().upscaler.as_deref(), Some("XeSS"));
+
+    // Releasing the active upscaler handle (1000001) clears upscaler/input/preset/render-res
+    // while preserving GPU adapter name so subsequent screenshots fall back cleanly to filename.
+    parser.feed_line(
+        "[21:00:04.000000] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000001",
+    );
+    let inactive = parser.effective_state();
+    assert!(!inactive.has_upscaler_info());
+    assert_eq!(inactive.upscaler, None);
+    assert_eq!(inactive.input_api, None);
+    assert_eq!(inactive.quality_preset, None);
+    assert_eq!(inactive.render_resolution, None);
+    assert_eq!(inactive.dlss_preset_letter, None);
+    assert_eq!(
+        inactive.gpu_name.as_deref(),
+        Some("NVIDIA GeForce RTX 5060 Ti")
+    );
+
+    let mut native_shot = ImageEntry {
+        id: "id-native".to_string(),
+        path: PathBuf::from("witcher3_native.png"),
+        name: "witcher3_native.png".to_string(),
+        label: "witcher3_native".to_string(),
+        width: 2560,
+        height: 1440,
+        file_size: 1024,
+        format: ImageFormatKind::Png,
+        metadata: ImageMetadata::default(),
+    };
+    assert!(!apply_optiscaler_to_entry(&mut native_shot, &inactive, &[]));
+    assert_eq!(native_shot.label, "witcher3_native");
+    assert_eq!(native_shot.metadata, ImageMetadata::default());
+}
+
+#[test]
+fn detects_frozen_unused_upscaler_by_log_timestamp_gap_and_resumes_when_evaluated_again() {
+    // Reproduces The Witcher 3 switching to native / unhooked static FSR 2 at LogLevel=1:
+    // the game keeps the DLSS handle alive without calling ReleaseFeature, stops calling
+    // EvaluateFeature, and OptiScaler shows "DLSS active, but currently not used by the game".
+    let active_log = "\
+[23:59:58.000000] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB
+[23:59:58.100000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000
+[23:59:58.100100] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature
+[23:59:58.100200] [I] IFeature::SetInitParameters Render Resolution: 1969x1107, Display Resolution 2560x1440, Quality: 2
+[23:59:58.100300] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659
+[23:59:59.500000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: 1234
+[23:59:59.500200] [D] DLSSFeature::ProcessEvaluateParams Render Size: 1969x1107, Target Size: 2560x1440, Display Size: 2560x1440
+";
+    let st_active = parse_optiscaler_log_str(active_log);
+    assert!(st_active.has_upscaler_info());
+    assert_eq!(
+        st_active.detailed_technology().as_deref(),
+        Some("DLSS (Preset K)")
+    );
+
+    // Log advances past midnight by 3.5 seconds with non-evaluate lines -> upscaler is frozen/inactive.
+    let frozen_log = format!(
+        "{active_log}[00:00:03.000000] [D] hkPresent swapchain frame presented without upscaler\n"
+    );
+    let st_frozen = parse_optiscaler_log_str(&frozen_log);
+    assert!(!st_frozen.has_upscaler_info());
+    assert_eq!(st_frozen.upscaler, None);
+    assert_eq!(st_frozen.input_api, None);
+    assert_eq!(st_frozen.quality_preset, None);
+    assert_eq!(st_frozen.render_resolution, None);
+    assert_eq!(
+        st_frozen.gpu_name.as_deref(),
+        Some("NVIDIA GeForce RTX 5060 Ti")
+    );
+
+    // Game switches back to DLSS and resumes evaluating the same handle -> full state restored!
+    let resumed_log = format!(
+        "{frozen_log}[00:00:04.000000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: 1234\n"
+    );
+    let st_resumed = parse_optiscaler_log_str(&resumed_log);
+    assert!(st_resumed.has_upscaler_info());
+    assert_eq!(
+        st_resumed.detailed_technology().as_deref(),
+        Some("DLSS (Preset K)")
+    );
+    assert_eq!(st_resumed.detailed_input().as_deref(), Some("DLSS"));
+    assert_eq!(st_resumed.detailed_preset().as_deref(), Some("Quality"));
+    assert_eq!(
+        st_resumed.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS K · Quality · 1107p → 1440p")
+    );
+}
+
+#[test]
+fn live_watcher_clears_stale_metadata_when_loglevel1_evaluate_stops_silently_and_resumes() {
+    let tmp_dir = unique_temp_dir("silent-frozen-watch");
+    let shots_dir = tmp_dir.join("screenshots");
+    let opti_dir = tmp_dir.join("game");
+    std::fs::create_dir_all(&shots_dir).unwrap();
+    std::fs::create_dir_all(&opti_dir).unwrap();
+
+    let log_path = opti_dir.join("OptiScaler.log");
+    std::fs::write(
+        &log_path,
+        "[18:47:13.570046] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB\n\
+         [18:47:57.080000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000\n\
+         [18:47:57.080100] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature\n\
+         [18:47:57.085000] [I] IFeature::SetInitParameters Render Resolution: 1969x1107, Display Resolution 2560x1440, Quality: 2\n\
+         [18:47:57.086453] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659\n\
+         [18:47:57.100000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: 1234\n",
+    )
+    .unwrap();
+
+    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(opti_dir.clone()));
+    cfg.poll_interval = Duration::from_millis(25);
+    cfg.stable_polls_required = 2;
+    cfg.optiscaler_eval_stale_timeout = Duration::from_millis(160);
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    // 1. Game stops calling EvaluateFeature silently (zero new lines written, handle kept alive).
+    //    Wait past the staleness window, then capture a screenshot -> must NOT get stale DLSS metadata.
+    std::thread::sleep(Duration::from_millis(260));
+    let unhooked_shot = shots_dir.join("witcher3_fsr2_unhooked.png");
+    std::fs::write(&unhooked_shot, make_tiny_png(90, 140, 200)).unwrap();
+
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot { path, optiscaler } => {
+            assert_eq!(path, unhooked_shot);
+            let opti = optiscaler.expect("log exists so state snapshot is returned");
+            assert!(
+                !opti.has_upscaler_info(),
+                "expected inactive state after EvaluateFeature stopped, got: {opti:?}"
+            );
+            assert_eq!(opti.gpu_name.as_deref(), Some("NVIDIA GeForce RTX 5060 Ti"));
+            let mut decoded = decode_image_from_path(&path, None).unwrap();
+            assert!(!apply_optiscaler_to_entry(&mut decoded.entry, &opti, &[]));
+            assert_eq!(decoded.entry.label, "witcher3_fsr2_unhooked");
+            assert_eq!(decoded.entry.metadata, ImageMetadata::default());
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    // 2. Game switches back to DLSS and resumes EvaluateFeature -> next screenshot gets full DLSS details.
+    {
+        let mut f = OpenOptions::new().append(true).open(&log_path).unwrap();
+        writeln!(
+            f,
+            "[18:48:10.000000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: 1234"
+        )
+        .unwrap();
+        f.flush().unwrap();
+    }
+    let resumed_shot = shots_dir.join("witcher3_dlss_again.png");
+    std::fs::write(&resumed_shot, make_tiny_png(200, 140, 90)).unwrap();
+
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot { path, optiscaler } => {
+            assert_eq!(path, resumed_shot);
+            let opti = optiscaler.expect("OptiScaler snapshot expected");
+            assert!(opti.has_upscaler_info());
+            let mut decoded = decode_image_from_path(&path, None).unwrap();
+            assert!(apply_optiscaler_to_entry(&mut decoded.entry, &opti, &[]));
+            assert_eq!(decoded.entry.label, "DLSS K · Quality · 1107p → 1440p");
+            assert_eq!(decoded.entry.metadata.technology, "DLSS (Preset K)");
+            assert_eq!(decoded.entry.metadata.input, "DLSS");
+            assert_eq!(decoded.entry.metadata.preset, "Quality");
+            assert_eq!(decoded.entry.metadata.rendering_resolution, "1969x1107");
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
 }

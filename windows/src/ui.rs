@@ -6020,7 +6020,7 @@ impl UpscaleCompareApp {
                 ui.set_width((inner_w - 24.0).max(120.0));
                 ui.label(
                     RichText::new(
-                        "Pick the game folder containing OptiScaler.ini. As each screenshot arrives, Upscale Compare automatically reads the latest OptiScaler*.log (works with SingleFile=true or false) to name the image and fill Edit comparison details. Set LogToFile=true in OptiScaler.ini (use LogLevel=1 Debug for live DLSS preset letters).",
+                        "Pick the game folder containing OptiScaler.ini. As each screenshot arrives, Upscale Compare automatically reads the latest OptiScaler*.log (works with SingleFile=true or false) to name the image and fill Edit comparison details. Set LogToFile=true in OptiScaler.ini (use LogLevel=1 Debug for live DLSS preset letters and inactive-upscaler detection).",
                     )
                     .font(font_regular(11.0))
                     .color(TEXT_MUTED),

@@ -1,7 +1,17 @@
 use crate::model::{sanitize_text, ComparisonMetadata, ImageEntry, ImageMetadata, MAX_LABEL_CHARS};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Seek, SeekFrom};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant, SystemTime};
+
+/// Default inactivity window after which a `LogLevel=1` Debug upscaler session with no new
+/// per-frame evaluation logs is treated as inactive / unused by the game (`IFeature::IsFrozen`).
+pub const DEFAULT_EVAL_STALE_TIMEOUT: Duration = Duration::from_millis(2500);
+
+/// OptiScaler upscaler NGX handle range (`DLSS_MOD_ID_OFFSET`..`NVNGX_PROVIDER_ID_OFFSET`).
+/// Handles `< 1_000_000` belong to native NGX; handles `>= 2_000_000` belong to modded DLSSG FG.
+const OPTISCALER_HANDLE_RANGE: Range<u32> = 1_000_000..2_000_000;
 
 /// `NVSDK_NGX_PerfQuality_Value` quality presets logged by `IFeature::SetInitParameters`
 /// in `OptiScaler/upscalers/IFeature.cpp` (`Quality: {0..=5}`).
@@ -86,6 +96,26 @@ impl OptiScalerState {
         self.upscaler.is_some() || self.render_resolution.is_some() || self.quality_preset.is_some()
     }
 
+    /// Clears all active upscaler/input/preset/resolution state while preserving persistent
+    /// session facts (GPU adapter name and loaded DLL versions).
+    pub fn clear_upscaler_info(&mut self) {
+        self.upscaler = None;
+        self.fsr4_active = false;
+        self.input_api = None;
+        self.render_resolution = None;
+        self.display_resolution = None;
+        self.quality_preset = None;
+        self.dlss_preset_letter = None;
+    }
+
+    /// Returns a clone with all active upscaler/input/preset/resolution state cleared, preserving
+    /// persistent session facts (GPU adapter name and loaded DLL versions).
+    pub fn without_upscaler_info(&self) -> Self {
+        let mut cleared = self.clone();
+        cleared.clear_upscaler_info();
+        cleared
+    }
+
     /// Returns `true` when the active upscaler is DLSS or DLSS Ray Reconstruction (`DLSSD`).
     pub fn is_dlss_family(&self) -> bool {
         self.upscaler
@@ -123,12 +153,12 @@ impl OptiScalerState {
     pub fn detailed_technology(&self) -> Option<String> {
         let raw = self.upscaler.as_deref()?;
         let base = match raw {
-            "DLSS" => match &self.dlss_version {
-                Some(v) => format!("DLSS {v}"),
+            "DLSS" => match &self.dlss_preset_letter {
+                Some(letter) => format!("DLSS (Preset {letter})"),
                 None => "DLSS".to_string(),
             },
-            "DLSSD" => match &self.dlss_version {
-                Some(v) => format!("DLSS RR {v}"),
+            "DLSSD" => match &self.dlss_preset_letter {
+                Some(letter) => format!("DLSS RR (Preset {letter})"),
                 None => "DLSS RR".to_string(),
             },
             "XeSS" => match &self.xess_version {
@@ -160,18 +190,8 @@ impl OptiScalerState {
     /// Quality preset string for `Edit comparison details` (`ImageMetadata.preset`).
     pub fn detailed_preset(&self) -> Option<String> {
         let is_dlss = self.is_dlss_family();
-        let base = self.quality_preset.map(|p| p.display_name(is_dlss));
-        let letter = if is_dlss {
-            self.dlss_preset_letter.as_deref()
-        } else {
-            None
-        };
-        match (base, letter) {
-            (Some(b), Some(l)) => Some(format!("{b} (Preset {l})")),
-            (Some(b), None) => Some(b.to_string()),
-            (None, Some(l)) => Some(format!("Preset {l}")),
-            (None, None) => None,
-        }
+        self.quality_preset
+            .map(|p| p.display_name(is_dlss).to_string())
     }
 
     /// Internal rendering resolution string (`WxH`) for `Edit comparison details`.
@@ -294,7 +314,7 @@ impl DlssPresetTracker {
 }
 
 /// Stateful streaming parser for `OptiScaler.log`.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct OptiScalerLogParser {
     state: OptiScalerState,
     in_gpu_block: bool,
@@ -307,6 +327,42 @@ pub struct OptiScalerLogParser {
     pending_eval_input: Option<&'static str>,
     /// True while inside `CreateDLSSContext*` (only invoked by non-DLSS input wrappers).
     in_non_dlss_create_context: bool,
+    /// Active OptiScaler upscaler handle ID (`1_000_000..2_000_000`), used to match
+    /// `NVSDK_NGX_*_ReleaseFeature releasing feature with id <id>` without falsely clearing
+    /// newer handles or reacting to Frame Generation (`>= 2_000_000`) / native NGX (`< 1_000_000`).
+    active_upscaler_handle: Option<u32>,
+    /// True once any `LogLevel=1` per-frame upscaler evaluation log line has been observed.
+    saw_eval_log: bool,
+    /// Monotonic counter incremented on per-frame upscaler evaluation lines (and on upscaler
+    /// feature init/creation while `saw_eval_log` is active) for live reader staleness checks.
+    eval_count: u64,
+    /// Parsed `HH:MM:SS.ffffff` timestamp (seconds since midnight) of the latest upscaler
+    /// evaluation or feature-init activity.
+    last_activity_log_secs: Option<f64>,
+    /// Parsed `HH:MM:SS.ffffff` timestamp of the latest timestamped line in the log.
+    latest_log_secs: Option<f64>,
+    /// Inactivity gap threshold (in seconds) for `LogLevel=1` frozen-upscaler detection.
+    eval_stale_timeout_secs: f64,
+}
+
+impl Default for OptiScalerLogParser {
+    fn default() -> Self {
+        Self {
+            state: OptiScalerState::default(),
+            in_gpu_block: false,
+            dlss_presets: DlssPresetTracker::default(),
+            dlssd_presets: DlssPresetTracker::default(),
+            pending_create_input: None,
+            pending_eval_input: None,
+            in_non_dlss_create_context: false,
+            active_upscaler_handle: None,
+            saw_eval_log: false,
+            eval_count: 0,
+            last_activity_log_secs: None,
+            latest_log_secs: None,
+            eval_stale_timeout_secs: DEFAULT_EVAL_STALE_TIMEOUT.as_secs_f64(),
+        }
+    }
 }
 
 impl OptiScalerLogParser {
@@ -314,12 +370,50 @@ impl OptiScalerLogParser {
         Self::default()
     }
 
+    pub fn with_eval_stale_timeout(mut self, timeout: Duration) -> Self {
+        self.eval_stale_timeout_secs = timeout.as_secs_f64();
+        self
+    }
+
     pub fn state(&self) -> &OptiScalerState {
         &self.state
     }
 
+    /// Returns the effective OptiScaler state, clearing active upscaler metadata when a
+    /// `LogLevel=1` session's log timestamps show the upscaler is no longer being evaluated.
+    pub fn effective_state(&self) -> OptiScalerState {
+        if self.is_frozen_by_log_gap() {
+            self.state.without_upscaler_info()
+        } else {
+            self.state.clone()
+        }
+    }
+
     pub fn into_state(self) -> OptiScalerState {
-        self.state
+        self.effective_state()
+    }
+
+    /// Returns `true` if any `LogLevel=1` per-frame upscaler evaluation line has been observed.
+    pub fn saw_eval_log(&self) -> bool {
+        self.saw_eval_log
+    }
+
+    /// Returns the monotonic evaluation activity counter for live reader staleness checks.
+    pub fn eval_count(&self) -> u64 {
+        self.eval_count
+    }
+
+    /// Returns `true` when `LogLevel=1` per-frame evaluation logs were observed earlier, the log
+    /// has continued emitting newer timestamps, and no upscaler evaluation has occurred within
+    /// `eval_stale_timeout_secs` (mirroring OptiScaler's `IFeature::IsFrozen()`).
+    pub fn is_frozen_by_log_gap(&self) -> bool {
+        if !self.saw_eval_log || !self.state.has_upscaler_info() {
+            return false;
+        }
+        let (Some(last), Some(latest)) = (self.last_activity_log_secs, self.latest_log_secs) else {
+            return false;
+        };
+        timestamp_delta_secs(last, latest) >= self.eval_stale_timeout_secs
     }
 
     /// Returns `true` if the log has emitted any DLSS/DLSSD preset lines for the currently active
@@ -334,13 +428,42 @@ impl OptiScalerLogParser {
         }
     }
 
+    fn record_eval_activity(&mut self, ts: Option<f64>) {
+        self.saw_eval_log = true;
+        self.eval_count = self.eval_count.saturating_add(1);
+        if let Some(secs) = ts {
+            self.last_activity_log_secs = Some(secs);
+        }
+    }
+
+    fn record_init_activity(&mut self, ts: Option<f64>) {
+        if self.saw_eval_log {
+            self.eval_count = self.eval_count.saturating_add(1);
+            if let Some(secs) = ts {
+                self.last_activity_log_secs = Some(secs);
+            }
+        }
+    }
+
+    fn clear_active_upscaler(&mut self) {
+        self.state.clear_upscaler_info();
+        self.active_upscaler_handle = None;
+        self.pending_create_input = None;
+        self.pending_eval_input = None;
+        self.in_non_dlss_create_context = false;
+        self.last_activity_log_secs = None;
+    }
+
     /// Feeds a single line (with or without trailing `\r\n`) into the parser.
     pub fn feed_line(&mut self, raw_line: &str) {
         let line = raw_line.trim_end_matches(['\r', '\n']);
 
         // Handle multi-line `Detected GPUs:` continuation block (`IdentifyGpu.cpp`).
         // Continuation lines are indented with 22 spaces and carry no timestamp prefix.
-        let (body, has_prefix) = strip_spdlog_prefix(line);
+        let (body, has_prefix, ts) = parse_spdlog_prefix(line);
+        if let Some(secs) = ts {
+            self.latest_log_secs = Some(secs);
+        }
         if self.in_gpu_block {
             if has_prefix {
                 self.in_gpu_block = false;
@@ -367,10 +490,10 @@ impl OptiScalerLogParser {
         // Fast substring filters before parsing detailed fields so multi-tens-of-MB Debug/Trace
         // logs stream quickly without dropping startup/init lines.
         self.parse_gpu_lines(body);
-        self.parse_input_api_hint(body);
+        self.parse_input_api_hint(body, ts);
         self.parse_version_lines(body);
-        self.parse_upscaler_lifecycle(body);
-        self.parse_resolution_and_quality(body);
+        self.parse_upscaler_lifecycle(body, ts);
+        self.parse_resolution_and_quality(body, ts);
         self.parse_dlss_preset(body);
     }
 
@@ -407,7 +530,7 @@ impl OptiScalerLogParser {
         }
     }
 
-    fn parse_input_api_hint(&mut self, body: &str) {
+    fn parse_input_api_hint(&mut self, body: &str, ts: Option<f64>) {
         // OptiScaler prefixes every `LOG_INFO`/`LOG_DEBUG` line with `__FUNCTION__`.
         // Matching the leading function token avoids false positives from hook-setup logs
         // (e.g. `HookFSR2ExeInputs ffxFsr2ContextCreate_Dx12: 7FF...`).
@@ -420,6 +543,19 @@ impl OptiScalerLogParser {
         // switch `input_api` back to `"DLSS"`.
         let fn_name = body.split_whitespace().next().unwrap_or("");
 
+        // 0. `IFeature::IFeature Handle: 1000000` (`LogLevel=2` Info across DX12/DX11/Vulkan).
+        if fn_name == "IFeature::IFeature" {
+            if let Some(pos) = body.find("Handle:") {
+                if let Some(handle_id) = parse_leading_u32(&body[pos + "Handle:".len()..]) {
+                    if OPTISCALER_HANDLE_RANGE.contains(&handle_id) {
+                        self.active_upscaler_handle = Some(handle_id);
+                        self.record_init_activity(ts);
+                    }
+                }
+            }
+            return;
+        }
+
         // 1. XeSS inputs (`OptiScaler/inputs/XeSS_Dx12.cpp`, `XeSS_Dx11.cpp`, `XeSS_Vulkan.cpp`).
         if matches!(
             fn_name,
@@ -428,6 +564,7 @@ impl OptiScalerLogParser {
             self.pending_create_input = Some("XeSS");
             self.pending_eval_input = Some("XeSS");
             self.state.input_api = Some("XeSS".to_string());
+            self.record_eval_activity(ts);
             return;
         }
         if matches!(
@@ -460,6 +597,7 @@ impl OptiScalerLogParser {
                 self.pending_create_input = Some("FSR 3.1");
                 self.pending_eval_input = Some("FSR 3.1");
                 self.state.input_api = Some("FSR 3.1".to_string());
+                self.record_eval_activity(ts);
             }
             return;
         }
@@ -493,6 +631,7 @@ impl OptiScalerLogParser {
                     self.pending_create_input = Some("FSR 3");
                     self.pending_eval_input = Some("FSR 3");
                     self.state.input_api = Some("FSR 3".to_string());
+                    self.record_eval_activity(ts);
                 }
             } else if fn_name.contains("ContextCreate")
                 && !body.contains("create error:")
@@ -515,6 +654,7 @@ impl OptiScalerLogParser {
                     self.pending_create_input = Some("FSR 2");
                     self.pending_eval_input = Some("FSR 2");
                     self.state.input_api = Some("FSR 2".to_string());
+                    self.record_eval_activity(ts);
                 }
             } else if fn_name.contains("ContextCreate")
                 && !body.contains("ccResult:")
@@ -537,17 +677,33 @@ impl OptiScalerLogParser {
             return;
         }
 
-        // 6. NGX feature release clears pending delegation state before the next feature is created.
+        // 6. NGX feature release (`LOG_INFO` across DX12/DX11/Vulkan, also invoked internally by
+        //    `hk_xessDestroyContext`, `ffxDestroyContext_*`, `ffxFsr2ContextDestroy_*`, and
+        //    `ffxFsr3*Destroy*`). Releases matching the active upscaler handle (`1_000_000..2_000_000`)
+        //    clear active upscaler metadata so subsequent screenshots do not inherit stale labels.
+        //    DLSSG FG (`>= 2_000_000`), native NGX (`< 1_000_000`), and older superseded handles
+        //    are ignored.
         if matches!(
             fn_name,
             "NVSDK_NGX_D3D12_ReleaseFeature"
                 | "NVSDK_NGX_D3D11_ReleaseFeature"
                 | "NVSDK_NGX_VULKAN_ReleaseFeature"
-        ) && body.contains("releasing feature with id")
-        {
-            self.pending_create_input = None;
-            self.pending_eval_input = None;
-            self.in_non_dlss_create_context = false;
+        ) {
+            if let Some(pos) = body.find("releasing feature with id") {
+                self.pending_create_input = None;
+                self.pending_eval_input = None;
+                self.in_non_dlss_create_context = false;
+                if let Some(handle_id) =
+                    parse_leading_u32(&body[pos + "releasing feature with id".len()..])
+                {
+                    if OPTISCALER_HANDLE_RANGE.contains(&handle_id)
+                        && (self.active_upscaler_handle.is_none()
+                            || self.active_upscaler_handle == Some(handle_id))
+                    {
+                        self.clear_active_upscaler();
+                    }
+                }
+            }
             return;
         }
 
@@ -571,11 +727,19 @@ impl OptiScalerLogParser {
                     || body.contains("Creating ")
                     || body.contains("creating "));
             if is_upscaler_create {
+                if let Some(pos) = body.find("HandleId:") {
+                    if let Some(handle_id) = parse_leading_u32(&body[pos + "HandleId:".len()..]) {
+                        if OPTISCALER_HANDLE_RANGE.contains(&handle_id) {
+                            self.active_upscaler_handle = Some(handle_id);
+                        }
+                    }
+                }
                 if let Some(non_dlss) = self.pending_create_input {
                     self.state.input_api = Some(non_dlss.to_string());
                 } else if !self.in_non_dlss_create_context {
                     self.state.input_api = Some("DLSS".to_string());
                 }
+                self.record_init_activity(ts);
             }
             return;
         }
@@ -584,7 +748,7 @@ impl OptiScalerLogParser {
         //    `NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: ...` (v0.9.5)
         //    `NVSDK_NGX_D3D12_EvaluateFeature EvaluateFeature - Handle: 1000000, CmdList: ...` (master)
         //    OptiScaler upscaler handles live in `1_000_000..2_000_000` (`DLSS_MOD_ID_OFFSET`..
-        //    `DLSSG_MOD_ID_OFFSET`), cleanly excluding native NGX (<1M) and DLSSG FG (>=2M).
+        //    `NVNGX_PROVIDER_ID_OFFSET`), cleanly excluding native NGX (<1M) and DLSSG FG (>=2M).
         if matches!(
             fn_name,
             "NVSDK_NGX_D3D12_EvaluateFeature"
@@ -598,13 +762,15 @@ impl OptiScalerLogParser {
         {
             if let Some(pos) = body.find("Handle:") {
                 if let Some(handle_id) = parse_leading_u32(&body[pos + "Handle:".len()..]) {
-                    if (1_000_000..2_000_000).contains(&handle_id) {
+                    if OPTISCALER_HANDLE_RANGE.contains(&handle_id) {
+                        self.active_upscaler_handle = Some(handle_id);
                         self.in_non_dlss_create_context = false;
                         if let Some(non_dlss) = self.pending_eval_input.take() {
                             self.state.input_api = Some(non_dlss.to_string());
                         } else {
                             self.state.input_api = Some("DLSS".to_string());
                         }
+                        self.record_eval_activity(ts);
                     }
                 }
             }
@@ -647,7 +813,7 @@ impl OptiScalerLogParser {
         }
     }
 
-    fn parse_upscaler_lifecycle(&mut self, body: &str) {
+    fn parse_upscaler_lifecycle(&mut self, body: &str, ts: Option<f64>) {
         // FSR 4 runtime confirmations inside `FFXFeature_Dx12.cpp` / `FFXFeature_Vk.cpp`.
         if body.contains("Using OptiScaler auto exposure instead of FSR's")
             || body.contains("FSR 4 inputs, preExposure:")
@@ -656,13 +822,14 @@ impl OptiScalerLogParser {
             if self.state.upscaler.is_none() {
                 self.state.upscaler = Some("FSR 3.X/4".to_string());
             }
+            self.record_init_activity(ts);
             return;
         }
 
         // 1. Hot-swap completion (`FeatureProvider_Dx12/Dx11/Vk.cpp`):
         //    `init successful for <UpscalerDisplayName>, upscaler changed`
         if let Some(name) = extract_between(body, "init successful for ", ", upscaler changed") {
-            self.set_active_upscaler(name);
+            self.set_active_upscaler(name, ts);
             return;
         }
 
@@ -671,7 +838,7 @@ impl OptiScalerLogParser {
         if let Some(pos) = body.find("changing backend to ") {
             let name = body[pos + "changing backend to ".len()..].trim();
             if !name.is_empty() {
-                self.set_active_upscaler(name);
+                self.set_active_upscaler(name, ts);
             }
             return;
         }
@@ -679,7 +846,7 @@ impl OptiScalerLogParser {
         // 3. DX12 initial creation (`NVNGX_DLSS_Dx12.cpp`):
         //    `Creating <UpscalerDisplayName> upscaler feature`
         if let Some(name) = extract_between(body, "Creating ", " upscaler feature") {
-            self.set_active_upscaler(name);
+            self.set_active_upscaler(name, ts);
             return;
         }
 
@@ -690,14 +857,14 @@ impl OptiScalerLogParser {
             extract_between(body, "Creating new ", " feature for Ray Reconstruction")
                 .or_else(|| extract_between(body, "Creating ", " feature for Ray Reconstruction"))
         {
-            self.set_active_upscaler(name);
+            self.set_active_upscaler(name, ts);
             return;
         }
 
         // 5. Hot-swap or Vulkan initial creation (`FeatureProvider_*`, `NVNGX_DLSS_Vk.cpp`):
         //    `Creating new <UpscalerDisplayName> upscaler`
         if let Some(name) = extract_between(body, "Creating new ", " upscaler") {
-            self.set_active_upscaler(name);
+            self.set_active_upscaler(name, ts);
             return;
         }
 
@@ -708,20 +875,20 @@ impl OptiScalerLogParser {
             if let Some(name) = extract_between(body, "Creating new ", " feature")
                 .or_else(|| extract_between(body, "creating new ", " feature"))
             {
-                self.set_active_upscaler(name);
+                self.set_active_upscaler(name, ts);
                 return;
             }
         }
 
         // 7. Direct DLSS / DLSSD feature creation (`DLSSFeature_Dx12.cpp`, `DLSSDFeature_Dx12.cpp`):
         if body.contains("Creating DLSSD feature") {
-            self.set_active_upscaler("DLSSD");
+            self.set_active_upscaler("DLSSD", ts);
         } else if body.contains("Creating DLSS feature") {
-            self.set_active_upscaler("DLSS");
+            self.set_active_upscaler("DLSS", ts);
         }
     }
 
-    fn set_active_upscaler(&mut self, raw_name: &str) {
+    fn set_active_upscaler(&mut self, raw_name: &str, ts: Option<f64>) {
         let normalized = normalize_upscaler_name(raw_name);
         if normalized.is_empty() || normalized == "????" {
             return;
@@ -737,9 +904,10 @@ impl OptiScalerLogParser {
         }
         self.state.upscaler = Some(normalized);
         self.recompute_dlss_preset_letter();
+        self.record_init_activity(ts);
     }
 
-    fn parse_resolution_and_quality(&mut self, body: &str) {
+    fn parse_resolution_and_quality(&mut self, body: &str, ts: Option<f64>) {
         // Primary (`IFeature::SetInitParameters`, Info level):
         //   `IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2`
         // Require `SetInitParameters` so Debug-level menu/capability probes like
@@ -779,6 +947,7 @@ impl OptiScalerLogParser {
                         }
                     }
                 }
+                self.record_init_activity(ts);
                 return;
             }
         }
@@ -800,10 +969,13 @@ impl OptiScalerLogParser {
                     }
                 }
             }
+            if body.contains("ProcessEvaluateParams") {
+                self.record_eval_activity(ts);
+            }
             return;
         }
 
-        // Dynamic per-frame FFX / XeSS input resolution (`EvaluateInternal`, Debug level):
+        // Dynamic per-frame FFX / XeSS / FSR2 / FSR3.1 input resolution (`Evaluate*`, Debug level):
         //   `Input Resolution: 1707x960`
         if let Some(pos) = body.find("Input Resolution:") {
             let rest = &body[pos + "Input Resolution:".len()..];
@@ -812,6 +984,14 @@ impl OptiScalerLogParser {
                     self.state.render_resolution = Some((rw, rh));
                 }
             }
+            self.record_eval_activity(ts);
+            return;
+        }
+
+        // Per-frame upscaler execution markers (`XeSSFeature_*::Evaluate` -> `Executing!!`,
+        // `FFXFeature_*` / `FSR2Feature_*` / `FSR31Feature_*` -> `Dispatch!!`, Debug level).
+        if body.ends_with("Executing!!") || body.ends_with("Dispatch!!") {
+            self.record_eval_activity(ts);
         }
     }
 
@@ -1011,6 +1191,10 @@ pub struct OptiScalerLogReader {
     path: PathBuf,
     byte_offset: u64,
     parser: OptiScalerLogParser,
+    eval_stale_timeout: Duration,
+    last_eval_count: u64,
+    last_eval_activity_at: Option<Instant>,
+    stale_since_open: bool,
 }
 
 impl OptiScalerLogReader {
@@ -1019,7 +1203,17 @@ impl OptiScalerLogReader {
             path,
             byte_offset: 0,
             parser: OptiScalerLogParser::new(),
+            eval_stale_timeout: DEFAULT_EVAL_STALE_TIMEOUT,
+            last_eval_count: 0,
+            last_eval_activity_at: None,
+            stale_since_open: false,
         }
+    }
+
+    pub fn with_eval_stale_timeout(mut self, timeout: Duration) -> Self {
+        self.eval_stale_timeout = timeout;
+        self.parser = self.parser.with_eval_stale_timeout(timeout);
+        self
     }
 
     pub fn path(&self) -> &Path {
@@ -1035,16 +1229,23 @@ impl OptiScalerLogReader {
     pub fn refresh(&mut self) -> Result<OptiScalerState, String> {
         let file = File::open(&self.path)
             .map_err(|err| format!("Could not open {}: {err}", self.path.display()))?;
-        let file_len = file
+        let meta = file
             .metadata()
-            .map_err(|err| format!("Could not read metadata for {}: {err}", self.path.display()))?
-            .len();
+            .map_err(|err| format!("Could not read metadata for {}: {err}", self.path.display()))?;
+        let file_len = meta.len();
+        let file_mtime = meta.modified().ok();
 
         // Game restarted and recreated `OptiScaler.log` (`SingleFile=true` truncates on launch).
         if file_len < self.byte_offset {
             self.byte_offset = 0;
-            self.parser = OptiScalerLogParser::new();
+            self.parser =
+                OptiScalerLogParser::new().with_eval_stale_timeout(self.eval_stale_timeout);
+            self.last_eval_count = 0;
+            self.last_eval_activity_at = None;
+            self.stale_since_open = false;
         }
+
+        let was_initial_read = self.byte_offset == 0 && self.last_eval_count == 0;
 
         let mut reader = BufReader::with_capacity(64 * 1024, file);
         if self.byte_offset > 0 {
@@ -1075,13 +1276,47 @@ impl OptiScalerLogReader {
             }
         }
 
-        if let Some(partial) = trailing_partial {
+        let now = Instant::now();
+        let new_eval_count = self.parser.eval_count();
+        if new_eval_count > self.last_eval_count {
+            self.last_eval_count = new_eval_count;
+            if was_initial_read {
+                let mtime_stale = file_mtime
+                    .and_then(|mtime| SystemTime::now().duration_since(mtime).ok())
+                    .is_some_and(|age| age >= self.eval_stale_timeout);
+                self.stale_since_open = mtime_stale;
+                self.last_eval_activity_at = if mtime_stale { None } else { Some(now) };
+            } else {
+                self.stale_since_open = false;
+                self.last_eval_activity_at = Some(now);
+            }
+        }
+
+        let (state, saw_eval_log, partial_bumped_eval) = if let Some(partial) = trailing_partial {
             let mut snapshot = self.parser.clone();
             snapshot.feed_line(&partial);
-            Ok(snapshot.into_state())
+            let bumped = snapshot.eval_count() > self.last_eval_count;
+            let saw_eval = snapshot.saw_eval_log();
+            (snapshot.into_state(), saw_eval, bumped)
         } else {
-            Ok(self.parser.state().clone())
+            (
+                self.parser.effective_state(),
+                self.parser.saw_eval_log(),
+                false,
+            )
+        };
+
+        if saw_eval_log && !partial_bumped_eval && state.has_upscaler_info() {
+            let wall_stale = self.stale_since_open
+                || self
+                    .last_eval_activity_at
+                    .is_some_and(|last| now.duration_since(last) >= self.eval_stale_timeout);
+            if wall_stale {
+                return Ok(state.without_upscaler_info());
+            }
         }
+
+        Ok(state)
     }
 }
 
@@ -1244,6 +1479,7 @@ fn read_dlss_section_preset_from_optiscaler_ini(
 pub struct OptiScalerDirReader {
     source: PathBuf,
     active: Option<OptiScalerLogReader>,
+    eval_stale_timeout: Duration,
 }
 
 impl OptiScalerDirReader {
@@ -1251,7 +1487,16 @@ impl OptiScalerDirReader {
         Self {
             source,
             active: None,
+            eval_stale_timeout: DEFAULT_EVAL_STALE_TIMEOUT,
         }
+    }
+
+    pub fn with_eval_stale_timeout(mut self, timeout: Duration) -> Self {
+        self.eval_stale_timeout = timeout;
+        if let Some(reader) = self.active.take() {
+            self.active = Some(reader.with_eval_stale_timeout(timeout));
+        }
+        self
     }
 
     pub fn source(&self) -> &Path {
@@ -1272,7 +1517,10 @@ impl OptiScalerDirReader {
             .as_ref()
             .is_none_or(|reader| reader.path() != resolved.as_path());
         if needs_new_reader {
-            self.active = Some(OptiScalerLogReader::new(resolved.clone()));
+            self.active = Some(
+                OptiScalerLogReader::new(resolved.clone())
+                    .with_eval_stale_timeout(self.eval_stale_timeout),
+            );
         }
 
         let reader = self
@@ -1379,14 +1627,14 @@ pub fn disambiguate_label(base: &str, existing_labels: &[String]) -> String {
     base_clean
 }
 
-fn strip_spdlog_prefix(line: &str) -> (&str, bool) {
+fn parse_spdlog_prefix(line: &str) -> (&str, bool, Option<f64>) {
     // Pattern 1 (default `OptiScaler/Logger.cpp`): `[HH:MM:SS.ffffff] [L] <message>`
     if let Some(after_ts) = line.strip_prefix('[') {
         if let Some(close_ts) = after_ts.find("] [") {
-            if looks_like_timestamp(&after_ts[..close_ts]) {
+            if let Some(ts) = parse_timestamp_secs(&after_ts[..close_ts]) {
                 let after_level_open = &after_ts[close_ts + 3..];
                 if let Some(close_lvl) = after_level_open.find("] ") {
-                    return (&after_level_open[close_lvl + 2..], true);
+                    return (&after_level_open[close_lvl + 2..], true, Some(ts));
                 }
             }
         }
@@ -1394,28 +1642,61 @@ fn strip_spdlog_prefix(line: &str) -> (&str, bool) {
 
     // Pattern 2 (`#ifdef LOG_ASYNC`): `HH:MM:SS.ffffff\tL\t<message>`
     if let Some(tab1) = line.find('\t') {
-        if looks_like_timestamp(&line[..tab1]) {
+        if let Some(ts) = parse_timestamp_secs(&line[..tab1]) {
             let rest = &line[tab1 + 1..];
             if let Some(tab2) = rest.find('\t') {
-                return (&rest[tab2 + 1..], true);
+                return (&rest[tab2 + 1..], true, Some(ts));
             }
         }
     }
 
-    (line, false)
+    (line, false, None)
 }
 
-fn looks_like_timestamp(s: &str) -> bool {
+fn parse_timestamp_secs(s: &str) -> Option<f64> {
     let bytes = s.as_bytes();
-    bytes.len() >= 8
-        && bytes[0].is_ascii_digit()
-        && bytes[1].is_ascii_digit()
-        && bytes[2] == b':'
-        && bytes[3].is_ascii_digit()
-        && bytes[4].is_ascii_digit()
-        && bytes[5] == b':'
-        && bytes[6].is_ascii_digit()
-        && bytes[7].is_ascii_digit()
+    if bytes.len() < 8
+        || !bytes[0].is_ascii_digit()
+        || !bytes[1].is_ascii_digit()
+        || bytes[2] != b':'
+        || !bytes[3].is_ascii_digit()
+        || !bytes[4].is_ascii_digit()
+        || bytes[5] != b':'
+        || !bytes[6].is_ascii_digit()
+        || !bytes[7].is_ascii_digit()
+    {
+        return None;
+    }
+    let hours = ((bytes[0] - b'0') * 10 + (bytes[1] - b'0')) as u32;
+    let mins = ((bytes[3] - b'0') * 10 + (bytes[4] - b'0')) as u32;
+    let secs = ((bytes[6] - b'0') * 10 + (bytes[7] - b'0')) as u32;
+    if hours > 23 || mins > 59 || secs > 60 {
+        return None;
+    }
+    let mut frac = 0.0_f64;
+    if bytes.len() > 8 && bytes[8] == b'.' {
+        let mut scale = 0.1_f64;
+        for &b in &bytes[9..] {
+            if !b.is_ascii_digit() {
+                break;
+            }
+            frac += ((b - b'0') as f64) * scale;
+            scale *= 0.1;
+        }
+    }
+    Some((hours * 3600 + mins * 60 + secs) as f64 + frac)
+}
+
+/// Computes elapsed seconds from `earlier` to `later` for `HH:MM:SS.ffffff` timestamps,
+/// handling midnight wraparound cleanly while clamping small out-of-order thread jitter to `0.0`.
+fn timestamp_delta_secs(earlier: f64, later: f64) -> f64 {
+    if later >= earlier {
+        later - earlier
+    } else if earlier - later > 43_200.0 {
+        (86_400.0 - earlier) + later
+    } else {
+        0.0
+    }
 }
 
 fn is_gpu_detail_line(trimmed: &str) -> bool {

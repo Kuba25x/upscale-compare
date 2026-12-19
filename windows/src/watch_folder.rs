@@ -1,5 +1,5 @@
 use crate::loader::detect_image_format;
-use crate::optiscaler::{OptiScalerDirReader, OptiScalerState};
+use crate::optiscaler::{OptiScalerDirReader, OptiScalerState, DEFAULT_EVAL_STALE_TIMEOUT};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -36,6 +36,8 @@ pub struct WatchConfig {
     pub stable_polls_required: u32,
     /// Maximum time to wait for a newly appearing file to finish writing before giving up.
     pub write_timeout: Duration,
+    /// Inactivity window for `LogLevel=1` OptiScaler evaluate-recency checks.
+    pub optiscaler_eval_stale_timeout: Duration,
 }
 
 impl WatchConfig {
@@ -46,6 +48,7 @@ impl WatchConfig {
             poll_interval: Duration::from_millis(250),
             stable_polls_required: 2,
             write_timeout: Duration::from_secs(30),
+            optiscaler_eval_stale_timeout: DEFAULT_EVAL_STALE_TIMEOUT,
         }
     }
 }
@@ -101,10 +104,10 @@ impl FolderWatcher {
             known_files.insert(path);
         }
 
-        let log_reader = config
-            .optiscaler_folder
-            .clone()
-            .map(OptiScalerDirReader::new);
+        let log_reader = config.optiscaler_folder.clone().map(|folder| {
+            OptiScalerDirReader::new(folder)
+                .with_eval_stale_timeout(config.optiscaler_eval_stale_timeout)
+        });
 
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let (event_tx, event_rx) = mpsc::channel::<WatchEvent>();
@@ -169,6 +172,10 @@ fn watch_loop(
     if let Some(reader) = log_reader.as_mut() {
         let _ = reader.refresh();
     }
+    let log_poll_interval = (config.optiscaler_eval_stale_timeout / 2)
+        .min(Duration::from_millis(500))
+        .max(Duration::from_millis(20));
+    let mut last_log_poll = Instant::now();
 
     let mut pending: HashMap<PathBuf, PendingFile> = HashMap::new();
     let mut reported_read_error = false;
@@ -250,6 +257,7 @@ fn watch_loop(
                 .as_mut()
                 .and_then(|reader| reader.refresh().ok().flatten())
                 .map(|(_, state)| state);
+            last_log_poll = Instant::now();
 
             for (_, path) in ready {
                 pending.remove(&path);
@@ -265,6 +273,14 @@ fn watch_loop(
                 }
             }
             repaint();
+        } else if let Some(reader) = log_reader.as_mut() {
+            // Periodically drain newly appended log bytes so `LogLevel=1` evaluate-recency
+            // detects silent unhooked upscaler switches in real time rather than reading old
+            // evaluate lines in bulk only when a screenshot arrives.
+            if now.duration_since(last_log_poll) >= log_poll_interval {
+                let _ = reader.refresh();
+                last_log_poll = now;
+            }
         }
     }
 }
