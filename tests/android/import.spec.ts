@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { expectSelectedImageLabel } from '../shared/phone-controls';
 import { test, expect, type Page } from '@playwright/test';
+import { readVersion } from '../../scripts/android-release.mjs';
 import { imageFile } from '../e2e/fixtures';
 import { installAndroidBridge, thumbnailDataUrl } from './bridge';
 const files = Array.from({ length: 11 }, (_, i) => imageFile(`Original ${i}.png`, i % 2));
@@ -425,7 +427,11 @@ test('Android Help & About omits shortcuts and scrollable modals pin header/foot
   await expect(help).toBeVisible();
   await expect(help.locator('.shortcuts')).toHaveCount(0);
   await expect(help).toContainText('Drag with one finger to pan');
-  await expect(help).toContainText(/Build \d+\.\d+\.\d+\+/);
+  const { versionName } = readVersion(readFileSync('android/release.properties', 'utf8'));
+  await expect(help).toContainText(
+    new RegExp(`Build ${versionName.replaceAll('.', '\\.')}\\+[a-f0-9]{8}`),
+  );
+  await expect(help).not.toContainText('0.1.0');
   await expect(help).not.toContainText('Arrow keys');
   await expect(help.getByRole('button', { name: 'Close dialog' })).toBeInViewport();
   await expect(help.getByRole('button', { name: 'Got it' })).toBeInViewport();
