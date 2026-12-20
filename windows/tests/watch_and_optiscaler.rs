@@ -402,7 +402,9 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
     let shot0_path = shots_dir.join("pre_launch.png");
     std::fs::write(&shot0_path, &png0).unwrap();
     match wait_for_event(&watcher, Duration::from_secs(3)) {
-        WatchEvent::NewScreenshot { path, optiscaler } => {
+        WatchEvent::NewScreenshot {
+            path, optiscaler, ..
+        } => {
             assert_eq!(path, shot0_path);
             assert!(optiscaler.is_none());
             let decoded = decode_image_from_path(&path, None).unwrap();
@@ -439,7 +441,9 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
     let ev1 = wait_for_event(&watcher, Duration::from_secs(3));
     let mut comp_state = ComparisonState::default();
     match ev1 {
-        WatchEvent::NewScreenshot { path, optiscaler } => {
+        WatchEvent::NewScreenshot {
+            path, optiscaler, ..
+        } => {
             assert_eq!(path, shot1_path);
             let mut decoded = decode_image_from_path(&path, None).unwrap();
             let opti = optiscaler.expect("OptiScaler snapshot expected");
@@ -477,7 +481,9 @@ fn watch_folder_ignores_preexisting_waits_for_write_and_snapshots_optiscaler_liv
 
     let ev2 = wait_for_event(&watcher, Duration::from_secs(3));
     match ev2 {
-        WatchEvent::NewScreenshot { path, optiscaler } => {
+        WatchEvent::NewScreenshot {
+            path, optiscaler, ..
+        } => {
             assert_eq!(path, shot2_path);
             let mut decoded = decode_image_from_path(&path, None).unwrap();
             let opti = optiscaler.expect("OptiScaler snapshot expected");
@@ -537,7 +543,9 @@ fn watch_folder_standalone_without_optiscaler_and_supported_extensions_filter() 
     std::fs::write(&shot_path, &png).unwrap();
 
     match wait_for_event(&watcher, Duration::from_secs(3)) {
-        WatchEvent::NewScreenshot { path, optiscaler } => {
+        WatchEvent::NewScreenshot {
+            path, optiscaler, ..
+        } => {
             assert_eq!(path, shot_path);
             assert!(optiscaler.is_none());
             let decoded = decode_image_from_path(&path, None).unwrap();
@@ -1221,7 +1229,9 @@ fn live_watcher_clears_stale_metadata_when_loglevel1_evaluate_stops_silently_and
     std::fs::write(&unhooked_shot, make_tiny_png(90, 140, 200)).unwrap();
 
     match wait_for_event(&watcher, Duration::from_secs(3)) {
-        WatchEvent::NewScreenshot { path, optiscaler } => {
+        WatchEvent::NewScreenshot {
+            path, optiscaler, ..
+        } => {
             assert_eq!(path, unhooked_shot);
             let opti = optiscaler.expect("log exists so state snapshot is returned");
             assert!(
@@ -1251,7 +1261,9 @@ fn live_watcher_clears_stale_metadata_when_loglevel1_evaluate_stops_silently_and
     std::fs::write(&resumed_shot, make_tiny_png(200, 140, 90)).unwrap();
 
     match wait_for_event(&watcher, Duration::from_secs(3)) {
-        WatchEvent::NewScreenshot { path, optiscaler } => {
+        WatchEvent::NewScreenshot {
+            path, optiscaler, ..
+        } => {
             assert_eq!(path, resumed_shot);
             let opti = optiscaler.expect("OptiScaler snapshot expected");
             assert!(opti.has_upscaler_info());
@@ -1326,6 +1338,142 @@ fn watch_folder_intakes_up_to_20_screenshots_and_caps_side_by_side_at_10_panes()
     comp_state.set_side_panes(20);
     assert_eq!(comp_state.max_side_panes(), MAX_SIDE_PANES);
     assert_eq!(comp_state.active_pane_count(), 10);
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn watch_folder_auto_switches_to_side_by_side_above_two_images_and_leaves_manual_add_unchanged() {
+    use upscale_compare::model::{CompareMode, MAX_IMAGES, MAX_SIDE_PANES};
+
+    let make_dummy = |idx: usize| ImageEntry {
+        id: format!("img-{idx}"),
+        path: PathBuf::from(format!("shot_{idx}.png")),
+        name: format!("shot_{idx}.png"),
+        label: format!("Shot {idx}"),
+        width: 1920,
+        height: 1080,
+        file_size: 1024,
+        format: ImageFormatKind::Png,
+        metadata: ImageMetadata::default(),
+    };
+
+    // 1. Watch Folder auto-imports:
+    //    - 1..=2 images stay in Split mode
+    //    - 3..=10 images auto-switch to Side-by-Side with pane_count == image count and slots 0..N
+    //    - 11..=20 images stay Side-by-Side capped at 10 panes
+    let mut watch_state = ComparisonState::default();
+    watch_state.add_watch_image(make_dummy(1)).unwrap();
+    assert_eq!(watch_state.config.mode, CompareMode::Split);
+    assert_eq!(watch_state.images.len(), 1);
+
+    watch_state.add_watch_image(make_dummy(2)).unwrap();
+    assert_eq!(watch_state.config.mode, CompareMode::Split);
+    assert_eq!(watch_state.active_slots(), vec![0, 1]);
+
+    for n in 3..=MAX_SIDE_PANES {
+        watch_state.add_watch_image(make_dummy(n)).unwrap();
+        assert_eq!(watch_state.config.mode, CompareMode::Side);
+        assert_eq!(watch_state.active_pane_count(), n);
+        let expected_slots: Vec<usize> = (0..n).collect();
+        assert_eq!(watch_state.active_slots(), expected_slots);
+    }
+
+    for n in (MAX_SIDE_PANES + 1)..=MAX_IMAGES {
+        watch_state.add_watch_image(make_dummy(n)).unwrap();
+        assert_eq!(watch_state.config.mode, CompareMode::Side);
+        assert_eq!(watch_state.active_pane_count(), MAX_SIDE_PANES);
+        assert_eq!(watch_state.images.len(), n);
+    }
+
+    // 2. Manual Open Images / Add images must NOT auto-switch out of Split mode.
+    let mut manual_state = ComparisonState::default();
+    manual_state
+        .replace_all(vec![make_dummy(1), make_dummy(2)])
+        .unwrap();
+    manual_state.add_images(vec![make_dummy(3)]).unwrap();
+    assert_eq!(manual_state.config.mode, CompareMode::Split);
+    assert_eq!(manual_state.config.side_panes, 2);
+}
+
+#[test]
+fn watch_folder_monitors_immediate_subfolders_and_detects_game_titles() {
+    use upscale_compare::watch_folder::game_title_from_watch_path;
+
+    let tmp_dir = unique_temp_dir("watch-subfolders");
+    let existing_game_dir = tmp_dir.join("The Witcher 3");
+    std::fs::create_dir_all(&existing_game_dir).unwrap();
+
+    // Unit-level path helper checks
+    assert_eq!(
+        game_title_from_watch_path(&tmp_dir, &tmp_dir.join("root.png")),
+        None
+    );
+    assert_eq!(
+        game_title_from_watch_path(&tmp_dir, &existing_game_dir.join("shot.png")),
+        Some("The Witcher 3".to_string())
+    );
+    assert_eq!(
+        game_title_from_watch_path(&tmp_dir, &existing_game_dir.join("nested").join("deep.png")),
+        None
+    );
+
+    // Pre-existing screenshot inside an existing game subfolder must be ignored.
+    let preexisting = existing_game_dir.join("old_capture.png");
+    std::fs::write(&preexisting, make_tiny_png(10, 20, 30)).unwrap();
+
+    let mut cfg = WatchConfig::new(tmp_dir.clone(), None);
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    // 1. New screenshot in existing game subfolder -> detected_game == Some("The Witcher 3")
+    let w3_shot = existing_game_dir.join("new_w3.png");
+    std::fs::write(&w3_shot, make_tiny_png(100, 120, 140)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            detected_game,
+            ..
+        } => {
+            assert_eq!(path, w3_shot);
+            assert_eq!(detected_game.as_deref(), Some("The Witcher 3"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    // 2. Brand new game subfolder created AFTER watching started -> detected_game == Some("Cyberpunk 2077")
+    let new_game_dir = tmp_dir.join("Cyberpunk 2077");
+    std::fs::create_dir_all(&new_game_dir).unwrap();
+    let cp_shot = new_game_dir.join("dogtown.png");
+    std::fs::write(&cp_shot, make_tiny_png(200, 50, 80)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            detected_game,
+            ..
+        } => {
+            assert_eq!(path, cp_shot);
+            assert_eq!(detected_game.as_deref(), Some("Cyberpunk 2077"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    // 3. Screenshot saved directly in watched root -> detected_game == None
+    let root_shot = tmp_dir.join("direct.png");
+    std::fs::write(&root_shot, make_tiny_png(50, 200, 90)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            detected_game,
+            ..
+        } => {
+            assert_eq!(path, root_shot);
+            assert_eq!(detected_game, None);
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
 
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);

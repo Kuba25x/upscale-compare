@@ -49,6 +49,8 @@ impl ExportedComparisonDetails {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ExportedImageDetails {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub game: String,
     #[serde(default)]
     pub technology: String,
     #[serde(default)]
@@ -62,6 +64,7 @@ pub struct ExportedImageDetails {
 impl From<&ImageMetadata> for ExportedImageDetails {
     fn from(meta: &ImageMetadata) -> Self {
         Self {
+            game: meta.game.clone(),
             technology: meta.technology.clone(),
             input: meta.input.clone(),
             preset: meta.preset.clone(),
@@ -73,6 +76,7 @@ impl From<&ImageMetadata> for ExportedImageDetails {
 impl ExportedImageDetails {
     pub fn into_sanitized_metadata(self) -> ImageMetadata {
         ImageMetadata {
+            game: sanitize_text(&self.game, 120),
             technology: sanitize_text(&self.technology, 80),
             input: sanitize_text(&self.input, 80),
             preset: sanitize_text(&self.preset, 80),

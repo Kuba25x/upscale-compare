@@ -137,6 +137,7 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
 
     e0.label = "Native 4K Reference".to_string();
     e0.metadata = ImageMetadata {
+        game: String::new(),
         technology: "Native".to_string(),
         input: String::new(),
         preset: "TAA".to_string(),
@@ -144,6 +145,7 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
     };
     e1.label = "DLSS 4 Performance".to_string();
     e1.metadata = ImageMetadata {
+        game: "Cyberpunk 2077".to_string(),
         technology: "DLSS 4".to_string(),
         input: "DLSS".to_string(),
         preset: "Performance".to_string(),
@@ -151,6 +153,7 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
     };
     e2.label = "5k downscaled fsr3 aa".to_string();
     e2.metadata = ImageMetadata {
+        game: "The Witcher 3".to_string(),
         technology: "FSR 3.1".to_string(),
         input: "DLSS".to_string(),
         preset: "Native AA".to_string(),
@@ -158,6 +161,7 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
     };
     e3.label = "XeSS Ultra Quality".to_string();
     e3.metadata = ImageMetadata {
+        game: String::new(),
         technology: "XeSS 2".to_string(),
         input: "DLSS".to_string(),
         preset: "Ultra Quality".to_string(),

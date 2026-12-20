@@ -1,9 +1,10 @@
 use crate::loader::detect_image_format;
+use crate::model::sanitize_text;
 use crate::optiscaler::{OptiScalerDirReader, OptiScalerState, DEFAULT_EVAL_STALE_TIMEOUT};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
@@ -22,6 +23,29 @@ pub fn is_supported_watch_image_path(path: &Path) -> bool {
                 .iter()
                 .any(|&supported| ext.eq_ignore_ascii_case(supported))
         })
+}
+
+/// Extracts a sanitized game title when `file_path` lives inside an immediate subfolder of
+/// `watch_root` (e.g., `D:\Wideo\NVIDIA\Cyberpunk 2077\shot.png` -> `Some("Cyberpunk 2077")`).
+/// Returns `None` when `file_path` is directly inside `watch_root` or outside it.
+pub fn game_title_from_watch_path(watch_root: &Path, file_path: &Path) -> Option<String> {
+    let rel = file_path.strip_prefix(watch_root).ok()?;
+    let mut comps = rel.components();
+    let first = comps.next()?;
+    let second = comps.next()?;
+    // Only immediate subfolders (`<root>/<Game>/<file>`), not root files or deeper paths.
+    if comps.next().is_some() {
+        return None;
+    }
+    let (Component::Normal(subdir), Component::Normal(_)) = (first, second) else {
+        return None;
+    };
+    let title = sanitize_text(&subdir.to_string_lossy(), 120);
+    if title.is_empty() {
+        None
+    } else {
+        Some(title)
+    }
 }
 
 /// Configuration for a Watch Folder session.
@@ -59,6 +83,9 @@ pub enum WatchEvent {
     NewScreenshot {
         path: PathBuf,
         optiscaler: Option<OptiScalerState>,
+        /// Auto-detected game title when the screenshot arrived inside an immediate subfolder
+        /// of the watched root directory.
+        detected_game: Option<String>,
     },
     Error(String),
 }
@@ -262,10 +289,12 @@ fn watch_loop(
             for (_, path) in ready {
                 pending.remove(&path);
                 known_files.insert(path.clone());
+                let detected_game = game_title_from_watch_path(&config.folder, &path);
                 if event_tx
                     .send(WatchEvent::NewScreenshot {
                         path,
                         optiscaler: opti_snapshot.clone(),
+                        detected_game,
                     })
                     .is_err()
                 {
@@ -290,11 +319,31 @@ fn scan_supported_files(folder: &Path) -> Result<Vec<PathBuf>, String> {
         .map_err(|err| format!("Could not read watched folder {}: {err}", folder.display()))?;
     let mut files = Vec::new();
     for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
         let path = entry.path();
-        if is_supported_watch_image_path(&path)
-            && entry.file_type().map(|ft| ft.is_file()).unwrap_or(false)
-        {
-            files.push(path);
+        if ft.is_file() {
+            if is_supported_watch_image_path(&path) {
+                files.push(path);
+            }
+        } else if ft.is_dir() {
+            // Also scan immediate child directories (1 level deep) so watching a root screenshot
+            // directory (e.g. `D:\Wideo\NVIDIA`) automatically picks up captures inside per-game
+            // subfolders, including newly created game folders.
+            if let Ok(sub_entries) = std::fs::read_dir(&path) {
+                for sub_entry in sub_entries.flatten() {
+                    let sub_path = sub_entry.path();
+                    if is_supported_watch_image_path(&sub_path)
+                        && sub_entry
+                            .file_type()
+                            .map(|sft| sft.is_file())
+                            .unwrap_or(false)
+                    {
+                        files.push(sub_path);
+                    }
+                }
+            }
         }
     }
     Ok(files)

@@ -1679,6 +1679,7 @@ fn saving_comparison_details_from_display_order_preserves_manage_order_and_activ
             (
                 img.id.clone(),
                 ImageMetadata {
+                    game: String::new(),
                     technology: format!("Tech {}", img.id),
                     input: format!("Input {}", img.id),
                     preset: format!("Preset {slot_tag}"),

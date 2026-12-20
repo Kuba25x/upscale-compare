@@ -4,13 +4,15 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use upscale_compare::embedded_metadata::{
-    embed_metadata_bytes, export_screenshots_to_folder, extract_metadata_from_bytes,
-    format_supports_lossless_metadata, maybe_populate_session_metadata, resolve_unique_export_path,
-    sanitize_export_filename_stem, EmbeddedImageMetadata, EmbeddedSessionMetadata,
-    EMBEDDED_METADATA_FORMAT, EMBEDDED_METADATA_VERSION,
+    embed_metadata_bytes, export_screenshots_to_folder, export_screenshots_to_folder_with_options,
+    extract_metadata_from_bytes, format_supports_lossless_metadata,
+    maybe_populate_session_metadata, resolve_unique_export_path, sanitize_export_filename_stem,
+    sanitize_export_folder_name, EmbeddedImageMetadata, EmbeddedSessionMetadata,
+    ScreenshotExportOptions, EMBEDDED_METADATA_FORMAT, EMBEDDED_METADATA_VERSION,
 };
 use upscale_compare::loader::decode_image_from_path;
 use upscale_compare::model::{ComparisonMetadata, ImageEntry, ImageFormatKind, ImageMetadata};
+use upscale_compare::state::ComparisonState;
 
 fn unique_temp_dir(prefix: &str) -> PathBuf {
     let nanos = SystemTime::now()
@@ -82,6 +84,7 @@ fn make_entry(
 
 fn sample_image_meta() -> ImageMetadata {
     ImageMetadata {
+        game: "The Witcher 3: Wild Hunt".to_string(),
         technology: "DLSS (Preset K)".to_string(),
         input: "DLSS".to_string(),
         preset: "Quality".to_string(),
@@ -223,6 +226,7 @@ fn jpeg_lossless_metadata_preserves_scan_bitstream_and_pixels() {
 
     let label = "XeSS 2.0.2 · Quality · 960p → 1440p";
     let meta = ImageMetadata {
+        game: "The Witcher 3: Wild Hunt".to_string(),
         technology: "XeSS 2.0.2".to_string(),
         input: "DLSS".to_string(),
         preset: "Quality".to_string(),
@@ -310,6 +314,7 @@ fn webp_lossless_metadata_round_trip_and_replacement() {
 
     let label = "FSR 4 · Quality · 960p → 1440p";
     let meta = ImageMetadata {
+        game: "The Witcher 3: Wild Hunt".to_string(),
         technology: "FSR 4".to_string(),
         input: "FSR 3.1".to_string(),
         preset: "Quality".to_string(),
@@ -484,20 +489,40 @@ fn filename_sanitization_and_case_insensitive_collision_resolution() {
 
 #[test]
 fn session_metadata_auto_populates_empty_fields_without_overwriting_manual_values() {
+    // Unambiguous single-game batch populates both game and gpu.
     let mut meta = ComparisonMetadata::default();
-    let embedded = vec![
+    let single_game = vec![
         EmbeddedSessionMetadata {
             game: "The Witcher 3".to_string(),
             gpu: "".to_string(),
         },
         EmbeddedSessionMetadata {
-            game: "Other Game".to_string(),
+            game: "The Witcher 3".to_string(),
             gpu: "RTX 5060 Ti".to_string(),
         },
     ];
-    assert!(maybe_populate_session_metadata(&mut meta, &embedded));
+    assert!(maybe_populate_session_metadata(&mut meta, &single_game));
     assert_eq!(meta.game, "The Witcher 3");
     assert_eq!(meta.gpu, "RTX 5060 Ti");
+
+    // Ambiguous multi-game batch leaves session game empty while still populating GPU.
+    let mut multi_meta = ComparisonMetadata::default();
+    let multi_game = vec![
+        EmbeddedSessionMetadata {
+            game: "The Witcher 3".to_string(),
+            gpu: "RTX 5060 Ti".to_string(),
+        },
+        EmbeddedSessionMetadata {
+            game: "Cyberpunk 2077".to_string(),
+            gpu: "RTX 5060 Ti".to_string(),
+        },
+    ];
+    assert!(maybe_populate_session_metadata(
+        &mut multi_meta,
+        &multi_game
+    ));
+    assert_eq!(multi_meta.game, "");
+    assert_eq!(multi_meta.gpu, "RTX 5060 Ti");
 
     // Manual values must never be overwritten.
     let mut manual = ComparisonMetadata {
@@ -505,7 +530,7 @@ fn session_metadata_auto_populates_empty_fields_without_overwriting_manual_value
         gpu: "My Custom GPU".to_string(),
         ..Default::default()
     };
-    assert!(!maybe_populate_session_metadata(&mut manual, &embedded));
+    assert!(!maybe_populate_session_metadata(&mut manual, &single_game));
     assert_eq!(manual.game, "My Custom Title");
     assert_eq!(manual.gpu, "My Custom GPU");
 }
@@ -539,6 +564,7 @@ fn json_import_preserved_record_takes_precedence_over_embedded_image_metadata() 
         ImageFormatKind::Png,
         "JSON Override Label",
         ImageMetadata {
+            game: "JSON Game".to_string(),
             technology: "JSON Tech".to_string(),
             input: "XeSS".to_string(),
             preset: "Ultra Quality".to_string(),
@@ -554,6 +580,197 @@ fn json_import_preserved_record_takes_precedence_over_embedded_image_metadata() 
         decoded.embedded_session_meta.is_none(),
         "JSON import / session restore should not inject embedded session metadata"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn export_screenshots_organizes_into_per_game_subfolders_and_reloads_cleanly() {
+    assert_eq!(
+        sanitize_export_folder_name("The Witcher 3: Wild Hunt"),
+        Some("The Witcher 3 Wild Hunt".to_string())
+    );
+    assert_eq!(sanitize_export_folder_name("   "), None);
+
+    let dir = unique_temp_dir("per_game_subfolders");
+    let src_dir = dir.join("src");
+    let out_dir = dir.join("out");
+    let out_root_fallback = dir.join("out_root_fallback");
+    fs::create_dir_all(&src_dir).unwrap();
+    fs::create_dir_all(&out_dir).unwrap();
+    fs::create_dir_all(&out_root_fallback).unwrap();
+
+    let rgba_img = make_test_rgba_image(12, 10, false);
+    let p1 = src_dir.join("s1.png");
+    let p2 = src_dir.join("s2.png");
+    let p3 = src_dir.join("s3.png");
+    let p4 = src_dir.join("s4.png");
+    save_test_image(&p1, &rgba_img, ImageFormat::Png);
+    save_test_image(&p2, &rgba_img, ImageFormat::Png);
+    save_test_image(&p3, &rgba_img, ImageFormat::Png);
+    save_test_image(&p4, &rgba_img, ImageFormat::Png);
+
+    // Two different games with the exact same label ("DLSS Quality") should not collide across
+    // subfolders, while a duplicate label inside the same game subfolder gets ` (2)`.
+    let e1 = make_entry(
+        "1",
+        &p1,
+        ImageFormatKind::Png,
+        "DLSS Quality",
+        ImageMetadata {
+            game: "Cyberpunk 2077".to_string(),
+            technology: "DLSS (Preset K)".to_string(),
+            ..Default::default()
+        },
+    );
+    let e2 = make_entry(
+        "2",
+        &p2,
+        ImageFormatKind::Png,
+        "DLSS Quality",
+        ImageMetadata {
+            game: "The Witcher 3: Wild Hunt".to_string(),
+            technology: "DLSS (Preset M)".to_string(),
+            ..Default::default()
+        },
+    );
+    let e3 = make_entry(
+        "3",
+        &p3,
+        ImageFormatKind::Png,
+        "DLSS Quality",
+        ImageMetadata {
+            game: "Cyberpunk 2077".to_string(),
+            technology: "FSR 3.1".to_string(),
+            ..Default::default()
+        },
+    );
+    // Entry with empty per-image game falls back to session `game`.
+    let e4 = make_entry(
+        "4",
+        &p4,
+        ImageFormatKind::Png,
+        "Session Fallback",
+        ImageMetadata::default(),
+    );
+
+    let session_meta = ComparisonMetadata {
+        game: "Control".to_string(),
+        gpu: "RTX 5060 Ti".to_string(),
+        ..Default::default()
+    };
+
+    let report = export_screenshots_to_folder_with_options(
+        &out_dir,
+        &[e1, e2, e3, e4.clone()],
+        &session_meta,
+        ScreenshotExportOptions {
+            organize_by_game: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.saved_with_metadata, 4);
+
+    let cp_first = out_dir.join("Cyberpunk 2077").join("DLSS Quality.png");
+    let cp_second = out_dir.join("Cyberpunk 2077").join("DLSS Quality (2).png");
+    let w3_first = out_dir
+        .join("The Witcher 3 Wild Hunt")
+        .join("DLSS Quality.png");
+    let ctrl_fallback = out_dir.join("Control").join("Session Fallback.png");
+
+    assert!(cp_first.exists());
+    assert!(cp_second.exists());
+    assert!(w3_first.exists());
+    assert!(ctrl_fallback.exists());
+
+    // Reloading restores each image's exact embedded game title.
+    let d_cp = decode_image_from_path(&cp_first, None).unwrap();
+    let d_w3 = decode_image_from_path(&w3_first, None).unwrap();
+    let d_ctrl = decode_image_from_path(&ctrl_fallback, None).unwrap();
+    assert_eq!(d_cp.entry.metadata.game, "Cyberpunk 2077");
+    assert_eq!(d_w3.entry.metadata.game, "The Witcher 3: Wild Hunt");
+    assert_eq!(d_ctrl.entry.metadata.game, "Control");
+
+    // When neither per-image nor session game is set, save directly in destination root.
+    let empty_meta = ComparisonMetadata::default();
+    export_screenshots_to_folder_with_options(
+        &out_root_fallback,
+        &[e4],
+        &empty_meta,
+        ScreenshotExportOptions {
+            organize_by_game: true,
+        },
+    )
+    .unwrap();
+    assert!(out_root_fallback.join("Session Fallback.png").exists());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn apply_comparison_details_handles_single_game_and_multi_game_sessions() {
+    let dir = unique_temp_dir("details_game_sync");
+    let p1 = dir.join("a.png");
+    let p2 = dir.join("b.png");
+    let rgba_img = make_test_rgba_image(8, 8, false);
+    save_test_image(&p1, &rgba_img, ImageFormat::Png);
+    save_test_image(&p2, &rgba_img, ImageFormat::Png);
+
+    let e1 = make_entry(
+        "id-1",
+        &p1,
+        ImageFormatKind::Png,
+        "A",
+        ImageMetadata {
+            game: "The Witcher 3".to_string(),
+            ..Default::default()
+        },
+    );
+    let e2 = make_entry(
+        "id-2",
+        &p2,
+        ImageFormatKind::Png,
+        "B",
+        ImageMetadata {
+            game: "The Witcher 3".to_string(),
+            ..Default::default()
+        },
+    );
+
+    let mut state = ComparisonState::default();
+    state.replace_all(vec![e1, e2]).unwrap();
+    assert!(state.maybe_sync_session_game_from_images());
+    assert_eq!(state.metadata.game, "The Witcher 3");
+    assert!(!state.has_mixed_image_games());
+
+    // Single-game session: editing the top Game title propagates cleanly to both images.
+    let updates: Vec<(String, ImageMetadata)> = state
+        .images
+        .iter()
+        .map(|img| (img.id.clone(), img.metadata.clone()))
+        .collect();
+    state.apply_comparison_details(
+        ComparisonMetadata {
+            game: "The Witcher 3: Next-Gen".to_string(),
+            ..state.metadata.clone()
+        },
+        &updates,
+    );
+    assert_eq!(state.metadata.game, "The Witcher 3: Next-Gen");
+    assert_eq!(state.images[0].metadata.game, "The Witcher 3: Next-Gen");
+    assert_eq!(state.images[1].metadata.game, "The Witcher 3: Next-Gen");
+
+    // Multi-game session: editing individual image game keeps both distinct.
+    let mut multi_updates: Vec<(String, ImageMetadata)> = state
+        .images
+        .iter()
+        .map(|img| (img.id.clone(), img.metadata.clone()))
+        .collect();
+    multi_updates[1].1.game = "Cyberpunk 2077".to_string();
+    state.apply_comparison_details(state.metadata.clone(), &multi_updates);
+    assert!(state.has_mixed_image_games());
+    assert_eq!(state.images[0].metadata.game, "The Witcher 3: Next-Gen");
+    assert_eq!(state.images[1].metadata.game, "Cyberpunk 2077");
 
     let _ = fs::remove_dir_all(&dir);
 }
