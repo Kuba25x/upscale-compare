@@ -8,6 +8,7 @@ import { runInNewContext } from 'node:vm';
 import { build, createServer } from 'vite';
 import { PNG } from 'pngjs';
 import { runtimeNotices, workboxRuntimePackages } from './generate-notices.mjs';
+import { readVersion } from './android-release.mjs';
 import { assertNoRuntimePicomatch } from './dependency-audit-policy.mjs';
 
 const directory = await mkdtemp(join(tmpdir(), 'upscale-pwa-builds-'));
@@ -199,11 +200,20 @@ async function verifyAndroid(output) {
     await readFile(join(output, 'third-party-licenses.txt'), 'utf8'),
     await runtimeNotices(),
   );
-  for (const file of files.filter((file) => file.endsWith('.js')))
-    assert.doesNotMatch(
-      await readFile(join(output, file), 'utf8'),
-      /serviceWorker|workbox-window|registerSW/,
-    );
+  const { versionName } = readVersion(await readFile('android/release.properties', 'utf8'));
+  const androidJs = [];
+  for (const file of files.filter((file) => file.endsWith('.js'))) {
+    const content = await readFile(join(output, file), 'utf8');
+    assert.doesNotMatch(content, /serviceWorker|workbox-window|registerSW/);
+    androidJs.push(content);
+  }
+  const combined = androidJs.join('\n');
+  assert.match(
+    combined,
+    new RegExp(`${versionName.replaceAll('.', '\\.')}\\+(?:[a-f0-9]{8}|source)`),
+    `Android bundle must embed versionName ${versionName} from android/release.properties`,
+  );
+  assert.doesNotMatch(combined, /0\.1\.0\+(?:[a-f0-9]{8}|source)/);
 }
 
 for (const mode of ['demo', 'production', 'android']) {
