@@ -640,6 +640,33 @@ fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bl
         help_after.rect.height()
     );
     assert!(!help_after.scroll_overflow);
+
+    // Watch folder setup guide modal uses standard 520px width, scrolls cleanly on a short
+    // viewport, and does not bleed height back into the compact Watch folder modal.
+    let watch_compact = run_modal(vp_1080, "watch_folder", "Watch folder", false, 290.0);
+    assert!(!watch_compact.scroll_overflow);
+    assert!((watch_compact.rect.width() - 520.0).abs() <= 2.0);
+
+    let vp_short = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 520.0));
+    let watch_guide = run_modal(
+        vp_short,
+        "watch_folder_guide",
+        "Watch folder setup guide",
+        false,
+        620.0,
+    );
+    assert!((watch_guide.rect.width() - 520.0).abs() <= 2.0);
+    assert!(watch_guide.scroll_overflow);
+    assert!(watch_guide.rect.height() <= vp_short.height() - 38.0);
+
+    let watch_after = run_modal(vp_1080, "watch_folder", "Watch folder", false, 290.0);
+    assert!(
+        (watch_after.rect.height() - watch_compact.rect.height()).abs() <= 1.0,
+        "Watch folder height changed after guide modal: before={}, after={}",
+        watch_compact.rect.height(),
+        watch_after.rect.height()
+    );
+    assert!(!watch_after.scroll_overflow);
 }
 
 #[test]

@@ -644,6 +644,7 @@ pub fn hero_button_colors(enabled: bool, hovered: bool) -> (Color32, Color32) {
 enum ActiveModal {
     ManageImages,
     WatchFolder,
+    WatchFolderGuide,
     AlignmentMismatch(AlignmentMode),
     Metadata,
     Help,
@@ -656,6 +657,7 @@ impl ActiveModal {
         match self {
             ActiveModal::ManageImages => "manage_images",
             ActiveModal::WatchFolder => "watch_folder",
+            ActiveModal::WatchFolderGuide => "watch_folder_guide",
             ActiveModal::AlignmentMismatch(_) => "alignment_mismatch",
             ActiveModal::Metadata => "metadata",
             ActiveModal::Help => "help",
@@ -668,6 +670,7 @@ impl ActiveModal {
         match self {
             ActiveModal::ManageImages => "Your images",
             ActiveModal::WatchFolder => "Watch folder",
+            ActiveModal::WatchFolderGuide => "Watch folder setup guide",
             ActiveModal::AlignmentMismatch(_) => "Image size mismatch",
             ActiveModal::Metadata => "Comparison details",
             ActiveModal::Help => "A closer look at every pixel",
@@ -1805,6 +1808,9 @@ impl UpscaleCompareApp {
                         } else {
                             None
                         };
+                    }
+                    ActiveModal::WatchFolderGuide => {
+                        self.modal = Some(ActiveModal::WatchFolder);
                     }
                     _ => self.modal = None,
                 }
@@ -4937,6 +4943,20 @@ impl UpscaleCompareApp {
                     ModalSection::Footer => self.render_watch_folder_modal_footer(ctx, ui, w),
                 },
             ),
+            ActiveModal::WatchFolderGuide => show_modal_card_with_sections(
+                ctx,
+                modal_key,
+                active_modal.title(),
+                active_modal.is_wide(),
+                true,
+                reset_scroll,
+                None,
+                |section, ui, w| match section {
+                    ModalSection::Top => {}
+                    ModalSection::Body => self.render_watch_folder_guide_modal_body(ui, w),
+                    ModalSection::Footer => self.render_watch_folder_guide_modal_footer(ui, w),
+                },
+            ),
         };
 
         if modal_resp.close_clicked || (backdrop_resp.clicked() && !modal_resp.hovered) {
@@ -4954,6 +4974,9 @@ impl UpscaleCompareApp {
                     } else {
                         None
                     };
+                }
+                Some(ActiveModal::WatchFolderGuide) => {
+                    self.modal = Some(ActiveModal::WatchFolder);
                 }
                 _ => self.modal = None,
             }
@@ -6054,7 +6077,7 @@ impl UpscaleCompareApp {
             }
         }
 
-        // Helper note about OptiScaler.ini logging requirement
+        // Compact helper note + link to the full setup guide modal
         ui.add_space(12.0);
         Frame::new()
             .fill(BG_SURFACE)
@@ -6065,11 +6088,15 @@ impl UpscaleCompareApp {
                 ui.set_width((inner_w - 24.0).max(120.0));
                 ui.label(
                     RichText::new(
-                        "Pick the game folder containing OptiScaler.ini. As each screenshot arrives, Upscale Compare automatically reads the latest OptiScaler*.log (works with SingleFile=true or false) to name the image and fill Comparison details. Set LogToFile=true in OptiScaler.ini (use LogLevel=1 Debug for live DLSS preset letters and inactive-upscaler detection).",
+                        "Pick the game folder containing OptiScaler.ini to auto-name screenshots and fill Comparison details. Set LogToFile=true (use LogLevel=1 Debug for live DLSS presets and inactive-upscaler detection).",
                     )
                     .font(font_regular(11.0))
                     .color(TEXT_MUTED),
                 );
+                ui.add_space(4.0);
+                if inline_text_link(ui, "Setup guide & limitations", 11.0).clicked() {
+                    self.modal = Some(ActiveModal::WatchFolderGuide);
+                }
             });
 
         if let Some(err) = &self.watch_modal_error {
@@ -6140,6 +6167,163 @@ impl UpscaleCompareApp {
                         self.modal = None;
                     }
                 });
+            },
+        );
+    }
+
+    fn render_watch_folder_guide_modal_body(&mut self, ui: &mut Ui, inner_w: f32) {
+        let body_color = Color32::from_rgb(0x96, 0x9e, 0xac);
+        let key_color = Color32::from_rgb(0xc9, 0xd5, 0xbf);
+        let bullet_color = Color32::from_rgb(0xb3, 0xb9, 0xc6);
+
+        let draw_bullet = |ui: &mut Ui, text: &str| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(RichText::new("•").font(font_regular(11.5)).color(ACCENT));
+                ui.label(
+                    RichText::new(text)
+                        .font(font_regular(11.5))
+                        .color(bullet_color),
+                );
+            });
+            ui.add_space(4.0);
+        };
+
+        // 1. How Watch Folder works
+        ui.label(
+            RichText::new("How Watch folder works")
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
+        );
+        ui.add_space(6.0);
+        draw_bullet(
+            ui,
+            "Works with any screenshot tool (NVIDIA Overlay / Alt+F1, Steam, Special K, ReShade, HDR .jxr) and standalone without OptiScaler.",
+        );
+        draw_bullet(
+            ui,
+            "100% read-only: watches the folder via standard directory polling, never modifies files or OptiScaler.ini, and uses zero hooks or DLL injection.",
+        );
+        draw_bullet(
+            ui,
+            "Ignores screenshots that already existed before watching started. New supported images are added once writing finishes, up to the 10-image session limit.",
+        );
+
+        // 2. OptiScaler setup
+        ui.add_space(12.0);
+        ui.label(
+            RichText::new("OptiScaler setup (OptiScaler.ini)")
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
+        );
+        ui.add_space(6.0);
+        ui.label(
+            RichText::new(
+                "Select the game folder containing OptiScaler.ini (you can pick it before launching the game). Upscale Compare automatically reads the newest OptiScaler*.log (works with both SingleFile=true and SingleFile=false). Enable file logging under [Log]:",
+            )
+            .font(font_regular(11.5))
+            .color(body_color),
+        );
+        ui.add_space(8.0);
+
+        let card_w = (inner_w - 24.0).max(120.0);
+
+        // LogLevel=2 card
+        Frame::new()
+            .fill(BG_SURFACE)
+            .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(card_w);
+                ui.label(
+                    RichText::new("LogToFile=true · LogLevel=2 (Info)")
+                        .font(font_mono(11.0))
+                        .color(key_color),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("Recommended for tiny logs")
+                        .font(font_semibold(11.5))
+                        .color(TEXT_MODAL),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(
+                        "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, and GPU (when not entered manually). Falls back to saved DLSS preset overrides in OptiScaler.ini after clicking Save Settings/INI. Clears metadata only on explicit feature release/destroy.",
+                    )
+                    .font(font_regular(11.0))
+                    .color(body_color),
+                );
+            });
+
+        ui.add_space(8.0);
+
+        // LogLevel=1 card
+        Frame::new()
+            .fill(BG_SURFACE)
+            .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(12, 10))
+            .show(ui, |ui| {
+                ui.set_width(card_w);
+                ui.label(
+                    RichText::new("LogToFile=true · LogLevel=1 (Debug) · LogAsync=true (optional)")
+                        .font(font_mono(11.0))
+                        .color(key_color),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new("Best accuracy — full live telemetry")
+                        .font(font_semibold(11.5))
+                        .color(TEXT_MODAL),
+                );
+                ui.add_space(3.0);
+                ui.label(
+                    RichText::new(
+                        "Adds live game-default, NVIDIA App, and unsaved DLSS/DLSS RR preset letters (A–O), dynamic resolution (DRS) updates, and inactive-upscaler detection when per-frame evaluations stop. Debug logs can grow to tens of MB during gameplay, though Upscale Compare reads them incrementally.",
+                    )
+                    .font(font_regular(11.0))
+                    .color(body_color),
+                );
+            });
+
+        // 3. Known limitations & tips
+        ui.add_space(16.0);
+        ui.label(
+            RichText::new("Known limitations & tips")
+                .font(font_semibold(13.0))
+                .color(TEXT_MODAL),
+        );
+        ui.add_space(6.0);
+        draw_bullet(
+            ui,
+            "Unhooked in-game upscalers (such as statically linked FSR 2/3 without Pattern Matching enabled in OptiScaler) are not seen by OptiScaler. With LogLevel=1, Watch folder detects stopped frame evaluations (~2.5 s) and falls back to the plain filename with empty per-image details. With LogLevel=2, a silent switch where the game keeps the old handle alive writes no log line, so stale labels can remain until the feature is released or switched.",
+        );
+        draw_bullet(
+            ui,
+            "Wait 2–3 seconds after changing upscalers or switching to native/unhooked mode before taking a screenshot so logs flush and inactive detection settles.",
+        );
+        draw_bullet(
+            ui,
+            "Game title, Graphics settings, and Description stay manual in Comparison details. DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
+        );
+        draw_bullet(
+            ui,
+            "Watch folder stops adding new screenshots once the session reaches 10 images. Remove images in Your images or start a new session to capture more.",
+        );
+    }
+
+    fn render_watch_folder_guide_modal_footer(&mut self, ui: &mut Ui, inner_w: f32) {
+        ui.add_space(16.0);
+        let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::right_to_left(Align::Center),
+            |ui| {
+                if primary_button(ui, "Close", Vec2::new(close_w, 36.0), true).clicked() {
+                    self.modal = Some(ActiveModal::WatchFolder);
+                }
             },
         );
     }
