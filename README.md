@@ -124,7 +124,7 @@ file paths, labels, alignment and view state.
 Requires **Android 7.0 or later** and an up-to-date Android System WebView.
 No computer or developer tools are needed.
 
-1. Open [**Upscale Compare for Android v1.2.0**](https://github.com/Kuba25x/upscale-compare/releases/tag/v1.2.0) (or browse [all Android releases](https://github.com/Kuba25x/upscale-compare/releases?q=Android)) and download `upscale-compare-1.2.0.apk` under **Assets**.
+1. Open [**Upscale Compare for Android v1.2.1**](https://github.com/Kuba25x/upscale-compare/releases/tag/v1.2.1) (or browse [all Android releases](https://github.com/Kuba25x/upscale-compare/releases?q=Android)) and download `upscale-compare-1.2.1.apk` under **Assets**.
 2. Open the downloaded file. If prompted, allow **Install unknown apps** for
    your browser or file manager, then return to the installer.
 3. Tap **Install**, open Upscale Compare and select up to ten screenshots.
