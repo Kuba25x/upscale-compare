@@ -9,7 +9,7 @@ use crate::model::{
 };
 use std::collections::HashSet;
 
-/// Display entry for the `Edit comparison details` modal, pairing a loaded image's index in
+/// Display entry for the `Comparison details` modal, pairing a loaded image's index in
 /// `ComparisonState::images` with its active comparison slot (`0` = `A` .. `9` = `J`), if any.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DetailsDisplayEntry {
@@ -500,7 +500,7 @@ impl ComparisonState {
         self.active_slots().get(slot).copied()
     }
 
-    /// Returns loaded images ordered for the `Edit comparison details` modal:
+    /// Returns loaded images ordered for the `Comparison details` modal:
     /// 1. Currently active comparison images first, in exact active slot order (`A`..`J` in
     ///    Side-by-Side, `A`..`B` in Split Screen, `A` in single-image view), each tagged with its
     ///    matching `active_slot`.

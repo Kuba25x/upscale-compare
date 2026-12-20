@@ -586,7 +586,7 @@ fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bl
 
     // Wide Metadata modal (~777px total) on 1920x1080 must fit completely without scrolling.
     let vp_1080 = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
-    let meta_before = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
+    let meta_before = run_modal(vp_1080, "metadata", "Comparison details", true, 680.0);
     assert!(
         meta_before.rect.height() >= 770.0,
         "Metadata modal clipped unexpectedly: height={}",
@@ -623,7 +623,7 @@ fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bl
 
     // Re-opening Metadata and Help AFTER Privacy and Supported formats must preserve their full
     // heights with zero cross-modal bleed.
-    let meta_after = run_modal(vp_1080, "metadata", "Edit comparison details", true, 680.0);
+    let meta_after = run_modal(vp_1080, "metadata", "Comparison details", true, 680.0);
     assert!(
         (meta_after.rect.height() - meta_before.rect.height()).abs() <= 1.0,
         "Metadata height shrank after compact modals: before={}, after={}",

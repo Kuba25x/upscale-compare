@@ -149,7 +149,7 @@ impl OptiScalerState {
         Some(raw.to_string())
     }
 
-    /// Detailed upscaler technology string for `Edit comparison details` (`ImageMetadata.technology`).
+    /// Detailed upscaler technology string for `Comparison details` (`ImageMetadata.technology`).
     pub fn detailed_technology(&self) -> Option<String> {
         let raw = self.upscaler.as_deref()?;
         let base = match raw {
@@ -182,19 +182,19 @@ impl OptiScalerState {
         Some(base)
     }
 
-    /// Game-side input backend string for `Edit comparison details` (`ImageMetadata.input`).
+    /// Game-side input backend string for `Comparison details` (`ImageMetadata.input`).
     pub fn detailed_input(&self) -> Option<String> {
         self.input_api.clone()
     }
 
-    /// Quality preset string for `Edit comparison details` (`ImageMetadata.preset`).
+    /// Quality preset string for `Comparison details` (`ImageMetadata.preset`).
     pub fn detailed_preset(&self) -> Option<String> {
         let is_dlss = self.is_dlss_family();
         self.quality_preset
             .map(|p| p.display_name(is_dlss).to_string())
     }
 
-    /// Internal rendering resolution string (`WxH`) for `Edit comparison details`.
+    /// Internal rendering resolution string (`WxH`) for `Comparison details`.
     pub fn rendering_resolution_string(&self) -> Option<String> {
         self.render_resolution.map(|(w, h)| format!("{w}x{h}"))
     }
@@ -1553,7 +1553,7 @@ impl OptiScalerDirReader {
 }
 
 /// Applies parsed OptiScaler state to a newly captured `ImageEntry` (auto-labeling with collision
-/// disambiguation and populating `Edit comparison details`). Leaves the entry unchanged if no
+/// disambiguation and populating `Comparison details`). Leaves the entry unchanged if no
 /// upscaler information was found.
 pub fn apply_optiscaler_to_entry(
     entry: &mut ImageEntry,
