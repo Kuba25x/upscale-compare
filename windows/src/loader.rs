@@ -1,11 +1,11 @@
+use crate::embedded_metadata::{extract_metadata_from_path, EmbeddedSessionMetadata};
 use crate::hdr::{
     bt2020_to_rec709, display_p3_to_rec709, f16_to_f32, hlg_to_nits_rgb, linear_sdr_to_srgb_u8,
     pq_to_nits, sanitize_f32, scrgb_to_srgb_u8, srgb_f32_to_u8, srgb_to_linear,
     tonemap_hdr_linear_to_srgb_u8, unpremultiply_rgb, SDR_REFERENCE_WHITE_NITS,
 };
 use crate::model::{
-    default_label_from_name, ImageEntry, ImageFormatKind, ImageMetadata, MAX_DIMENSION,
-    MAX_FILE_BYTES, MAX_PIXELS,
+    default_label_from_name, ImageEntry, ImageFormatKind, MAX_DIMENSION, MAX_FILE_BYTES, MAX_PIXELS,
 };
 use image::{ImageFormat, ImageReader};
 use std::io::Read;
@@ -58,6 +58,9 @@ pub struct DecodedImage {
     pub entry: ImageEntry,
     pub rgba: Vec<u8>,
     pub thumbnail: ThumbnailData,
+    /// Optional session-level `Game title` / `GPU / hardware` read from embedded Upscale Compare
+    /// image metadata on fresh loads (`preserved == None`).
+    pub embedded_session_meta: Option<EmbeddedSessionMetadata>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,43 +265,60 @@ pub fn decode_image_from_path(
 
     let thumbnail = build_thumbnail(&rgba, dec_w, dec_h, 120, 72);
 
-    let entry = if let Some(prev) = preserved {
+    let (entry, embedded_session_meta) = if let Some(prev) = preserved {
         let id = if prev.id.trim().is_empty() {
             generate_image_id()
         } else {
             advance_image_id_past(&prev.id);
             prev.id.clone()
         };
-        ImageEntry {
-            id,
-            path: path.to_path_buf(),
-            name: file_name,
-            label: prev.label.clone(),
-            width: dec_w,
-            height: dec_h,
-            file_size,
-            format,
-            metadata: prev.metadata.clone(),
-        }
+        (
+            ImageEntry {
+                id,
+                path: path.to_path_buf(),
+                name: file_name,
+                label: prev.label.clone(),
+                width: dec_w,
+                height: dec_h,
+                file_size,
+                format,
+                metadata: prev.metadata.clone(),
+            },
+            None,
+        )
     } else {
-        let label = default_label_from_name(&file_name);
-        ImageEntry {
-            id: generate_image_id(),
-            path: path.to_path_buf(),
-            name: file_name,
-            label,
-            width: dec_w,
-            height: dec_h,
-            file_size,
-            format,
-            metadata: ImageMetadata::default(),
-        }
+        let embedded = extract_metadata_from_path(path, format);
+        let label = embedded
+            .as_ref()
+            .filter(|m| !m.label.is_empty())
+            .map(|m| m.label.clone())
+            .unwrap_or_else(|| default_label_from_name(&file_name));
+        let metadata = embedded
+            .as_ref()
+            .map(|m| m.to_image_metadata())
+            .unwrap_or_default();
+        let session_meta = embedded.as_ref().and_then(|m| m.to_session_metadata());
+        (
+            ImageEntry {
+                id: generate_image_id(),
+                path: path.to_path_buf(),
+                name: file_name,
+                label,
+                width: dec_w,
+                height: dec_h,
+                file_size,
+                format,
+                metadata,
+            },
+            session_meta,
+        )
     };
 
     Ok(DecodedImage {
         entry,
         rgba,
         thumbnail,
+        embedded_session_meta,
     })
 }
 
