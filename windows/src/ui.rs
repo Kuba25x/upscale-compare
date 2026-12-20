@@ -6176,17 +6176,47 @@ impl UpscaleCompareApp {
         let key_color = Color32::from_rgb(0xc9, 0xd5, 0xbf);
         let bullet_color = Color32::from_rgb(0xb3, 0xb9, 0xc6);
 
+        ui.set_width(inner_w);
+        ui.set_max_width(inner_w);
+
+        let bullet_gutter = 14.0;
+        let bullet_text_w = (inner_w - bullet_gutter).max(80.0);
         let draw_bullet = |ui: &mut Ui, text: &str| {
-            ui.horizontal_top(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(RichText::new("•").font(font_regular(11.5)).color(ACCENT));
-                ui.label(
-                    RichText::new(text)
-                        .font(font_regular(11.5))
-                        .color(bullet_color),
-                );
-            });
-            ui.add_space(4.0);
+            ui.allocate_ui_with_layout(
+                Vec2::new(inner_w, 0.0),
+                Layout::left_to_right(Align::Min),
+                |ui| {
+                    ui.set_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.spacing_mut().item_spacing.x = 0.0;
+                    let (dot_rect, _) =
+                        ui.allocate_exact_size(Vec2::new(bullet_gutter, 16.0), Sense::hover());
+                    ui.painter().text(
+                        Pos2::new(dot_rect.left() + 3.0, dot_rect.top() + 8.0),
+                        egui::Align2::CENTER_CENTER,
+                        "•",
+                        font_regular(11.5),
+                        ACCENT,
+                    );
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(bullet_text_w, 0.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            ui.set_width(bullet_text_w);
+                            ui.set_max_width(bullet_text_w);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(text)
+                                        .font(font_regular(11.5))
+                                        .color(bullet_color),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                },
+            );
+            ui.add_space(5.0);
         };
 
         // 1. How Watch Folder works
@@ -6217,16 +6247,19 @@ impl UpscaleCompareApp {
                 .color(TEXT_MODAL),
         );
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "Select the game folder containing OptiScaler.ini (you can pick it before launching the game). Upscale Compare automatically reads the newest OptiScaler*.log (works with both SingleFile=true and SingleFile=false). Enable file logging under [Log]:",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Select the game folder containing OptiScaler.ini (you can pick it before launching the game). Upscale Compare automatically reads the newest OptiScaler*.log (works with both SingleFile=true and SingleFile=false). Enable file logging under [Log]:",
+                )
+                .font(font_regular(11.5))
+                .color(body_color),
             )
-            .font(font_regular(11.5))
-            .color(body_color),
+            .wrap(),
         );
         ui.add_space(8.0);
 
-        let card_w = (inner_w - 24.0).max(120.0);
+        let card_w = (inner_w - 26.0).max(120.0); // 12px padding + 1px border per side
 
         // LogLevel=2 card
         Frame::new()
@@ -6236,24 +6269,34 @@ impl UpscaleCompareApp {
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(card_w);
-                ui.label(
-                    RichText::new("LogToFile=true · LogLevel=2 (Info)")
-                        .font(font_mono(11.0))
-                        .color(key_color),
-                );
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new("Recommended for tiny logs")
-                        .font(font_semibold(11.5))
-                        .color(TEXT_MODAL),
-                );
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(
-                        "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, and GPU (when not entered manually). Falls back to saved DLSS preset overrides in OptiScaler.ini after clicking Save Settings/INI. Clears metadata only on explicit feature release/destroy.",
+                ui.set_max_width(card_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("LogToFile=true · LogLevel=2 (Info)")
+                            .font(font_mono(11.0))
+                            .color(key_color),
                     )
-                    .font(font_regular(11.0))
-                    .color(body_color),
+                    .wrap(),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Recommended for tiny logs")
+                            .font(font_semibold(11.5))
+                            .color(TEXT_MODAL),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, and GPU (when not entered manually). Falls back to saved DLSS preset overrides in OptiScaler.ini after clicking Save Settings/INI. Clears metadata only on explicit feature release/destroy.",
+                        )
+                        .font(font_regular(11.0))
+                        .color(body_color),
+                    )
+                    .wrap(),
                 );
             });
 
@@ -6267,24 +6310,36 @@ impl UpscaleCompareApp {
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
                 ui.set_width(card_w);
-                ui.label(
-                    RichText::new("LogToFile=true · LogLevel=1 (Debug) · LogAsync=true (optional)")
+                ui.set_max_width(card_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "LogToFile=true · LogLevel=1 (Debug) · LogAsync=true (optional)",
+                        )
                         .font(font_mono(11.0))
                         .color(key_color),
-                );
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new("Best accuracy — full live telemetry")
-                        .font(font_semibold(11.5))
-                        .color(TEXT_MODAL),
-                );
-                ui.add_space(3.0);
-                ui.label(
-                    RichText::new(
-                        "Adds live game-default, NVIDIA App, and unsaved DLSS/DLSS RR preset letters (A–O), dynamic resolution (DRS) updates, and inactive-upscaler detection when per-frame evaluations stop. Debug logs can grow to tens of MB during gameplay, though Upscale Compare reads them incrementally.",
                     )
-                    .font(font_regular(11.0))
-                    .color(body_color),
+                    .wrap(),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new("Best accuracy — full live telemetry")
+                            .font(font_semibold(11.5))
+                            .color(TEXT_MODAL),
+                    )
+                    .wrap(),
+                );
+                ui.add_space(3.0);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Adds live game-default, NVIDIA App, and unsaved DLSS/DLSS RR preset letters (A–O), dynamic resolution (DRS) updates, and inactive-upscaler detection when per-frame evaluations stop. Debug logs can grow to tens of MB during gameplay, though Upscale Compare reads them incrementally.",
+                        )
+                        .font(font_regular(11.0))
+                        .color(body_color),
+                    )
+                    .wrap(),
                 );
             });
 

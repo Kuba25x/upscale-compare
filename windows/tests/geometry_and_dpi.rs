@@ -670,6 +670,82 @@ fn modal_card_hugs_tall_content_without_400px_clipping_and_has_no_cross_modal_bl
 }
 
 #[test]
+fn watch_folder_guide_long_text_wraps_without_expanding_modal_width() {
+    use eframe::egui::{self, Align, Layout, Pos2, Rect, Sense, Vec2};
+    use upscale_compare::ui::{
+        configure_fonts, show_modal_card_with_sections, ModalCardResponse, ModalSection,
+    };
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+
+    let viewport = Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0));
+    let long_text = "Unhooked in-game upscalers (such as statically linked FSR 2/3 without Pattern Matching enabled in OptiScaler) are not seen by OptiScaler. With LogLevel=1, Watch folder detects stopped frame evaluations (~2.5 s) and falls back to the plain filename with empty per-image details. With LogLevel=2, a silent switch where the game keeps the old handle alive writes no log line, so stale labels can remain until the feature is released or switched.";
+
+    let mut last: Option<ModalCardResponse> = None;
+    for _ in 0..4 {
+        let mut raw = egui::RawInput::default();
+        raw.screen_rect = Some(viewport);
+        let mut resp_slot = None;
+        let _ = ctx.run(raw, |ctx| {
+            resp_slot = Some(show_modal_card_with_sections(
+                ctx,
+                "watch_folder_guide_wrap_test",
+                "Watch folder setup guide",
+                false,
+                true,
+                false,
+                None,
+                |section, ui, inner_w| {
+                    if section == ModalSection::Body {
+                        ui.set_width(inner_w);
+                        ui.set_max_width(inner_w);
+                        let gutter = 14.0;
+                        let text_w = (inner_w - gutter).max(80.0);
+                        ui.allocate_ui_with_layout(
+                            Vec2::new(inner_w, 0.0),
+                            Layout::left_to_right(Align::Min),
+                            |ui| {
+                                ui.set_width(inner_w);
+                                ui.set_max_width(inner_w);
+                                ui.spacing_mut().item_spacing.x = 0.0;
+                                let _ =
+                                    ui.allocate_exact_size(Vec2::new(gutter, 16.0), Sense::hover());
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(text_w, 0.0),
+                                    Layout::top_down(Align::LEFT),
+                                    |ui| {
+                                        ui.set_width(text_w);
+                                        ui.set_max_width(text_w);
+                                        ui.add(egui::Label::new(long_text).wrap());
+                                    },
+                                );
+                            },
+                        );
+                    }
+                },
+            ));
+        });
+        last = resp_slot;
+    }
+
+    let modal = last.expect("expected modal response");
+    assert!(
+        (modal.rect.width() - 520.0).abs() <= 2.0,
+        "modal expanded beyond 520px: width={}",
+        modal.rect.width()
+    );
+    assert!(
+        (modal.rect.center().x - viewport.center().x).abs() <= 2.0,
+        "modal not horizontally centered: center_x={}, viewport_center_x={}",
+        modal.rect.center().x,
+        viewport.center().x
+    );
+    assert!(modal.rect.left() >= viewport.left() + 16.0);
+    assert!(modal.rect.right() <= viewport.right() - 16.0);
+}
+
+#[test]
 fn modal_card_expands_dynamically_and_clamps_to_viewport_max_height() {
     use eframe::egui::{self, Pos2, Rect, Vec2};
     use upscale_compare::ui::{configure_fonts, show_modal_card, ModalCardResponse};
