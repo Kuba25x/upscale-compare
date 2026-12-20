@@ -138,24 +138,28 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
     e0.label = "Native 4K Reference".to_string();
     e0.metadata = ImageMetadata {
         technology: "Native".to_string(),
+        input: String::new(),
         preset: "TAA".to_string(),
         rendering_resolution: "3840x2160".to_string(),
     };
     e1.label = "DLSS 4 Performance".to_string();
     e1.metadata = ImageMetadata {
         technology: "DLSS 4".to_string(),
+        input: "DLSS".to_string(),
         preset: "Performance".to_string(),
         rendering_resolution: "1920x1080".to_string(),
     };
     e2.label = "5k downscaled fsr3 aa".to_string();
     e2.metadata = ImageMetadata {
         technology: "FSR 3.1".to_string(),
+        input: "DLSS".to_string(),
         preset: "Native AA".to_string(),
         rendering_resolution: "5120x2880".to_string(),
     };
     e3.label = "XeSS Ultra Quality".to_string();
     e3.metadata = ImageMetadata {
         technology: "XeSS 2".to_string(),
+        input: "DLSS".to_string(),
         preset: "Ultra Quality".to_string(),
         rendering_resolution: "2954x1662".to_string(),
     };
@@ -222,12 +226,25 @@ fn export_import_round_trip_preserves_full_multi_pane_state_and_original_bytes()
     assert_eq!(restored.images[1].label, "DLSS 4 Performance");
     assert_eq!(restored.images[2].label, "5k downscaled fsr3 aa");
     assert_eq!(restored.images[3].label, "XeSS Ultra Quality");
+    assert_eq!(restored.images[0].metadata.input, "");
+    assert_eq!(restored.images[1].metadata.input, "DLSS");
     assert_eq!(restored.images[2].metadata.technology, "FSR 3.1");
+    assert_eq!(restored.images[2].metadata.input, "DLSS");
     assert_eq!(restored.images[2].metadata.preset, "Native AA");
     assert_eq!(
         restored.images[2].metadata.rendering_resolution,
         "5120x2880"
     );
+
+    // Backwards-compatible v1 JSON omitting `details.input` still loads cleanly with empty input.
+    let legacy_json = json_text
+        .replace("\"input\": \"DLSS\",", "")
+        .replace("\"input\": \"\",", "");
+    let legacy_path = dir.join("legacy-v1-without-input.json");
+    std::fs::write(&legacy_path, &legacy_json).unwrap();
+    let legacy_loaded = load_comparison_file(&legacy_path).expect("load legacy v1 JSON");
+    assert_eq!(legacy_loaded.images[2].details.technology, "FSR 3.1");
+    assert_eq!(legacy_loaded.images[2].details.input, "");
 
     // Exact comparison-level details.
     assert_eq!(restored.metadata, original.metadata);

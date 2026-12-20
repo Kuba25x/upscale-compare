@@ -1668,6 +1668,7 @@ fn saving_comparison_details_from_display_order_preserves_manage_order_and_activ
                 img.id.clone(),
                 ImageMetadata {
                     technology: format!("Tech {}", img.id),
+                    input: format!("Input {}", img.id),
                     preset: format!("Preset {slot_tag}"),
                     rendering_resolution: format!("{}x{}", 1000 + entry.image_index, 600),
                 },
@@ -1695,6 +1696,7 @@ fn saving_comparison_details_from_display_order_preserves_manage_order_and_activ
 
     // Every underlying image record receives its exact edited metadata.
     assert_eq!(state.images[4].metadata.technology, "Tech img_4");
+    assert_eq!(state.images[4].metadata.input, "Input img_4");
     assert_eq!(state.images[4].metadata.preset, "Preset slot-0");
     assert_eq!(state.images[4].metadata.rendering_resolution, "1004x600");
 

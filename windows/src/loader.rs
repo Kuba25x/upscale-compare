@@ -64,6 +64,7 @@ pub struct DecodedImage {
 pub enum LoadAction {
     ReplaceAll,
     Add,
+    WatchAdd,
     ReplaceOne(usize),
     RestoreSession(Vec<ImageEntry>),
     ImportComparison(Vec<ImageEntry>),

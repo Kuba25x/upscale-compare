@@ -43,6 +43,7 @@ pub enum Icon {
     Keyboard,
     Close,
     Github,
+    Eye,
 }
 
 /// Draws an icon using the exact Lucide v0.468.0 24x24 SVG path geometry with
@@ -539,6 +540,36 @@ pub fn draw_icon_with_stroke(
                 8,
             );
             draw_open(&tail);
+        }
+        Icon::Eye => {
+            // Lucide `eye`: symmetric upper and lower curves + center pupil circle (r=3 at 12,12)
+            let mut top = Vec::with_capacity(14);
+            top.push(pt(2.0, 12.0));
+            push_cubic(
+                &mut top,
+                pt,
+                (2.0, 12.0),
+                (5.5, 5.2),
+                (18.5, 5.2),
+                (22.0, 12.0),
+                12,
+            );
+            draw_open(&top);
+
+            let mut bottom = Vec::with_capacity(14);
+            bottom.push(pt(2.0, 12.0));
+            push_cubic(
+                &mut bottom,
+                pt,
+                (2.0, 12.0),
+                (5.5, 18.8),
+                (18.5, 18.8),
+                (22.0, 12.0),
+                12,
+            );
+            draw_open(&bottom);
+
+            painter.circle_stroke(pt(12.0, 12.0), 3.0 * scale, stroke);
         }
     }
 }
