@@ -58,7 +58,7 @@ Compare bilinear and Lanczos upscaling on a photograph of the Galactic Center.
 | Image bounds            | 36 million pixels; 16,384 pixels per side              | 64 million pixels; 16,384 pixels per side                       | Same pixel/dimension bounds                           |
 | Public Share Comparison | Unavailable                                            | Unavailable                                                     | Unavailable                                           |
 
-All three versions accept one to ten images and share the comparison geometry.
+Web/PWA and Android accept one to ten images; the native Windows app accepts up to twenty images (with up to ten simultaneous Side-by-Side panes). All three versions share the same comparison geometry.
 A file passing the Android size ceiling is not guaranteed to decode successfully.
 4K/8K memory use depends on the device and WebView.
 
@@ -102,11 +102,11 @@ Requires **64-bit Windows 10 or Windows 11**. Pure native Rust executable with n
 browser engine, no WebView/WebView2, and no installation step.
 
 1. Open [**Upscale Compare for Windows v1.4.0**](https://github.com/Kuba25x/upscale-compare/releases/tag/windows-v1.4.0) (or browse [all Windows releases](https://github.com/Kuba25x/upscale-compare/releases?q=Windows)) and download `upscale-compare.exe` under **Assets**.
-2. Run `upscale-compare.exe` and open up to ten PNG, JPEG, static WebP, BMP,
-   AVIF, JXL or JXR screenshots via the file picker, drag-and-drop, or
-   command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
-   10/12-bit PQ/HLG AVIF and JXL) are automatically tone-mapped to SDR for
-   consistent comparison on standard displays.
+2. Run `upscale-compare.exe` and open up to twenty PNG, JPEG, static WebP, BMP,
+   TIFF, AVIF, HEIC/HEIF, JXL or JXR screenshots via the file picker, drag-and-drop,
+   or command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
+   10/12-bit PQ/HLG AVIF, HEIC/HEIF, and JXL) are automatically tone-mapped to SDR
+   for consistent comparison on standard displays.
 
 **Windows SmartScreen:** Because this is a free open-source project built via
 public GitHub Actions without a paid code-signing certificate, Windows SmartScreen

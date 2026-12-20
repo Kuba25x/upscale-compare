@@ -156,8 +156,8 @@ struct GpuTile {
     bind_group: wgpu::BindGroup,
 }
 
-/// Resident GPU texture budget (1 GiB): comfortably keeps all 10 × 4K screenshots (~316 MiB)
-/// or 10 × 1440p screenshots (~141 MiB) permanently resident in VRAM for zero-hitch 180 Hz
+/// Resident GPU texture budget (1 GiB): comfortably keeps up to 20 × 4K screenshots (~633 MiB)
+/// or 20 × 1440p screenshots (~281 MiB) permanently resident in VRAM for zero-hitch 180 Hz
 /// switching, while evicting inactive LRU textures if a session loads extreme 8K/64 MP images.
 pub const GPU_TEXTURE_BUDGET_BYTES: u64 = 1024 * 1024 * 1024;
 

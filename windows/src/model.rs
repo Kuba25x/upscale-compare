@@ -1,10 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-pub const MAX_IMAGES: usize = 10;
+pub const MAX_IMAGES: usize = 20;
 pub const MIN_SIDE_PANES: usize = 2;
-pub const MAX_SIDE_PANES: usize = MAX_IMAGES;
-pub const SLOT_LABELS: [&str; MAX_IMAGES] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
+pub const MAX_SIDE_PANES: usize = 10;
+pub const SLOT_LABELS: [&str; MAX_SIDE_PANES] = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"];
 pub const MAX_DIMENSION: u32 = 16_384;
 pub const MAX_PIXELS: u64 = 64_000_000;
 pub const MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;

@@ -1269,3 +1269,64 @@ fn live_watcher_clears_stale_metadata_when_loglevel1_evaluate_stops_silently_and
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn watch_folder_intakes_up_to_20_screenshots_and_caps_side_by_side_at_10_panes() {
+    use upscale_compare::model::{CompareMode, MAX_IMAGES, MAX_SIDE_PANES};
+
+    let tmp_dir = unique_temp_dir("watch-20-limit");
+    let mut cfg = WatchConfig::new(tmp_dir.clone(), None);
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    // Write 12 screenshots after watching starts into a session that already has 9 images
+    // (total 21): images 10..=20 must be added cleanly, and image 21 must hit the 20-image cap.
+    let mut comp_state = ComparisonState::default();
+    let seed: Vec<ImageEntry> = (1..=9)
+        .map(|i| ImageEntry {
+            id: format!("seed-{i}"),
+            path: tmp_dir.join(format!("seed_{i}.png")),
+            name: format!("seed_{i}.png"),
+            label: format!("Seed {i}"),
+            width: 8,
+            height: 8,
+            file_size: 128,
+            format: ImageFormatKind::Png,
+            metadata: ImageMetadata::default(),
+        })
+        .collect();
+    comp_state.replace_all(seed).unwrap();
+
+    for i in 10..=21u8 {
+        let p = tmp_dir.join(format!("cap_{i:02}.png"));
+        std::fs::write(&p, make_tiny_png(i * 10, 120, 200)).unwrap();
+    }
+
+    let mut received = 0usize;
+    let mut rejected = 0usize;
+    while received < 12 {
+        match wait_for_event(&watcher, Duration::from_secs(3)) {
+            WatchEvent::NewScreenshot { path, .. } => {
+                received += 1;
+                let decoded = decode_image_from_path(&path, None).unwrap();
+                if comp_state.add_images(vec![decoded.entry]).is_err() {
+                    rejected += 1;
+                }
+            }
+            WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+        }
+    }
+
+    assert_eq!(comp_state.images.len(), MAX_IMAGES);
+    assert_eq!(MAX_IMAGES, 20);
+    assert_eq!(rejected, 1);
+
+    comp_state.set_mode(CompareMode::Side);
+    comp_state.set_side_panes(20);
+    assert_eq!(comp_state.max_side_panes(), MAX_SIDE_PANES);
+    assert_eq!(comp_state.active_pane_count(), 10);
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

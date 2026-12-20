@@ -1921,8 +1921,8 @@ pub fn build_thumbnail(
 }
 
 /// Spawns a single persistent background worker thread for non-blocking image decoding.
-/// Decoded images stream back through a bounded channel (`cap = 2`) so loading up to 10 large
-/// screenshots never accumulates 10 uncompressed full-resolution RGBA buffers in CPU RAM at once.
+/// Decoded images stream back through a bounded channel (`cap = 2`) so loading up to 20 large
+/// screenshots never accumulates 20 uncompressed full-resolution RGBA buffers in CPU RAM at once.
 pub struct BackgroundLoader {
     tx: Sender<LoadRequest>,
     rx: Receiver<LoadEvent>,

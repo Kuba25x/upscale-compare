@@ -13,7 +13,7 @@ Keep this file concise and invariant-focused — do **not** use it as a per-PR c
 ## Core Product & UX Invariants
 
 - **Pixel fidelity**: Never alter, re-encode, or copy original image bytes. `100%` zoom must map 1 source pixel to exactly 1 physical screen pixel. Preserve aspect ratios and switch images/geometry atomically (no intermediate stretched frames).
-- **Session & single-image flow**: Support `1–10` images per session across all platforms. In single-image view, keep 2-image controls visible but `disabled`, and show `+ Add image` in Slot B. Show the `Image size mismatch` dialog at most once per session.
+- **Session & single-image flow**: Support `1–10` images per session on Web/PWA and Android, and `1–20` images per session on Windows Rust (with simultaneous Side-by-Side panes capped at `10`). In single-image view, keep 2-image controls visible but `disabled`, and show `+ Add image` in Slot B. Show the `Image size mismatch` dialog at most once per session.
 - **Multi-pane Side-by-Side**: Single-row `2–10` panes (`PANES` selector when 3+ images are loaded, automatic slot-swap preventing duplicate active panes, bottom bar omitting `Swap` for 3+ panes) is for **Windows Rust and Desktop WWW/PWA only**. Mobile WWW/PWA and Android APK remain 2-pane.
 - **Zoom presets**: The `600%` zoom preset is **mobile WWW/PWA and Android APK only** — never add it to Desktop WWW/PWA or Windows Rust.
 - **Modals & dropdowns**: Keep modal headers/footers pinned with dark, rounded, overflow-only custom scrollbars. Do not impose artificial fixed `max-height` caps on `A`–`J` image-selector dropdowns (bound only by available viewport space), and isolate mouse-wheel scrolling over dropdowns from stage zoom.

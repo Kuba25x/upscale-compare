@@ -27,15 +27,15 @@ fn make_entry(id: &str, name: &str, width: u32, height: u32) -> ImageEntry {
 }
 
 #[test]
-fn state_enforces_1_to_10_images_and_preserves_surviving_selection() {
+fn state_enforces_1_to_20_images_and_preserves_surviving_selection() {
     let mut state = ComparisonState::default();
     assert!(state.replace_all(vec![]).is_err());
 
-    // Starting with 11 images is rejected cleanly.
-    let eleven: Vec<ImageEntry> = (1..=11)
+    // Starting with 21 images is rejected cleanly.
+    let twenty_one: Vec<ImageEntry> = (1..=21)
         .map(|i| make_entry(&i.to_string(), &format!("shot_{i}.png"), 1920, 1080))
         .collect();
-    assert!(state.replace_all(eleven).is_err());
+    assert!(state.replace_all(twenty_one).is_err());
     assert!(state.images.is_empty());
 
     // Starting with a single image succeeds in 1-image mode.
@@ -62,28 +62,35 @@ fn state_enforces_1_to_10_images_and_preserves_surviving_selection() {
     assert_eq!(state.config.view.zoom, None);
     assert_eq!(state.config.view.center, Point::new(1920.0, 1080.0));
 
-    // Adding images up to 10 succeeds.
-    let more: Vec<ImageEntry> = (4..=10)
+    // Adding images up to 20 succeeds.
+    let more: Vec<ImageEntry> = (4..=20)
         .map(|i| make_entry(&i.to_string(), &format!("shot_{i}.png"), 3840, 2160))
         .collect();
     state.add_images(more).unwrap();
-    assert_eq!(state.images.len(), 10);
+    assert_eq!(state.images.len(), 20);
 
-    // Attempting to exceed 10 images returns clear feedback without mutating the current session.
+    // Side-by-Side remains capped at 10 simultaneous panes (A..J) even with 20 loaded images.
+    state.set_mode(CompareMode::Side);
+    assert_eq!(state.max_side_panes(), 10);
+    state.set_side_panes(20);
+    assert_eq!(state.active_pane_count(), 10);
+    state.set_mode(CompareMode::Split);
+
+    // Attempting to exceed 20 images returns clear feedback without mutating the current session.
     let err = state
-        .add_images(vec![make_entry("11", "extra.png", 3840, 2160)])
+        .add_images(vec![make_entry("21", "extra.png", 3840, 2160)])
         .unwrap_err();
-    assert!(err.contains("10"), "unexpected limit error: {err}");
-    assert_eq!(state.images.len(), 10);
+    assert!(err.contains("20"), "unexpected limit error: {err}");
+    assert_eq!(state.images.len(), 20);
     assert_eq!(state.config.selected, [0, 1]);
 
-    // Select slot B = index 9 ("shot_10"), then remove index 0 ("dlss"):
-    // Slot B should stay on "shot_10" (now index 8), and slot A fills with first free (0).
-    state.select_slot(1, 9);
-    assert_eq!(state.config.selected, [0, 9]);
+    // Select slot B = index 19 ("shot_20"), then remove index 0 ("dlss"):
+    // Slot B should stay on "shot_20" (now index 18), and slot A fills with first free (0).
+    state.select_slot(1, 19);
+    assert_eq!(state.config.selected, [0, 19]);
     state.remove_image(0);
-    assert_eq!(state.images.len(), 9);
-    assert_eq!(state.images[state.config.selected[1]].id, "10");
+    assert_eq!(state.images.len(), 19);
+    assert_eq!(state.images[state.config.selected[1]].id, "20");
     assert_ne!(state.config.selected[0], state.config.selected[1]);
 }
 
@@ -222,9 +229,9 @@ fn alignment_mismatch_prompts_once_per_session_and_resets_only_on_new_session() 
 }
 
 #[test]
-fn session_round_trip_supports_1_image_and_10_images() {
+fn session_round_trip_supports_1_image_and_20_images() {
     let tmp_dir =
-        std::env::temp_dir().join(format!("upscale-compare-1to10-{}", std::process::id()));
+        std::env::temp_dir().join(format!("upscale-compare-1to20-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp_dir);
     let session_file = tmp_dir.join("session.json");
 
@@ -246,23 +253,28 @@ fn session_round_trip_supports_1_image_and_10_images() {
     assert_eq!(restored_single.config.selected, [0, 0]);
     assert_eq!(restored_single.config.view.zoom, Some(2.0));
 
-    // 10-image session persists and restores cleanly.
-    let mut ten = ComparisonState::default();
-    let entries: Vec<ImageEntry> = (1..=10)
+    // 20-image session persists and restores cleanly, including slots pointing past index 10.
+    let mut twenty = ComparisonState::default();
+    let entries: Vec<ImageEntry> = (1..=20)
         .map(|i| make_entry(&format!("img_{i}"), &format!("frame_{i}.png"), 2560, 1440))
         .collect();
-    ten.replace_all(entries).unwrap();
-    ten.select_slot(1, 9);
-    let saved_ten = SavedSession::new(
-        ten.images.clone(),
-        ten.config.clone(),
-        ten.metadata.clone(),
-        ten.alignment_choices.clone(),
+    twenty.replace_all(entries).unwrap();
+    twenty.set_mode(CompareMode::Side);
+    twenty.set_side_panes(10);
+    twenty.select_slot(1, 19);
+    twenty.select_slot(9, 15);
+    let saved_twenty = SavedSession::new(
+        twenty.images.clone(),
+        twenty.config.clone(),
+        twenty.metadata.clone(),
+        twenty.alignment_choices.clone(),
     );
-    save_session_to(&session_file, &saved_ten).unwrap();
-    let restored_ten = load_session_from(&session_file).unwrap().unwrap();
-    assert_eq!(restored_ten.images.len(), 10);
-    assert_eq!(restored_ten.config.selected, [0, 9]);
+    save_session_to(&session_file, &saved_twenty).unwrap();
+    let restored_twenty = load_session_from(&session_file).unwrap().unwrap();
+    assert_eq!(restored_twenty.images.len(), 20);
+    assert_eq!(restored_twenty.config.selected, [0, 19]);
+    assert_eq!(restored_twenty.config.side_panes, 10);
+    assert_eq!(restored_twenty.config.extra_selected.last(), Some(&15));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
