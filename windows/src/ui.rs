@@ -2,6 +2,10 @@ use crate::comparison_file::{
     default_export_filename, format_import_all_failed_message, format_partial_import_warning,
     is_comparison_json_path, load_comparison_file, save_comparison_file, ComparisonFile,
 };
+use crate::embedded_metadata::{
+    export_screenshots_to_folder, format_supports_lossless_metadata,
+    maybe_populate_session_metadata, EmbeddedSessionMetadata, ScreenshotExportReport,
+};
 use crate::geometry::{
     interpolate_divider, panel_size_for_panes, physical_image_transform, scale_for,
     side_pane_bounds_x, side_pane_index_at_x,
@@ -643,6 +647,7 @@ pub fn hero_button_colors(enabled: bool, hovered: bool) -> (Color32, Color32) {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ActiveModal {
     ManageImages,
+    Export,
     WatchFolder,
     WatchFolderGuide,
     AlignmentMismatch(AlignmentMode),
@@ -656,6 +661,7 @@ impl ActiveModal {
     fn key(&self) -> &'static str {
         match self {
             ActiveModal::ManageImages => "manage_images",
+            ActiveModal::Export => "export",
             ActiveModal::WatchFolder => "watch_folder",
             ActiveModal::WatchFolderGuide => "watch_folder_guide",
             ActiveModal::AlignmentMismatch(_) => "alignment_mismatch",
@@ -669,6 +675,7 @@ impl ActiveModal {
     fn title(&self) -> &'static str {
         match self {
             ActiveModal::ManageImages => "Your images",
+            ActiveModal::Export => "Export",
             ActiveModal::WatchFolder => "Watch folder",
             ActiveModal::WatchFolderGuide => "Watch folder setup guide",
             ActiveModal::AlignmentMismatch(_) => "Image size mismatch",
@@ -709,6 +716,10 @@ struct MetadataDraft {
     error: String,
 }
 
+struct ExportDraft {
+    selected_ids: HashSet<String>,
+}
+
 enum PickerResult {
     LoadImages {
         action: LoadAction,
@@ -716,6 +727,9 @@ enum PickerResult {
     },
     ExportComparison {
         result: Result<Option<PathBuf>, String>,
+    },
+    ExportScreenshots {
+        result: Result<Option<ScreenshotExportReport>, String>,
     },
     ImportComparison {
         path: Option<PathBuf>,
@@ -747,6 +761,7 @@ pub struct UpscaleCompareApp {
     next_batch_id: u64,
     active_batch_id: Option<u64>,
     staged_entries: Vec<ImageEntry>,
+    staged_embedded_session_meta: Vec<EmbeddedSessionMetadata>,
     staged_import_failures: Vec<(PathBuf, String)>,
     reloading_texture_ids: HashSet<String>,
     thumbnails: HashMap<String, TextureHandle>,
@@ -762,6 +777,7 @@ pub struct UpscaleCompareApp {
     backdrop_font_gen: u64,
     last_ppp: f32,
     metadata_draft: Option<MetadataDraft>,
+    export_draft: Option<ExportDraft>,
     inline_rename: Option<InlineRename>,
     open_slot_menu: Option<usize>,
     slot_menu_just_opened: bool,
@@ -815,6 +831,7 @@ impl UpscaleCompareApp {
             next_batch_id: 1,
             active_batch_id: None,
             staged_entries: Vec::new(),
+            staged_embedded_session_meta: Vec::new(),
             staged_import_failures: Vec::new(),
             reloading_texture_ids: HashSet::new(),
             thumbnails: HashMap::new(),
@@ -830,6 +847,7 @@ impl UpscaleCompareApp {
             backdrop_font_gen: 1,
             last_ppp: cc.egui_ctx.pixels_per_point(),
             metadata_draft: None,
+            export_draft: None,
             inline_rename: None,
             open_slot_menu: None,
             slot_menu_just_opened: false,
@@ -892,6 +910,7 @@ impl UpscaleCompareApp {
         let batch_id = self.alloc_batch_id();
         self.active_batch_id = Some(batch_id);
         self.staged_entries.clear();
+        self.staged_embedded_session_meta.clear();
         self.staged_import_failures.clear();
         self.loading = true;
         self.loader.submit(LoadRequest {
@@ -986,6 +1005,59 @@ impl UpscaleCompareApp {
                     None => Ok(None),
                 };
                 let _ = tx.send(PickerResult::ExportComparison { result });
+                ctx_clone.request_repaint();
+            })
+            .ok();
+    }
+
+    fn open_export_modal(&mut self) {
+        if self.loading || self.picker_open || !self.state.has_images() {
+            return;
+        }
+        if let Some(rename) = self.inline_rename.take() {
+            self.state.rename_image(rename.image_index, &rename.draft);
+            self.save_session_now();
+        }
+        self.open_slot_menu = None;
+        self.open_pane_menu = false;
+        self.last_pane_menu_rect = None;
+        let selected_ids: HashSet<String> =
+            self.state.images.iter().map(|img| img.id.clone()).collect();
+        self.export_draft = Some(ExportDraft { selected_ids });
+        self.modal = Some(ActiveModal::Export);
+    }
+
+    fn request_export_screenshots_dialog(&mut self, ctx: &egui::Context, entries: Vec<ImageEntry>) {
+        if self.loading || self.picker_open || entries.is_empty() {
+            return;
+        }
+        let comparison_meta = self.state.metadata.clone();
+        let initial_dir = entries
+            .first()
+            .and_then(|entry| entry.path.parent())
+            .filter(|dir| dir.exists())
+            .map(PathBuf::from);
+
+        self.picker_open = true;
+        let tx = self.picker_tx.clone();
+        let ctx_clone = ctx.clone();
+
+        std::thread::Builder::new()
+            .name("export-screenshots-picker".to_string())
+            .spawn(move || {
+                let mut dialog =
+                    rfd::FileDialog::new().set_title("Choose destination folder for screenshots");
+                if let Some(dir) = initial_dir {
+                    dialog = dialog.set_directory(dir);
+                }
+                let result = match dialog.pick_folder() {
+                    Some(dest_dir) => {
+                        export_screenshots_to_folder(&dest_dir, &entries, &comparison_meta)
+                            .map(Some)
+                    }
+                    None => Ok(None),
+                };
+                let _ = tx.send(PickerResult::ExportScreenshots { result });
                 ctx_clone.request_repaint();
             })
             .ok();
@@ -1373,9 +1445,28 @@ impl UpscaleCompareApp {
                             .file_name()
                             .and_then(|n| n.to_str())
                             .unwrap_or("comparison.json");
+                        if matches!(self.modal, Some(ActiveModal::Export)) {
+                            self.modal = None;
+                            self.export_draft = None;
+                        }
                         self.error_message = None;
                         self.notice_message =
                             Some((format!("Exported comparison to {name}"), Instant::now()));
+                    }
+                    Ok(None) => {}
+                    Err(err) => {
+                        self.error_message = Some(err);
+                        self.notice_message = None;
+                    }
+                },
+                PickerResult::ExportScreenshots { result } => match result {
+                    Ok(Some(report)) => {
+                        if matches!(self.modal, Some(ActiveModal::Export)) {
+                            self.modal = None;
+                            self.export_draft = None;
+                        }
+                        self.error_message = None;
+                        self.notice_message = Some((report.format_toast_message(), Instant::now()));
                     }
                     Ok(None) => {}
                     Err(err) => {
@@ -1433,6 +1524,9 @@ impl UpscaleCompareApp {
             match event {
                 LoadEvent::ImageDecoded { batch_id, image } => {
                     if self.active_batch_id == Some(batch_id) {
+                        if let Some(session_meta) = image.embedded_session_meta.clone() {
+                            self.staged_embedded_session_meta.push(session_meta);
+                        }
                         let entry = self.upload_single_decoded(ctx, image);
                         self.staged_entries.push(entry);
                         uploads_this_frame += 1;
@@ -1507,6 +1601,8 @@ impl UpscaleCompareApp {
                     self.watch_loading_active = false;
                     let entries = std::mem::take(&mut self.staged_entries);
                     let import_failures = std::mem::take(&mut self.staged_import_failures);
+                    let embedded_session_meta =
+                        std::mem::take(&mut self.staged_embedded_session_meta);
 
                     match result {
                         Err(err) => {
@@ -1571,6 +1667,7 @@ impl UpscaleCompareApp {
                                         self.open_pane_menu = false;
                                         self.last_pane_menu_rect = None;
                                         self.metadata_draft = None;
+                                        self.export_draft = None;
                                         self.modal = None;
                                         self.sync_gpu_cache();
                                         self.save_session_now();
@@ -1603,6 +1700,10 @@ impl UpscaleCompareApp {
                                     self.sync_gpu_cache();
                                     self.error_message = Some(err);
                                 } else {
+                                    maybe_populate_session_metadata(
+                                        &mut self.state.metadata,
+                                        &embedded_session_meta,
+                                    );
                                     self.inline_rename = None;
                                     self.open_slot_menu = None;
                                     self.open_pane_menu = false;
@@ -1616,6 +1717,10 @@ impl UpscaleCompareApp {
                                     self.sync_gpu_cache();
                                     self.error_message = Some(err);
                                 } else {
+                                    maybe_populate_session_metadata(
+                                        &mut self.state.metadata,
+                                        &embedded_session_meta,
+                                    );
                                     self.sync_gpu_cache();
                                     self.save_session_now();
                                 }
@@ -1642,6 +1747,10 @@ impl UpscaleCompareApp {
                                         self.sync_gpu_cache();
                                         self.notice_message = Some((err, Instant::now()));
                                     } else {
+                                        maybe_populate_session_metadata(
+                                            &mut self.state.metadata,
+                                            &embedded_session_meta,
+                                        );
                                         self.sync_gpu_cache();
                                         self.save_session_now();
                                         let count = self.state.images.len();
@@ -1665,6 +1774,10 @@ impl UpscaleCompareApp {
                                         self.sync_gpu_cache();
                                         self.error_message = Some(err);
                                     } else {
+                                        maybe_populate_session_metadata(
+                                            &mut self.state.metadata,
+                                            &embedded_session_meta,
+                                        );
                                         self.inline_rename = None;
                                         self.sync_gpu_cache();
                                         self.save_session_now();
@@ -1811,6 +1924,10 @@ impl UpscaleCompareApp {
                     }
                     ActiveModal::WatchFolderGuide => {
                         self.modal = Some(ActiveModal::WatchFolder);
+                    }
+                    ActiveModal::Export => {
+                        self.export_draft = None;
+                        self.modal = None;
                     }
                     _ => self.modal = None,
                 }
@@ -2076,10 +2193,10 @@ impl UpscaleCompareApp {
                         )
                     };
                     if export_resp
-                        .on_hover_text("Export comparison (.json)")
+                        .on_hover_text("Export comparison or screenshots")
                         .clicked()
                     {
-                        self.request_export_dialog(ctx);
+                        self.open_export_modal();
                     }
 
                     if paint_primary_icon_button(
@@ -4957,6 +5074,20 @@ impl UpscaleCompareApp {
                     ModalSection::Footer => self.render_watch_folder_guide_modal_footer(ui, w),
                 },
             ),
+            ActiveModal::Export => show_modal_card_with_sections(
+                ctx,
+                modal_key,
+                active_modal.title(),
+                active_modal.is_wide(),
+                !self.loading && !self.picker_open,
+                reset_scroll,
+                None,
+                |section, ui, w| match section {
+                    ModalSection::Top => {}
+                    ModalSection::Body => self.render_export_modal_body(ctx, ui, w),
+                    ModalSection::Footer => self.render_export_modal_footer(ctx, ui, w),
+                },
+            ),
         };
 
         if modal_resp.close_clicked || (backdrop_resp.clicked() && !modal_resp.hovered) {
@@ -4977,6 +5108,10 @@ impl UpscaleCompareApp {
                 }
                 Some(ActiveModal::WatchFolderGuide) => {
                     self.modal = Some(ActiveModal::WatchFolder);
+                }
+                Some(ActiveModal::Export) => {
+                    self.export_draft = None;
+                    self.modal = None;
                 }
                 _ => self.modal = None,
             }
@@ -6388,6 +6523,399 @@ impl UpscaleCompareApp {
                 }
             },
         );
+    }
+
+    fn render_export_modal_body(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
+        ui.set_width(inner_w);
+        ui.set_max_width(inner_w);
+
+        let busy = self.loading || self.picker_open;
+
+        // Ensure draft exists and stays pruned to currently loaded images.
+        let loaded_ids: HashSet<String> =
+            self.state.images.iter().map(|img| img.id.clone()).collect();
+        let draft = self.export_draft.get_or_insert_with(|| ExportDraft {
+            selected_ids: loaded_ids.clone(),
+        });
+        draft.selected_ids.retain(|id| loaded_ids.contains(id));
+
+        // Section 1: Export comparison (.json)
+        let card_inner_w = (inner_w - 28.0).max(120.0);
+        let json_btn_label = "Export .json…";
+        let json_btn_w =
+            measure_text_button_width(ui.painter(), json_btn_label, font_semibold(12.0), 13.0);
+        let mut trigger_json_export = false;
+
+        Frame::new()
+            .fill(BG_SURFACE)
+            .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
+            .corner_radius(CornerRadius::same(7))
+            .inner_margin(Margin::symmetric(14, 12))
+            .show(ui, |ui| {
+                ui.set_width(card_inner_w);
+                ui.set_max_width(card_inner_w);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 12.0;
+                    let text_col_w = (card_inner_w - json_btn_w - 12.0).max(120.0);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(text_col_w, 0.0),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.set_width(text_col_w);
+                            ui.set_max_width(text_col_w);
+                            ui.label(
+                                RichText::new("Export comparison (.json)")
+                                    .font(font_semibold(12.5))
+                                    .color(TEXT_MODAL),
+                            );
+                            ui.add_space(3.0);
+                            ui.add(
+                                egui::Label::new(
+                                    RichText::new(
+                                        "Saves image paths, labels, details, and view layout to reopen later.",
+                                    )
+                                    .font(font_regular(11.5))
+                                    .color(TEXT_MUTED),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if secondary_button(
+                            ui,
+                            json_btn_label,
+                            Vec2::new(json_btn_w, 32.0),
+                            !busy,
+                        )
+                        .clicked()
+                        {
+                            trigger_json_export = true;
+                        }
+                    });
+                });
+            });
+
+        if trigger_json_export {
+            self.request_export_dialog(ctx);
+        }
+
+        ui.add_space(16.0);
+
+        // Section 2: Save screenshots with metadata
+        let total_count = self.state.images.len();
+        let selected_count = self
+            .export_draft
+            .as_ref()
+            .map(|d| d.selected_ids.len())
+            .unwrap_or(0);
+        let all_selected = selected_count == total_count && total_count > 0;
+        let none_selected = selected_count == 0;
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 20.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new("Save screenshots with metadata")
+                        .font(font_semibold(12.5))
+                        .color(TEXT_MODAL),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 8.0;
+                    let clear_color = if none_selected || busy {
+                        TEXT_HINT
+                    } else {
+                        ACCENT
+                    };
+                    let clear_resp = ui.add(
+                        egui::Label::new(
+                            RichText::new("Clear")
+                                .font(font_semibold(11.5))
+                                .color(clear_color),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if !none_selected && !busy {
+                        if clear_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if clear_resp.clicked() {
+                            if let Some(d) = self.export_draft.as_mut() {
+                                d.selected_ids.clear();
+                            }
+                        }
+                    }
+
+                    ui.label(RichText::new("·").font(font_regular(11.5)).color(TEXT_HINT));
+
+                    let select_all_color = if all_selected || busy {
+                        TEXT_HINT
+                    } else {
+                        ACCENT
+                    };
+                    let select_all_resp = ui.add(
+                        egui::Label::new(
+                            RichText::new("Select all")
+                                .font(font_semibold(11.5))
+                                .color(select_all_color),
+                        )
+                        .sense(Sense::click()),
+                    );
+                    if !all_selected && !busy {
+                        if select_all_resp.hovered() {
+                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                        }
+                        if select_all_resp.clicked() {
+                            if let Some(d) = self.export_draft.as_mut() {
+                                d.selected_ids =
+                                    self.state.images.iter().map(|img| img.id.clone()).collect();
+                            }
+                        }
+                    }
+                });
+            },
+        );
+
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Copies selected files into a folder using their current labels. PNG, JPEG, and WebP embed Comparison details losslessly; other formats are copied untouched.",
+                )
+                .font(font_regular(11.5))
+                .color(TEXT_MUTED),
+            )
+            .wrap(),
+        );
+
+        ui.add_space(10.0);
+
+        let display_order = self.state.details_display_order();
+        let mut toggled_id: Option<String> = None;
+
+        for (row_idx, entry) in display_order.into_iter().enumerate() {
+            let image_index = entry.image_index;
+            let active_slot = entry.active_slot;
+            let Some(image) = self.state.images.get(image_index) else {
+                continue;
+            };
+            if row_idx > 0 {
+                ui.add_space(6.0);
+            }
+            let is_selected = self
+                .export_draft
+                .as_ref()
+                .map(|d| d.selected_ids.contains(&image.id))
+                .unwrap_or(false);
+            let supports_meta = format_supports_lossless_metadata(image.format);
+            let tag_text = if supports_meta {
+                format!("{} · Metadata", image.format.badge_name())
+            } else {
+                format!("{} · Copy only", image.format.badge_name())
+            };
+            let tag_color = if supports_meta {
+                TEXT_LABEL
+            } else {
+                TEXT_MUTED
+            };
+
+            let (row_rect, row_resp) =
+                ui.allocate_exact_size(Vec2::new(inner_w, 38.0), Sense::click());
+            let hovered = row_resp.hovered() && !busy;
+            if hovered {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+            }
+            if row_resp.clicked() && !busy {
+                toggled_id = Some(image.id.clone());
+            }
+
+            let row_bg = if is_selected {
+                if hovered {
+                    BG_BUTTON_HOVER
+                } else {
+                    BG_SURFACE
+                }
+            } else if hovered {
+                BG_BUTTON
+            } else {
+                BG_INPUT
+            };
+            let row_border = if hovered {
+                BORDER_HOVER
+            } else if is_selected {
+                BORDER_SEGMENTED_ACTIVE
+            } else {
+                BORDER_ITEM
+            };
+            ui.painter().rect(
+                row_rect,
+                CornerRadius::same(6),
+                row_bg,
+                Stroke::new(1.0_f32, row_border),
+                StrokeKind::Inside,
+            );
+
+            let mut x = row_rect.left() + 10.0;
+            let cy = row_rect.center().y;
+
+            // Custom crisp 16x16 checkbox
+            let cb_rect = Rect::from_center_size(Pos2::new(x + 8.0, cy), Vec2::splat(16.0));
+            ui.painter().rect(
+                cb_rect,
+                CornerRadius::same(4),
+                if is_selected { ACCENT } else { BG_MODAL },
+                Stroke::new(1.0_f32, if is_selected { ACCENT } else { BORDER_INPUT }),
+                StrokeKind::Inside,
+            );
+            if is_selected {
+                let c = cb_rect.center();
+                let check_stroke = Stroke::new(1.8_f32, ACCENT_INK);
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(c.x - 4.0, c.y + 0.2),
+                        Pos2::new(c.x - 1.2, c.y + 3.0),
+                    ],
+                    check_stroke,
+                );
+                ui.painter().line_segment(
+                    [
+                        Pos2::new(c.x - 1.2, c.y + 3.0),
+                        Pos2::new(c.x + 4.2, c.y - 2.8),
+                    ],
+                    check_stroke,
+                );
+            }
+            x += 16.0 + 10.0;
+
+            // Optional active slot badge (A-J)
+            if let Some(slot) = active_slot {
+                let pal = slot_badge_palette(slot);
+                let letter = slot_label(slot);
+                let badge_rect = Rect::from_center_size(Pos2::new(x + 10.0, cy), Vec2::splat(20.0));
+                ui.painter().rect(
+                    badge_rect,
+                    CornerRadius::same(5),
+                    pal.slot_bg,
+                    Stroke::new(1.0_f32, pal.slot_border),
+                    StrokeKind::Inside,
+                );
+                ui.painter().text(
+                    badge_rect.center(),
+                    egui::Align2::CENTER_CENTER,
+                    letter,
+                    font_semibold(10.0),
+                    pal.slot_text,
+                );
+                x += 20.0 + 8.0;
+            }
+
+            // Right-aligned format + metadata tag
+            let tag_galley = ui
+                .painter()
+                .layout_no_wrap(tag_text, font_regular(10.5), tag_color);
+            let tag_w = tag_galley.size().x;
+            let tag_pos = Pos2::new(
+                row_rect.right() - 10.0 - tag_w,
+                cy - tag_galley.size().y * 0.5,
+            );
+            ui.painter().galley(tag_pos, tag_galley, tag_color);
+
+            // Truncated image display label
+            let label_max_w = (tag_pos.x - 12.0 - x).max(40.0);
+            let label_color = if is_selected { TEXT_MODAL } else { TEXT_MUTED };
+            let label_galley = layout_truncated(
+                ui.painter(),
+                image.display_label(),
+                font_semibold(12.0),
+                label_color,
+                label_max_w,
+            );
+            ui.painter().galley(
+                Pos2::new(x, cy - label_galley.size().y * 0.5),
+                label_galley,
+                label_color,
+            );
+        }
+
+        if let Some(id) = toggled_id {
+            if let Some(draft) = self.export_draft.as_mut() {
+                if !draft.selected_ids.remove(&id) {
+                    draft.selected_ids.insert(id);
+                }
+            }
+        }
+    }
+
+    fn render_export_modal_footer(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
+        ui.add_space(16.0);
+        let busy = self.loading || self.picker_open;
+        let total_count = self.state.images.len();
+        let selected_count = self
+            .export_draft
+            .as_ref()
+            .map(|d| d.selected_ids.len())
+            .unwrap_or(0);
+        let save_label = if selected_count == 1 {
+            "Save 1 screenshot…".to_string()
+        } else {
+            format!("Save {selected_count} screenshots…")
+        };
+        let save_w =
+            measure_text_button_width(ui.painter(), &save_label, font_semibold(12.0), 14.0);
+        let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
+
+        let mut trigger_save = false;
+        let mut close_clicked = false;
+
+        ui.allocate_ui_with_layout(
+            Vec2::new(inner_w, 36.0),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                ui.label(
+                    RichText::new(format!("{selected_count} of {total_count} selected"))
+                        .font(font_regular(11.5))
+                        .color(TEXT_MUTED),
+                );
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    ui.spacing_mut().item_spacing.x = 9.0;
+                    if primary_button(
+                        ui,
+                        &save_label,
+                        Vec2::new(save_w, 36.0),
+                        selected_count > 0 && !busy,
+                    )
+                    .clicked()
+                    {
+                        trigger_save = true;
+                    }
+                    if secondary_button(ui, "Close", Vec2::new(close_w, 36.0), !busy).clicked() {
+                        close_clicked = true;
+                    }
+                });
+            },
+        );
+
+        if trigger_save {
+            let selected_entries: Vec<ImageEntry> = self
+                .state
+                .details_display_order()
+                .into_iter()
+                .filter_map(|entry| self.state.images.get(entry.image_index))
+                .filter(|img| {
+                    self.export_draft
+                        .as_ref()
+                        .map(|d| d.selected_ids.contains(&img.id))
+                        .unwrap_or(false)
+                })
+                .cloned()
+                .collect();
+            self.request_export_screenshots_dialog(ctx, selected_entries);
+        } else if close_clicked {
+            self.export_draft = None;
+            self.modal = None;
+        }
     }
 
     fn render_overlays(&mut self, ctx: &egui::Context) {

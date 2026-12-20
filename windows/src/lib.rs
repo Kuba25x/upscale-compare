@@ -1,5 +1,6 @@
 pub mod comparison_file;
 pub mod diagnostics;
+pub mod embedded_metadata;
 pub mod geometry;
 pub mod hdr;
 pub mod icons;
