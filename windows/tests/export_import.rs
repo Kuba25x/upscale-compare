@@ -375,6 +375,53 @@ fn export_import_round_trip_supports_single_image_split_mode_and_ten_panes() {
     assert_eq!(restored_split.config.selected, [4, 2]);
     assert!((restored_split.config.divider - 0.72).abs() < 1e-9);
 
+    // 4) 20 loaded images with Side-by-Side capped at 10 active panes pointing across 0..20
+    let mut twenty_entries = Vec::with_capacity(20);
+    for i in 0..20usize {
+        let p = dir.join(format!("batch20_{i:02}.png"));
+        write_test_image(
+            &p,
+            24,
+            16,
+            [(i * 11) as u8, (255 - i * 11) as u8, 120],
+            ImageFormat::Png,
+        );
+        let mut entry = decode_image_from_path(&p, None).unwrap().entry;
+        entry.label = format!("Shot #{i:02}");
+        twenty_entries.push(entry);
+    }
+    let mut twenty_state = ComparisonState::default();
+    twenty_state.replace_all(twenty_entries).unwrap();
+    twenty_state.set_mode(CompareMode::Side);
+    twenty_state.set_side_panes(20); // clamps to 10
+    assert_eq!(twenty_state.active_pane_count(), 10);
+    let twenty_slots = [19, 14, 10, 0, 5, 11, 2, 18, 7, 15];
+    for (slot, &img_idx) in twenty_slots.iter().enumerate() {
+        twenty_state.select_slot(slot, img_idx);
+    }
+    assert_eq!(twenty_state.active_slots(), twenty_slots.to_vec());
+
+    let twenty_file = ComparisonFile::from_state(&twenty_state).unwrap();
+    assert_eq!(twenty_file.images.len(), 20);
+    assert_eq!(twenty_file.state.pane_count, 10);
+    assert_eq!(twenty_file.state.slots, twenty_slots.to_vec());
+
+    let twenty_json = dir.join("twenty_images_ten_panes.json");
+    save_comparison_file(&twenty_json, &twenty_file).unwrap();
+    let parsed_twenty = load_comparison_file(&twenty_json).unwrap();
+    let twenty_plan = parsed_twenty.build_import_plan(std::iter::empty());
+    let (decoded_twenty, skipped_twenty) = run_import_batch_via_loader(twenty_plan.clone());
+    assert!(skipped_twenty.is_empty());
+
+    let mut restored_twenty = ComparisonState::default();
+    restored_twenty
+        .apply_imported_comparison(&parsed_twenty, &twenty_plan, decoded_twenty)
+        .unwrap();
+    assert_eq!(restored_twenty.images.len(), 20);
+    assert_eq!(restored_twenty.active_pane_count(), 10);
+    assert_eq!(restored_twenty.active_slots(), twenty_slots.to_vec());
+    assert_eq!(restored_twenty.images[19].label, "Shot #19");
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -426,16 +473,16 @@ fn import_rejects_invalid_json_and_schema_errors_without_corrupting_active_sessi
     )
     .is_err());
 
-    // Over 10 images
-    let eleven_images: Vec<String> = (0..11)
+    // Over 20 images
+    let twenty_one_images: Vec<String> = (0..21)
         .map(|i| format!(r#"{{"path":"C:\\shots\\s{i}.png"}}"#))
         .collect();
     let over_limit_json = format!(
         r#"{{"format":"upscale-compare-comparison","version":1,"images":[{}]}}"#,
-        eleven_images.join(",")
+        twenty_one_images.join(",")
     );
     let over_err = parse_comparison_file_str(&over_limit_json, None).unwrap_err();
-    assert!(over_err.contains("10"));
+    assert!(over_err.contains("20"));
 
     // Empty path entry
     assert!(parse_comparison_file_str(

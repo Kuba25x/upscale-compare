@@ -1554,6 +1554,20 @@ fn dropdown_menu_rect_fits_all_10_items_on_tall_viewport_and_scrolls_only_when_v
     assert!((menu_10_short.height() - 288.0).abs() < 1e-3);
     assert!((menu_10_short.top() - 6.0).abs() < 1e-3);
     assert!((menu_10_short.width() - menu_8_short.width() - 15.0).abs() < 1e-3);
+
+    // With 20 loaded images (20 * 34 + 8 = 688px):
+    // - On a 1080p viewport (trigger top at 1020px -> 1008px available), all 20 items fit without a scrollbar.
+    // - On a 720p viewport (trigger top at 660px -> 648px available), clamps to 648px and reserves 15px scrollbar.
+    let fhd_vp = Rect::from_min_size(Pos2::ZERO, Vec2::new(1920.0, 1080.0));
+    let fhd_trigger = Rect::from_min_size(Pos2::new(62.0, 1020.0), Vec2::new(220.0, 29.0));
+    let menu_20_fhd = compute_dropdown_menu_rect(fhd_trigger, 280.0, 20, fhd_vp);
+    assert!((menu_20_fhd.height() - 688.0).abs() < 1e-3);
+    assert!((menu_20_fhd.width() - menu_10_tall.width()).abs() < 1e-3);
+
+    let menu_20_hd = compute_dropdown_menu_rect(tall_trigger, 280.0, 20, tall_vp);
+    assert!((menu_20_hd.height() - 648.0).abs() < 1e-3);
+    assert!((menu_20_hd.top() - 6.0).abs() < 1e-3);
+    assert!((menu_20_hd.width() - menu_10_tall.width() - 15.0).abs() < 1e-3);
 }
 
 #[test]
@@ -1622,22 +1636,22 @@ fn stage_wheel_zoom_is_blocked_over_open_slot_dropdown_and_allowed_outside_it() 
 }
 
 #[test]
-fn gpu_texture_eviction_keeps_10_4k_images_resident_and_evicts_lru_unpinned_over_budget() {
+fn gpu_texture_eviction_keeps_20_4k_images_resident_and_evicts_lru_unpinned_over_budget() {
     use upscale_compare::renderer::{select_gpu_eviction_ids, GPU_TEXTURE_BUDGET_BYTES};
 
-    // 10 x 4K RGBA8 screenshots (~331.8 MiB) sit comfortably inside the 1 GiB budget -> 0 evictions.
+    // 20 x 4K RGBA8 screenshots (~632.8 MiB) sit comfortably inside the 1 GiB budget -> 0 evictions.
     let four_k_bytes = 3840u64 * 2160 * 4;
-    let ten_4k: Vec<(String, u64, u64)> = (1..=10)
+    let twenty_4k: Vec<(String, u64, u64)> = (1..=20)
         .map(|i| (format!("img_{i}"), four_k_bytes, i))
         .collect();
     let pinned = ["img_1", "img_2"];
     assert!(
-        select_gpu_eviction_ids(&ten_4k, &pinned, GPU_TEXTURE_BUDGET_BYTES).is_empty(),
-        "10 x 4K textures must all stay resident in VRAM for instant 180 Hz switching"
+        select_gpu_eviction_ids(&twenty_4k, &pinned, GPU_TEXTURE_BUDGET_BYTES).is_empty(),
+        "20 x 4K textures must all stay resident in VRAM for instant 180 Hz switching"
     );
 
-    // Extreme 10 x 64 MP workload (~2.56 GiB > 1 GiB): evicts oldest unpinned textures first,
-    // NEVER evicts active pinned slots A/B even if they have the oldest access timestamps.
+    // Extreme 64 MP workload (> 1 GiB): evicts oldest unpinned textures first,
+    // NEVER evicts active pinned slots even if they have the oldest access timestamps.
     let sixty_four_mp_bytes = 8192u64 * 8192 * 4; // 256 MiB each
     let extreme: Vec<(String, u64, u64)> = (1..=6)
         .map(|i| (format!("huge_{i}"), sixty_four_mp_bytes, i))

@@ -11,7 +11,7 @@ use crate::loader::{BackgroundLoader, DecodedImage, LoadAction, LoadEvent, LoadR
 use crate::model::{
     format_bytes, format_physical_zoom, slot_label, AlignmentMode, CompareMode, ComparisonMetadata,
     ImageEntry, Point, Size, MAX_DIMENSION, MAX_FILE_BYTES, MAX_IMAGES, MAX_LABEL_CHARS,
-    MAX_PIXELS, MIN_SIDE_PANES, ZOOM_PRESETS,
+    MAX_PIXELS, MAX_SIDE_PANES, MIN_SIDE_PANES, ZOOM_PRESETS,
 };
 use crate::optiscaler::{
     apply_optiscaler_to_entry, maybe_populate_gpu, OptiScalerDirReader, OptiScalerState,
@@ -1318,7 +1318,7 @@ impl UpscaleCompareApp {
         self.backdrop_font_gen = self.backdrop_font_gen.wrapping_add(1);
     }
 
-    /// Ensures the currently visible image(s) are resident in GPU VRAM. Normal 10 × 4K sessions
+    /// Ensures the currently visible image(s) are resident in GPU VRAM. Normal 20 × 4K sessions
     /// stay 100% resident inside the 1 GiB budget; if extreme 8K/64 MP images caused LRU eviction
     /// of an inactive texture, switching back to it re-uploads lazily on the background thread.
     fn ensure_active_textures_loaded(&mut self) {
@@ -5879,7 +5879,10 @@ impl UpscaleCompareApp {
         let max_file_mib = MAX_FILE_BYTES / (1024 * 1024);
         let max_mp = MAX_PIXELS / 1_000_000;
         let limits = [
-            ("Comparison", format!("Up to {MAX_IMAGES} images")),
+            (
+                "Comparison",
+                format!("Up to {MAX_IMAGES} images · {MAX_SIDE_PANES} Side-by-Side panes"),
+            ),
             ("File size", format!("Up to {max_file_mib} MiB per file")),
             (
                 "Resolution",
@@ -6236,7 +6239,9 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
-            "Ignores screenshots that already existed before watching started. New supported images are added once writing finishes, up to the 10-image session limit.",
+            &format!(
+                "Ignores screenshots that already existed before watching started. New supported images are added once writing finishes, up to the {MAX_IMAGES}-image session limit."
+            ),
         );
 
         // 2. OptiScaler setup
@@ -6365,7 +6370,9 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
-            "Watch folder stops adding new screenshots once the session reaches 10 images. Remove images in Your images or start a new session to capture more.",
+            &format!(
+                "Watch folder stops adding new screenshots once the session reaches {MAX_IMAGES} images. Remove images in Your images or start a new session to capture more."
+            ),
         );
     }
 
