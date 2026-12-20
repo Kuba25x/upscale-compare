@@ -4,10 +4,21 @@ use crate::geometry::{
 };
 use crate::model::{
     default_label_from_name, sanitize_text, AlignmentChoice, AlignmentMode, CompareMode,
-    ComparisonConfig, ComparisonMetadata, ImageEntry, Point, Size, View, MAX_IMAGES,
+    ComparisonConfig, ComparisonMetadata, ImageEntry, ImageMetadata, Point, Size, View, MAX_IMAGES,
     MAX_LABEL_CHARS, MAX_SIDE_PANES, MAX_ZOOM, MIN_SIDE_PANES, MIN_ZOOM,
 };
 use std::collections::HashSet;
+
+/// Display entry for the `Edit comparison details` modal, pairing a loaded image's index in
+/// `ComparisonState::images` with its active comparison slot (`0` = `A` .. `9` = `J`), if any.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DetailsDisplayEntry {
+    /// Index of the image in `ComparisonState::images` (`Manage Images` order).
+    pub image_index: usize,
+    /// Active comparison slot index (`0` = `A` .. `9` = `J`), or `None` for loaded images not
+    /// currently displayed in an active pane.
+    pub active_slot: Option<usize>,
+}
 
 pub fn image_pair(images: &[ImageEntry], selected: [usize; 2]) -> Option<[String; 2]> {
     let a = images.get(selected[0])?;
@@ -487,6 +498,60 @@ impl ComparisonState {
     /// Returns the loaded image index assigned to `slot` (`0` = A, `1` = B, ..., `9` = J).
     pub fn slot_image_index(&self, slot: usize) -> Option<usize> {
         self.active_slots().get(slot).copied()
+    }
+
+    /// Returns loaded images ordered for the `Edit comparison details` modal:
+    /// 1. Currently active comparison images first, in exact active slot order (`A`..`J` in
+    ///    Side-by-Side, `A`..`B` in Split Screen, `A` in single-image view), each tagged with its
+    ///    matching `active_slot`.
+    /// 2. Any remaining loaded images not currently displayed in an active pane, in their existing
+    ///    `Manage Images` (`self.images`) order, with `active_slot: None`.
+    pub fn details_display_order(&self) -> Vec<DetailsDisplayEntry> {
+        let active = self.active_slots();
+        let mut ordered = Vec::with_capacity(self.images.len());
+        for (slot, &image_index) in active.iter().enumerate() {
+            if image_index < self.images.len() {
+                ordered.push(DetailsDisplayEntry {
+                    image_index,
+                    active_slot: Some(slot),
+                });
+            }
+        }
+        for image_index in 0..self.images.len() {
+            if !active.contains(&image_index) {
+                ordered.push(DetailsDisplayEntry {
+                    image_index,
+                    active_slot: None,
+                });
+            }
+        }
+        ordered
+    }
+
+    /// Applies edited comparison-level and per-image details (matched by `image_id`) back to the
+    /// underlying loaded image records without changing `Manage Images` order or active slot
+    /// assignments.
+    pub fn apply_comparison_details(
+        &mut self,
+        metadata: ComparisonMetadata,
+        image_updates: &[(String, ImageMetadata)],
+    ) {
+        self.metadata = ComparisonMetadata {
+            game: sanitize_text(&metadata.game, 120),
+            gpu: sanitize_text(&metadata.gpu, 160),
+            settings: sanitize_text(&metadata.settings, 2000),
+            description: sanitize_text(&metadata.description, 2000),
+        };
+        for (image_id, edited) in image_updates {
+            if let Some(existing) = self.images.iter_mut().find(|img| img.id == *image_id) {
+                existing.metadata.technology = sanitize_text(&edited.technology, 80);
+                existing.metadata.input = sanitize_text(&edited.input, 80);
+                existing.metadata.preset = sanitize_text(&edited.preset, 80);
+                existing.metadata.rendering_resolution =
+                    sanitize_text(&edited.rendering_resolution, 80);
+            }
+        }
+        self.dirty_session = true;
     }
 
     /// Returns `true` when the viewer stage is active (1 to `MAX_IMAGES` images loaded).

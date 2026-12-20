@@ -1459,3 +1459,260 @@ fn restored_session_and_added_images_never_collide_on_image_id_or_dimensions() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn details_display_order_matches_active_slots_and_appends_inactive_images_in_manage_order() {
+    use upscale_compare::model::slot_label;
+    use upscale_compare::state::DetailsDisplayEntry;
+
+    // 1. Empty session produces no entries.
+    let mut state = ComparisonState::default();
+    assert!(state.details_display_order().is_empty());
+
+    // 2. Single-image view displays slot A for the loaded image.
+    state
+        .replace_all(vec![make_entry("img_0", "first.png", 2560, 1440)])
+        .unwrap();
+    assert_eq!(
+        state.details_display_order(),
+        vec![DetailsDisplayEntry {
+            image_index: 0,
+            active_slot: Some(0),
+        }]
+    );
+    assert_eq!(slot_label(0), "A");
+
+    // 3. Split Screen with 2 images tracks swapped A/B slots.
+    state
+        .add_images(vec![make_entry("img_1", "second.png", 2560, 1440)])
+        .unwrap();
+    state.set_mode(CompareMode::Split);
+    assert_eq!(
+        state.details_display_order(),
+        vec![
+            DetailsDisplayEntry {
+                image_index: 0,
+                active_slot: Some(0),
+            },
+            DetailsDisplayEntry {
+                image_index: 1,
+                active_slot: Some(1),
+            },
+        ]
+    );
+    state.swap();
+    assert_eq!(
+        state.details_display_order(),
+        vec![
+            DetailsDisplayEntry {
+                image_index: 1,
+                active_slot: Some(0),
+            },
+            DetailsDisplayEntry {
+                image_index: 0,
+                active_slot: Some(1),
+            },
+        ]
+    );
+
+    // 4. Split Screen with 5 loaded images: active A & B first, remaining images in Manage Images order with no badge.
+    let five: Vec<ImageEntry> = (0..5)
+        .map(|i| make_entry(&format!("img_{i}"), &format!("shot_{i}.png"), 2560, 1440))
+        .collect();
+    state.replace_all(five).unwrap();
+    state.set_mode(CompareMode::Split);
+    state.select_slot(0, 3); // A = img_3
+    state.select_slot(1, 1); // B = img_1
+    assert_eq!(
+        state.details_display_order(),
+        vec![
+            DetailsDisplayEntry {
+                image_index: 3,
+                active_slot: Some(0),
+            },
+            DetailsDisplayEntry {
+                image_index: 1,
+                active_slot: Some(1),
+            },
+            DetailsDisplayEntry {
+                image_index: 0,
+                active_slot: None,
+            },
+            DetailsDisplayEntry {
+                image_index: 2,
+                active_slot: None,
+            },
+            DetailsDisplayEntry {
+                image_index: 4,
+                active_slot: None,
+            },
+        ]
+    );
+
+    // 5. Side-by-Side 2-pane, 4-pane, and 10-pane (A..J) with custom slot assignments.
+    let ten: Vec<ImageEntry> = (0..10)
+        .map(|i| make_entry(&format!("t_{i}"), &format!("t_{i}.png"), 2560, 1440))
+        .collect();
+    state.replace_all(ten).unwrap();
+    state.set_mode(CompareMode::Side);
+    state.set_side_panes(2);
+    state.select_slot(0, 4); // A = t_4
+    state.select_slot(1, 2); // B = t_2
+    let order_2 = state.details_display_order();
+    assert_eq!(order_2.len(), 10);
+    assert_eq!(
+        &order_2[..2],
+        &[
+            DetailsDisplayEntry {
+                image_index: 4,
+                active_slot: Some(0),
+            },
+            DetailsDisplayEntry {
+                image_index: 2,
+                active_slot: Some(1),
+            },
+        ]
+    );
+    let inactive_2: Vec<usize> = order_2[2..]
+        .iter()
+        .map(|e| {
+            assert_eq!(e.active_slot, None);
+            e.image_index
+        })
+        .collect();
+    assert_eq!(inactive_2, vec![0, 1, 3, 5, 6, 7, 8, 9]);
+
+    // 4-pane Side-by-Side with custom A..D and 6 trailing unbadged images.
+    state.set_side_panes(4);
+    state.select_slot(2, 7); // C = t_7
+    state.select_slot(3, 9); // D = t_9
+    let order_4 = state.details_display_order();
+    assert_eq!(
+        &order_4[..4],
+        &[
+            DetailsDisplayEntry {
+                image_index: 4,
+                active_slot: Some(0),
+            },
+            DetailsDisplayEntry {
+                image_index: 2,
+                active_slot: Some(1),
+            },
+            DetailsDisplayEntry {
+                image_index: 7,
+                active_slot: Some(2),
+            },
+            DetailsDisplayEntry {
+                image_index: 9,
+                active_slot: Some(3),
+            },
+        ]
+    );
+    let inactive_4: Vec<usize> = order_4[4..]
+        .iter()
+        .map(|e| {
+            assert_eq!(e.active_slot, None);
+            e.image_index
+        })
+        .collect();
+    assert_eq!(inactive_4, vec![0, 1, 3, 5, 6, 8]);
+
+    // 10-pane Side-by-Side assigns A..J to all 10 images with zero unbadged trailing entries.
+    state.set_side_panes(10);
+    let active_10 = state.active_slots();
+    let order_10 = state.details_display_order();
+    assert_eq!(order_10.len(), 10);
+    let letters: Vec<&str> = order_10
+        .iter()
+        .enumerate()
+        .map(|(slot, entry)| {
+            assert_eq!(entry.image_index, active_10[slot]);
+            assert_eq!(entry.active_slot, Some(slot));
+            slot_label(slot)
+        })
+        .collect();
+    assert_eq!(
+        letters,
+        vec!["A", "B", "C", "D", "E", "F", "G", "H", "I", "J"]
+    );
+}
+
+#[test]
+fn saving_comparison_details_from_display_order_preserves_manage_order_and_active_slots() {
+    use upscale_compare::model::{ComparisonMetadata, ImageMetadata};
+
+    let mut state = ComparisonState::default();
+    let five: Vec<ImageEntry> = (0..5)
+        .map(|i| make_entry(&format!("img_{i}"), &format!("shot_{i}.png"), 2560, 1440))
+        .collect();
+    state.replace_all(five).unwrap();
+    state.set_mode(CompareMode::Side);
+    state.set_side_panes(3);
+    state.select_slot(0, 4); // A = img_4
+    state.select_slot(1, 1); // B = img_1
+    state.select_slot(2, 3); // C = img_3
+    let slots_before = state.active_slots();
+    let manage_ids_before: Vec<String> = state.images.iter().map(|i| i.id.clone()).collect();
+
+    // Simulate editing details in display order (`A=img_4, B=img_1, C=img_3, img_0, img_2`).
+    let display = state.details_display_order();
+    let updates: Vec<(String, ImageMetadata)> = display
+        .iter()
+        .map(|entry| {
+            let img = &state.images[entry.image_index];
+            let slot_tag = entry
+                .active_slot
+                .map(|s| format!("slot-{s}"))
+                .unwrap_or_else(|| "inactive".to_string());
+            (
+                img.id.clone(),
+                ImageMetadata {
+                    technology: format!("Tech {}", img.id),
+                    input: format!("Input {}", img.id),
+                    preset: format!("Preset {slot_tag}"),
+                    rendering_resolution: format!("{}x{}", 1000 + entry.image_index, 600),
+                },
+            )
+        })
+        .collect();
+
+    state.apply_comparison_details(
+        ComparisonMetadata {
+            game: "  The Witcher 3  ".to_string(),
+            gpu: "RTX 5060 Ti".to_string(),
+            settings: "RT Ultra".to_string(),
+            description: "Slot-ordered details test".to_string(),
+        },
+        &updates,
+    );
+
+    // Manage Images order and active slot assignments must remain completely unchanged.
+    let manage_ids_after: Vec<String> = state.images.iter().map(|i| i.id.clone()).collect();
+    assert_eq!(manage_ids_after, manage_ids_before);
+    assert_eq!(state.active_slots(), slots_before);
+    assert_eq!(state.metadata.game, "The Witcher 3");
+    assert_eq!(state.metadata.gpu, "RTX 5060 Ti");
+    assert!(state.dirty_session);
+
+    // Every underlying image record receives its exact edited metadata.
+    assert_eq!(state.images[4].metadata.technology, "Tech img_4");
+    assert_eq!(state.images[4].metadata.input, "Input img_4");
+    assert_eq!(state.images[4].metadata.preset, "Preset slot-0");
+    assert_eq!(state.images[4].metadata.rendering_resolution, "1004x600");
+
+    assert_eq!(state.images[1].metadata.technology, "Tech img_1");
+    assert_eq!(state.images[1].metadata.preset, "Preset slot-1");
+    assert_eq!(state.images[1].metadata.rendering_resolution, "1001x600");
+
+    assert_eq!(state.images[3].metadata.technology, "Tech img_3");
+    assert_eq!(state.images[3].metadata.preset, "Preset slot-2");
+    assert_eq!(state.images[3].metadata.rendering_resolution, "1003x600");
+
+    assert_eq!(state.images[0].metadata.technology, "Tech img_0");
+    assert_eq!(state.images[0].metadata.preset, "Preset inactive");
+    assert_eq!(state.images[0].metadata.rendering_resolution, "1000x600");
+
+    assert_eq!(state.images[2].metadata.technology, "Tech img_2");
+    assert_eq!(state.images[2].metadata.preset, "Preset inactive");
+    assert_eq!(state.images[2].metadata.rendering_resolution, "1002x600");
+}
