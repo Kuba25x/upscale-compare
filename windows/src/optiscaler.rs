@@ -88,6 +88,8 @@ pub struct OptiScalerState {
     pub dlss_preset_letter: Option<String>,
     /// Primary hardware GPU adapter name parsed from `Detected GPUs:`.
     pub gpu_name: Option<String>,
+    /// Game title detected from `OptiScaler.log` (`Game Name:` or inferred from `Setting DllPath to`).
+    pub game_name: Option<String>,
 }
 
 impl OptiScalerState {
@@ -343,6 +345,10 @@ pub struct OptiScalerLogParser {
     latest_log_secs: Option<f64>,
     /// Inactivity gap threshold (in seconds) for `LogLevel=1` frozen-upscaler detection.
     eval_stale_timeout_secs: f64,
+    /// Explicit game title parsed from `CheckQuirks Game Name: <name>`.
+    explicit_game_name: Option<String>,
+    /// Fallback game title inferred from `Setting DllPath to <path>`.
+    path_game_name: Option<String>,
 }
 
 impl Default for OptiScalerLogParser {
@@ -361,6 +367,8 @@ impl Default for OptiScalerLogParser {
             last_activity_log_secs: None,
             latest_log_secs: None,
             eval_stale_timeout_secs: DEFAULT_EVAL_STALE_TIMEOUT.as_secs_f64(),
+            explicit_game_name: None,
+            path_game_name: None,
         }
     }
 }
@@ -490,11 +498,41 @@ impl OptiScalerLogParser {
         // Fast substring filters before parsing detailed fields so multi-tens-of-MB Debug/Trace
         // logs stream quickly without dropping startup/init lines.
         self.parse_gpu_lines(body);
+        self.parse_game_lines(body);
         self.parse_input_api_hint(body, ts);
         self.parse_version_lines(body);
         self.parse_upscaler_lifecycle(body, ts);
         self.parse_resolution_and_quality(body, ts);
         self.parse_dlss_preset(body);
+    }
+
+    fn parse_game_lines(&mut self, body: &str) {
+        // `CheckQuirks Game Name: The Witcher 3` (`OptiScaler/dllmain.cpp`, `LogLevel=2` Info).
+        if let Some(pos) = body.find("Game Name:") {
+            let raw = body[pos + "Game Name:".len()..].trim();
+            let cleaned = sanitize_text(raw, 120);
+            if !cleaned.is_empty() && !is_generic_game_name(&cleaned) {
+                self.explicit_game_name = Some(cleaned);
+                self.state.game_name = self
+                    .explicit_game_name
+                    .clone()
+                    .or_else(|| self.path_game_name.clone());
+            }
+            return;
+        }
+
+        // `Setting DllPath to D:\SteamLibrary\steamapps\common\The Witcher 3\bin\x64_dx12`
+        // (`OptiScaler/dllmain.cpp`, `LogLevel=2` Info).
+        if let Some(pos) = body.find("Setting DllPath to ") {
+            let raw_path = body[pos + "Setting DllPath to ".len()..].trim();
+            if let Some(inferred) = infer_game_title_from_game_path(raw_path) {
+                self.path_game_name = Some(inferred);
+                self.state.game_name = self
+                    .explicit_game_name
+                    .clone()
+                    .or_else(|| self.path_game_name.clone());
+            }
+        }
     }
 
     fn set_gpu_name(&mut self, candidate: &str, prefer: bool) {
@@ -1803,4 +1841,230 @@ fn parse_leading_u32(s: &str) -> Option<u32> {
     } else {
         trimmed[..end].parse().ok()
     }
+}
+
+/// Returns `true` for generic engine/placeholder `ProductName` strings that some games leave in
+/// their `.exe` version resources (so path-based inference can produce the real game title).
+fn is_generic_game_name(name: &str) -> bool {
+    let lower = name.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "" | "unreal engine"
+            | "unrealengine"
+            | "unreal engine 4"
+            | "unreal engine 5"
+            | "unity"
+            | "unityplayer"
+            | "bootstrap"
+            | "bootstrappackagedgame"
+            | "game"
+            | "application"
+            | "shipping"
+            | "client"
+            | "launcher"
+            | "unknown"
+            | "none"
+    )
+}
+
+fn is_windows_drive_segment(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    bytes.len() == 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':'
+}
+
+fn looks_like_file_segment(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    lower.ends_with(".log")
+        || lower.ends_with(".ini")
+        || lower.ends_with(".exe")
+        || lower.ends_with(".dll")
+}
+
+fn is_ue_platform_segment(lower: &str) -> bool {
+    matches!(lower, "win64" | "win32" | "wingdk" | "windows") || lower.starts_with("win64")
+}
+
+fn is_generic_path_segment(seg: &str) -> bool {
+    let lower = seg.trim().to_ascii_lowercase();
+    if lower.is_empty()
+        || lower.starts_with("x64_")
+        || lower.starts_with("x86_")
+        || lower.starts_with("win64")
+        || lower.starts_with("win32")
+        || lower.starts_with("bin_")
+    {
+        return true;
+    }
+    matches!(
+        lower.as_str(),
+        "bin"
+            | "bin64"
+            | "bin32"
+            | "binaries"
+            | "x64"
+            | "x86"
+            | "x86_64"
+            | "amd64"
+            | "arm64"
+            | "wingdk"
+            | "windows"
+            | "dx12"
+            | "dx11"
+            | "d3d12"
+            | "d3d11"
+            | "vulkan"
+            | "vk"
+            | "shipping"
+            | "retail"
+            | "release"
+            | "debug"
+            | "build"
+            | "dist"
+            | "content"
+            | "engine"
+            | "game"
+            | "games"
+            | "data"
+            | "exe"
+            | "pc"
+            | "pc_dx12"
+            | "pc_dx11"
+            | "pc_vk"
+            | "steam"
+            | "steamapps"
+            | "common"
+            | "steamlibrary"
+            | "epic games"
+            | "gog games"
+            | "gog galaxy"
+            | "xboxgames"
+            | "ea games"
+            | "origin games"
+            | "ubisoft game launcher"
+            | "program files"
+            | "program files (x86)"
+            | "users"
+            | "home"
+            | "desktop"
+            | "documents"
+            | "downloads"
+            | "videos"
+            | "wideo"
+            | "pictures"
+            | "screenshots"
+            | "appdata"
+            | "local"
+            | "roaming"
+            | "temp"
+            | "tmp"
+            | "var"
+            | "opt"
+            | "usr"
+            | "mnt"
+            | "optiscaler"
+            | "mods"
+            | "plugins"
+            | "reshade"
+            | "specialk"
+            | "special k"
+            | "nvidia"
+            | "amd"
+            | "intel"
+            | "root"
+            | "system32"
+            | "syswow64"
+    )
+}
+
+fn clean_inferred_game_title(candidate: &str) -> Option<String> {
+    let cleaned = sanitize_text(candidate.trim(), 120);
+    if cleaned.is_empty()
+        || is_generic_path_segment(&cleaned)
+        || is_generic_game_name(&cleaned)
+        || cleaned.starts_with('.')
+    {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Infers a clean game title from an OptiScaler `DllPath` or game/OptiScaler folder path (handles
+/// both `\` and `/` separators). Prefers unambiguous storefront/library paths (`steamapps\common`,
+/// `Epic Games`, `GOG Galaxy\Games`, `GOG Games`, `XboxGames`, `EA Games`, `Ubisoft Game Launcher`,
+/// `Games`), then Unreal Engine `<Game>\Binaries\Win64`, then walks backwards skipping generic
+/// runtime/architecture/system folders. Returns `None` rather than a bogus folder name.
+pub fn infer_game_title_from_game_path(raw_path: &str) -> Option<String> {
+    let mut segments: Vec<&str> = raw_path
+        .trim()
+        .trim_matches('"')
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != ".." && !is_windows_drive_segment(s))
+        .collect();
+
+    if let Some(&last) = segments.last() {
+        if looks_like_file_segment(last) {
+            segments.pop();
+        }
+    }
+    if segments.is_empty() {
+        return None;
+    }
+
+    let lower_segs: Vec<String> = segments.iter().map(|s| s.to_ascii_lowercase()).collect();
+
+    // Tier 1: Storefront / library root markers.
+    for i in 0..lower_segs.len() {
+        let next_idx = match lower_segs[i].as_str() {
+            "steamapps" if lower_segs.get(i + 1).map(String::as_str) == Some("common") => {
+                Some(i + 2)
+            }
+            "gog galaxy" if lower_segs.get(i + 1).map(String::as_str) == Some("games") => {
+                Some(i + 2)
+            }
+            "ubisoft game launcher"
+                if lower_segs.get(i + 1).map(String::as_str) == Some("games") =>
+            {
+                Some(i + 2)
+            }
+            "epic games" | "gog games" | "xboxgames" | "ea games" | "origin games" | "games" => {
+                Some(i + 1)
+            }
+            _ => None,
+        };
+        if let Some(idx) = next_idx {
+            if let Some(&cand) = segments.get(idx) {
+                if let Some(title) = clean_inferred_game_title(cand) {
+                    return Some(title);
+                }
+            }
+        }
+    }
+
+    // Tier 2: Unreal Engine `<Game>\Binaries\<Win64|Win32|WinGDK|Windows>` layout.
+    for i in 1..lower_segs.len() {
+        if lower_segs[i] == "binaries"
+            && lower_segs
+                .get(i + 1)
+                .is_some_and(|next| is_ue_platform_segment(next))
+        {
+            if let Some(title) = clean_inferred_game_title(segments[i - 1]) {
+                return Some(title);
+            }
+        }
+    }
+
+    // Tier 3: Walk backwards skipping generic binary/platform/mod/system folders, never treating a
+    // Windows/Unix username under `Users/<name>` or `home/<name>` as a game title.
+    for i in (0..segments.len()).rev() {
+        if i > 0 && matches!(lower_segs[i - 1].as_str(), "users" | "home") {
+            continue;
+        }
+        if let Some(title) = clean_inferred_game_title(segments[i]) {
+            return Some(title);
+        }
+    }
+
+    None
 }

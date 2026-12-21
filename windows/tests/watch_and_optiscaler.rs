@@ -1478,3 +1478,166 @@ fn watch_folder_monitors_immediate_subfolders_and_detects_game_titles() {
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn optiscaler_extracts_game_title_from_log_and_infers_cleanly_from_game_paths() {
+    use upscale_compare::optiscaler::{infer_game_title_from_game_path, OptiScalerLogParser};
+
+    // 1. Path inference across common PC game layouts and non-game / bogus paths.
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"D:\SteamLibrary\steamapps\common\The Witcher 3\bin\x64_dx12"
+        ),
+        Some("The Witcher 3".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"C:\Program Files (x86)\Steam\steamapps\common\Hogwarts Legacy\Phoenix\Binaries\Win64"
+        ),
+        Some("Hogwarts Legacy".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"D:\Custom\Silent Hill 2\Binaries\Win64"),
+        Some("Silent Hill 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"D:\Epic Games\Alan Wake 2"),
+        Some("Alan Wake 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"D:\GOG Galaxy\Games\Cyberpunk 2077\bin\x64"),
+        Some("Cyberpunk 2077".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"C:\XboxGames\Starfield\Content"),
+        Some("Starfield".to_string())
+    );
+    // Must NEVER return bogus binary/architecture/system/username folder names.
+    assert_eq!(
+        infer_game_title_from_game_path(r"C:\Temp\bin\x64_dx12"),
+        None
+    );
+    assert_eq!(infer_game_title_from_game_path(r"D:\Binaries\Win64"), None);
+    assert_eq!(
+        infer_game_title_from_game_path(r"C:\Users\Kuba\Desktop\OptiScaler"),
+        None
+    );
+
+    // 2. Explicit `CheckQuirks Game Name:` takes precedence over `Setting DllPath to`.
+    let explicit_log = "\
+[18:46:54.705000] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\The Witcher 3\\bin\\x64_dx12\n\
+[18:46:55.100000] [I] CheckQuirks Game's Exe: witcher3.exe\n\
+[18:46:55.100010] [I] CheckQuirks Game Name: The Witcher 3: Wild Hunt\n";
+    let mut parser = OptiScalerLogParser::new();
+    for line in explicit_log.lines() {
+        parser.feed_line(line);
+    }
+    let state = parser.into_state();
+    assert_eq!(state.game_name.as_deref(), Some("The Witcher 3: Wild Hunt"));
+    // Persistent across inactive upscaler clears.
+    assert_eq!(
+        state.without_upscaler_info().game_name.as_deref(),
+        Some("The Witcher 3: Wild Hunt")
+    );
+
+    // 3. Generic placeholder `Game Name: Unreal Engine` falls through cleanly to `Setting DllPath to`.
+    let generic_ue_log = "\
+[18:46:54.705000] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\Hogwarts Legacy\\Phoenix\\Binaries\\Win64\n\
+[18:46:55.100010] [I] CheckQuirks Game Name: Unreal Engine\n";
+    let mut parser2 = OptiScalerLogParser::new();
+    for line in generic_ue_log.lines() {
+        parser2.feed_line(line);
+    }
+    assert_eq!(
+        parser2.into_state().game_name.as_deref(),
+        Some("Hogwarts Legacy")
+    );
+}
+
+#[test]
+fn watch_folder_game_title_precedence_and_flat_folder_optiscaler_fallback() {
+    use upscale_compare::watch_folder::resolve_watch_game_title;
+
+    let watch_root = PathBuf::from(r"D:\Wideo\NVIDIA");
+    let subfolder_shot = watch_root.join("Cyberpunk 2077").join("shot.png");
+    let flat_shot = watch_root.join("shot.png");
+
+    let opti_state = OptiScalerState {
+        game_name: Some("The Witcher 3".to_string()),
+        ..Default::default()
+    };
+    let opti_folder = PathBuf::from(r"D:\SteamLibrary\steamapps\common\Control\bin\x64");
+
+    // 1. Subfolder under watched root has highest priority over OptiScaler.
+    assert_eq!(
+        resolve_watch_game_title(
+            &watch_root,
+            &subfolder_shot,
+            Some(&opti_state),
+            Some(&opti_folder)
+        )
+        .as_deref(),
+        Some("Cyberpunk 2077")
+    );
+
+    // 2. Flat screenshot folder falls back to OptiScaler.log game title.
+    assert_eq!(
+        resolve_watch_game_title(
+            &watch_root,
+            &flat_shot,
+            Some(&opti_state),
+            Some(&opti_folder)
+        )
+        .as_deref(),
+        Some("The Witcher 3")
+    );
+
+    // 3. Flat screenshot folder with no log yet falls back to configured OptiScaler folder path.
+    assert_eq!(
+        resolve_watch_game_title(&watch_root, &flat_shot, None, Some(&opti_folder)).as_deref(),
+        Some("Control")
+    );
+
+    // 4. Flat screenshot folder with generic non-game OptiScaler path yields None (no bogus title).
+    let bogus_opti_folder = PathBuf::from(r"C:\Temp\OptiScaler\bin\x64_dx12");
+    assert_eq!(
+        resolve_watch_game_title(&watch_root, &flat_shot, None, Some(&bogus_opti_folder)),
+        None
+    );
+
+    // 5. End-to-end live FolderWatcher on a flat screenshot folder with OptiScaler.log.
+    let tmp_dir = unique_temp_dir("watch-flat-optiscaler-game");
+    let shots_dir = tmp_dir.join("shots");
+    let opti_dir = tmp_dir.join("bin").join("x64_dx12");
+    std::fs::create_dir_all(&shots_dir).unwrap();
+    std::fs::create_dir_all(&opti_dir).unwrap();
+
+    std::fs::write(
+        opti_dir.join("OptiScaler.log"),
+        "[18:46:54.705000] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\The Witcher 3\\bin\\x64_dx12\n",
+    )
+    .unwrap();
+
+    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(opti_dir.clone()));
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    let flat_capture = shots_dir.join("specialk_capture.png");
+    std::fs::write(&flat_capture, make_tiny_png(120, 180, 90)).unwrap();
+
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            detected_game,
+            ..
+        } => {
+            assert_eq!(path, flat_capture);
+            assert_eq!(detected_game.as_deref(), Some("The Witcher 3"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

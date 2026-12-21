@@ -1,6 +1,9 @@
 use crate::loader::detect_image_format;
 use crate::model::sanitize_text;
-use crate::optiscaler::{OptiScalerDirReader, OptiScalerState, DEFAULT_EVAL_STALE_TIMEOUT};
+use crate::optiscaler::{
+    infer_game_title_from_game_path, OptiScalerDirReader, OptiScalerState,
+    DEFAULT_EVAL_STALE_TIMEOUT,
+};
 use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Read;
@@ -46,6 +49,25 @@ pub fn game_title_from_watch_path(watch_root: &Path, file_path: &Path) -> Option
     } else {
         Some(title)
     }
+}
+
+/// Resolves the auto-detected `Game title` for a Watch Folder screenshot using strict precedence:
+/// 1. Immediate per-game subfolder under `watch_root` (highest priority for multi-game roots).
+/// 2. OptiScaler-derived game title from `OptiScaler.log` (`Game Name:` or `Setting DllPath to`).
+/// 3. Clean game-title inference from `optiscaler_folder` when no log line was available.
+pub fn resolve_watch_game_title(
+    watch_root: &Path,
+    screenshot_path: &Path,
+    optiscaler: Option<&OptiScalerState>,
+    optiscaler_folder: Option<&Path>,
+) -> Option<String> {
+    if let Some(subfolder_game) = game_title_from_watch_path(watch_root, screenshot_path) {
+        return Some(subfolder_game);
+    }
+    if let Some(log_game) = optiscaler.and_then(|s| s.game_name.clone()) {
+        return Some(log_game);
+    }
+    optiscaler_folder.and_then(|folder| infer_game_title_from_game_path(&folder.to_string_lossy()))
 }
 
 /// Configuration for a Watch Folder session.
@@ -289,7 +311,12 @@ fn watch_loop(
             for (_, path) in ready {
                 pending.remove(&path);
                 known_files.insert(path.clone());
-                let detected_game = game_title_from_watch_path(&config.folder, &path);
+                let detected_game = resolve_watch_game_title(
+                    &config.folder,
+                    &path,
+                    opti_snapshot.as_ref(),
+                    config.optiscaler_folder.as_deref(),
+                );
                 if event_tx
                     .send(WatchEvent::NewScreenshot {
                         path,
