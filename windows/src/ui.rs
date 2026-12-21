@@ -6574,7 +6574,7 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
-            "Game title is auto-detected when watching a root folder with per-game subfolders (otherwise manual alongside Graphics settings and Description). DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
+            "Game title is auto-detected from per-game screenshot subfolders, OptiScaler.log, the selected OptiScaler folder, or a known capture folder name; otherwise enter it manually (Graphics settings and Description stay manual). DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
         );
         draw_bullet(
             ui,

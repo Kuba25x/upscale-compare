@@ -1478,3 +1478,327 @@ fn watch_folder_monitors_immediate_subfolders_and_detects_game_titles() {
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn optiscaler_extracts_game_title_from_log_and_infers_cleanly_from_game_paths() {
+    use upscale_compare::optiscaler::{infer_game_title_from_game_path, OptiScalerLogParser};
+
+    // 1. Path inference across common PC game layouts and non-game / bogus paths.
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"D:\SteamLibrary\steamapps\common\The Witcher 3\bin\x64_dx12"
+        ),
+        Some("The Witcher 3".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"C:\Program Files (x86)\Steam\steamapps\common\Hogwarts Legacy\Phoenix\Binaries\Win64"
+        ),
+        Some("Hogwarts Legacy".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"D:\Custom\Silent Hill 2\Binaries\Win64"),
+        Some("Silent Hill 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"D:\Epic Games\Alan Wake 2"),
+        Some("Alan Wake 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"D:\GOG Galaxy\Games\Cyberpunk 2077\bin\x64"),
+        Some("Cyberpunk 2077".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"C:\XboxGames\Starfield\Content"),
+        Some("Starfield".to_string())
+    );
+    // Must NEVER return bogus binary/architecture/system/username folder names.
+    assert_eq!(
+        infer_game_title_from_game_path(r"C:\Temp\bin\x64_dx12"),
+        None
+    );
+    assert_eq!(infer_game_title_from_game_path(r"D:\Binaries\Win64"), None);
+    assert_eq!(
+        infer_game_title_from_game_path(r"C:\Users\Kuba\Desktop\OptiScaler"),
+        None
+    );
+
+    // 2. Explicit `CheckQuirks Game Name:` takes precedence over `Setting DllPath to`.
+    let explicit_log = "\
+[18:46:54.705000] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\The Witcher 3\\bin\\x64_dx12\n\
+[18:46:55.100000] [I] CheckQuirks Game's Exe: witcher3.exe\n\
+[18:46:55.100010] [I] CheckQuirks Game Name: The Witcher 3: Wild Hunt\n";
+    let mut parser = OptiScalerLogParser::new();
+    for line in explicit_log.lines() {
+        parser.feed_line(line);
+    }
+    let state = parser.into_state();
+    assert_eq!(state.game_name.as_deref(), Some("The Witcher 3: Wild Hunt"));
+    // Persistent across inactive upscaler clears.
+    assert_eq!(
+        state.without_upscaler_info().game_name.as_deref(),
+        Some("The Witcher 3: Wild Hunt")
+    );
+
+    // 3. Generic placeholder `Game Name: Unreal Engine` falls through cleanly to `Setting DllPath to`.
+    let generic_ue_log = "\
+[18:46:54.705000] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\Hogwarts Legacy\\Phoenix\\Binaries\\Win64\n\
+[18:46:55.100010] [I] CheckQuirks Game Name: Unreal Engine\n";
+    let mut parser2 = OptiScalerLogParser::new();
+    for line in generic_ue_log.lines() {
+        parser2.feed_line(line);
+    }
+    assert_eq!(
+        parser2.into_state().game_name.as_deref(),
+        Some("Hogwarts Legacy")
+    );
+}
+
+#[test]
+fn watch_folder_game_title_precedence_and_flat_folder_optiscaler_fallback() {
+    use upscale_compare::watch_folder::resolve_watch_game_title;
+
+    let watch_root = PathBuf::from(r"D:\Wideo\NVIDIA");
+    let subfolder_shot = watch_root.join("Cyberpunk 2077").join("shot.png");
+    let flat_shot = watch_root.join("shot.png");
+
+    let opti_state = OptiScalerState {
+        game_name: Some("The Witcher 3".to_string()),
+        ..Default::default()
+    };
+    let opti_folder = PathBuf::from(r"D:\SteamLibrary\steamapps\common\Control\bin\x64");
+
+    // 1. Subfolder under watched root has highest priority over OptiScaler.
+    assert_eq!(
+        resolve_watch_game_title(
+            &watch_root,
+            &subfolder_shot,
+            Some(&opti_state),
+            Some(&opti_folder)
+        )
+        .as_deref(),
+        Some("Cyberpunk 2077")
+    );
+
+    // 2. Flat screenshot folder falls back to OptiScaler.log game title.
+    assert_eq!(
+        resolve_watch_game_title(
+            &watch_root,
+            &flat_shot,
+            Some(&opti_state),
+            Some(&opti_folder)
+        )
+        .as_deref(),
+        Some("The Witcher 3")
+    );
+
+    // 3. Flat screenshot folder with no log yet falls back to configured OptiScaler folder path.
+    assert_eq!(
+        resolve_watch_game_title(&watch_root, &flat_shot, None, Some(&opti_folder)).as_deref(),
+        Some("Control")
+    );
+
+    // 4. Flat screenshot folder with generic non-game OptiScaler path yields None (no bogus title).
+    let bogus_opti_folder = PathBuf::from(r"C:\Temp\OptiScaler\bin\x64_dx12");
+    assert_eq!(
+        resolve_watch_game_title(&watch_root, &flat_shot, None, Some(&bogus_opti_folder)),
+        None
+    );
+
+    // 5. End-to-end live FolderWatcher on a flat screenshot folder with OptiScaler.log.
+    let tmp_dir = unique_temp_dir("watch-flat-optiscaler-game");
+    let shots_dir = tmp_dir.join("shots");
+    let opti_dir = tmp_dir.join("bin").join("x64_dx12");
+    std::fs::create_dir_all(&shots_dir).unwrap();
+    std::fs::create_dir_all(&opti_dir).unwrap();
+
+    std::fs::write(
+        opti_dir.join("OptiScaler.log"),
+        "[18:46:54.705000] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\The Witcher 3\\bin\\x64_dx12\n",
+    )
+    .unwrap();
+
+    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(opti_dir.clone()));
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    let flat_capture = shots_dir.join("specialk_capture.png");
+    std::fs::write(&flat_capture, make_tiny_png(120, 180, 90)).unwrap();
+
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            detected_game,
+            ..
+        } => {
+            assert_eq!(path, flat_capture);
+            assert_eq!(detected_game.as_deref(), Some("The Witcher 3"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn ultra_performance_dlss_preset_preserved_across_restoring_preset_zero_and_without_override() {
+    use upscale_compare::optiscaler::OptiScalerLogParser;
+
+    let mut parser = OptiScalerLogParser::new();
+
+    // 1. Initial DLSS Quality init logs all 6 bit-31 original presets including UltraPerformance (L).
+    let init_log = "\
+[18:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature creating new DLSS feature, HandleId: 1000000\n\
+[18:00:01.000100] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2\n\
+[18:00:01.000200] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 2147483659\n\
+[18:00:01.000210] [D] DLSSFeature::ProcessInitParams Original Preset_UltraQuality 2147483659\n\
+[18:00:01.000220] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659\n\
+[18:00:01.000230] [D] DLSSFeature::ProcessInitParams Original Preset_Balanced 2147483659\n\
+[18:00:01.000240] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 2147483661\n\
+[18:00:01.000250] [D] DLSSFeature::ProcessInitParams Original Preset_UltraPerformance 2147483660\n";
+    for line in init_log.lines() {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("K")
+    );
+
+    // 2. Switch to Ultra Performance (Quality: 3) without override -> Preset L.
+    parser.feed_line(
+        "[18:00:10.000000] [I] IFeature::SetInitParameters Render Resolution: 853x480, Display Resolution 2560x1440, Quality: 3",
+    );
+    let up_state = parser.effective_state();
+    assert_eq!(up_state.dlss_preset_letter.as_deref(), Some("L"));
+    assert_eq!(
+        up_state.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS L · Ultra Performance · 480p → 1440p")
+    );
+    assert_eq!(
+        up_state.detailed_technology().as_deref(),
+        Some("DLSS (Preset L)")
+    );
+
+    // 3. Enable override (Preset M = 13), then turn override OFF where OptiScaler v0.9.5-final
+    //    logs `Restoring Preset_UltraPerformance 0` -> must NOT erase Preset L!
+    let toggle_log = "\
+[18:00:20.000000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 13\n\
+[18:00:20.000010] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:\n";
+    for line in toggle_log.lines() {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("M")
+    );
+
+    let restore_zero_log = "\
+[18:00:32.889035] [I] IFeature::SetInitParameters Render Resolution: 853x480, Display Resolution 2560x1440, Quality: 3\n\
+[18:00:32.901333] [D] DLSSFeature::ProcessInitParams Restoring Preset_DLAA 0\n\
+[18:00:32.901341] [D] DLSSFeature::ProcessInitParams Restoring Preset_UltraQuality 2147483659\n\
+[18:00:32.901348] [D] DLSSFeature::ProcessInitParams Restoring Preset_Quality 0\n\
+[18:00:32.901355] [D] DLSSFeature::ProcessInitParams Restoring Preset_Balanced 0\n\
+[18:00:32.901362] [D] DLSSFeature::ProcessInitParams Restoring Preset_Performance 0\n\
+[18:00:32.901370] [D] DLSSFeature::ProcessInitParams Restoring Preset_UltraPerformance 0\n";
+    for line in restore_zero_log.lines() {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("L"),
+        "Restoring Preset_UltraPerformance 0 must preserve previously observed Original Preset_UltraPerformance (L)"
+    );
+}
+
+#[test]
+fn watch_folder_started_before_game_launch_populates_game_title_for_flat_nvidia_game_folder() {
+    use upscale_compare::watch_folder::resolve_watch_game_title;
+
+    // Known capture root fallback works even without an OptiScaler folder, while generic desktop
+    // folders do not produce bogus titles.
+    let nvidia_game_dir = PathBuf::from(r"D:\Wideo\NVIDIA\The Witcher 3");
+    assert_eq!(
+        resolve_watch_game_title(
+            &nvidia_game_dir,
+            &nvidia_game_dir.join("shot.png"),
+            None,
+            None
+        )
+        .as_deref(),
+        Some("The Witcher 3")
+    );
+    let custom_desktop_dir = PathBuf::from(r"C:\Users\Kuba\Desktop\MyShots");
+    assert_eq!(
+        resolve_watch_game_title(
+            &custom_desktop_dir,
+            &custom_desktop_dir.join("shot.png"),
+            None,
+            None
+        ),
+        None
+    );
+
+    // End-to-end pre-launch Watch Folder workflow matching Witcher 3 + OptiScaler v0.9.5-final
+    // (no OptiScaler.log before launch, and log omits `Game Name:` / `Setting DllPath`).
+    let tmp_dir = unique_temp_dir("watch-prelaunch-game-title");
+    let shots_dir = tmp_dir.join("Wideo").join("NVIDIA").join("The Witcher 3");
+    let opti_dir = tmp_dir
+        .join("SteamLibrary")
+        .join("steamapps")
+        .join("common")
+        .join("The Witcher 3")
+        .join("bin")
+        .join("x64_dx12");
+    std::fs::create_dir_all(&shots_dir).unwrap();
+    std::fs::create_dir_all(&opti_dir).unwrap();
+
+    // Start watching BEFORE game launch (no OptiScaler.log exists yet).
+    let mut cfg = WatchConfig::new(shots_dir.clone(), Some(opti_dir.clone()));
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    // Game launches and creates OptiScaler.log (v0.9.5-final without Game Name / DllPath lines).
+    std::fs::write(
+        opti_dir.join("OptiScaler.log"),
+        "\
+[18:00:01.000000] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB\n\
+[18:00:02.000000] [I] NVSDK_NGX_D3D12_CreateFeature creating new DLSS feature, HandleId: 1000000\n\
+[18:00:02.000100] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2\n\
+[18:00:02.000200] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659\n",
+    )
+    .unwrap();
+
+    let shot_path = shots_dir.join("witcher3_shot.png");
+    std::fs::write(&shot_path, make_tiny_png(140, 160, 180)).unwrap();
+
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            optiscaler,
+            detected_game,
+        } => {
+            assert_eq!(path, shot_path);
+            assert_eq!(detected_game.as_deref(), Some("The Witcher 3"));
+            let opti = optiscaler.expect("OptiScaler snapshot expected");
+            let mut decoded = decode_image_from_path(&path, None).unwrap();
+            let mut comp_state = ComparisonState::default();
+            assert!(apply_optiscaler_to_entry(&mut decoded.entry, &opti, &[]));
+            assert!(maybe_populate_gpu(&mut comp_state.metadata, &opti));
+            if let Some(game) = detected_game {
+                decoded.entry.metadata.game = game;
+            }
+            comp_state.add_watch_image(decoded.entry).unwrap();
+            assert!(comp_state.maybe_sync_session_game_from_images());
+            assert_eq!(comp_state.metadata.game, "The Witcher 3");
+            assert_eq!(comp_state.metadata.gpu, "NVIDIA GeForce RTX 5060 Ti");
+            assert_eq!(comp_state.images[0].metadata.game, "The Witcher 3");
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
