@@ -3,8 +3,9 @@ use crate::comparison_file::{
     is_comparison_json_path, load_comparison_file, save_comparison_file, ComparisonFile,
 };
 use crate::embedded_metadata::{
-    export_screenshots_to_folder, format_supports_lossless_metadata,
-    maybe_populate_session_metadata, EmbeddedSessionMetadata, ScreenshotExportReport,
+    export_screenshots_to_folder_with_options, format_supports_lossless_metadata,
+    maybe_populate_session_metadata, EmbeddedSessionMetadata, ScreenshotExportOptions,
+    ScreenshotExportReport,
 };
 use crate::geometry::{
     interpolate_divider, panel_size_for_panes, physical_image_transform, scale_for,
@@ -718,6 +719,7 @@ struct MetadataDraft {
 
 struct ExportDraft {
     selected_ids: HashSet<String>,
+    organize_by_game: bool,
 }
 
 enum PickerResult {
@@ -750,6 +752,7 @@ struct PendingImport {
 struct WatchCapture {
     path: PathBuf,
     optiscaler: Option<OptiScalerState>,
+    detected_game: Option<String>,
 }
 
 type OptiScalerPreviewResult = Result<Option<(PathBuf, OptiScalerState)>, String>;
@@ -798,6 +801,7 @@ pub struct UpscaleCompareApp {
     watch_watcher: Option<FolderWatcher>,
     watch_queue: VecDeque<WatchCapture>,
     pending_watch_optiscaler: Option<OptiScalerState>,
+    pending_watch_game: Option<String>,
     watch_loading_active: bool,
     watch_modal_error: Option<String>,
     watch_preview_reader: Option<OptiScalerDirReader>,
@@ -868,6 +872,7 @@ impl UpscaleCompareApp {
             watch_watcher: None,
             watch_queue: VecDeque::new(),
             pending_watch_optiscaler: None,
+            pending_watch_game: None,
             watch_loading_active: false,
             watch_modal_error: None,
             watch_preview_reader: None,
@@ -1023,11 +1028,19 @@ impl UpscaleCompareApp {
         self.last_pane_menu_rect = None;
         let selected_ids: HashSet<String> =
             self.state.images.iter().map(|img| img.id.clone()).collect();
-        self.export_draft = Some(ExportDraft { selected_ids });
+        self.export_draft = Some(ExportDraft {
+            selected_ids,
+            organize_by_game: true,
+        });
         self.modal = Some(ActiveModal::Export);
     }
 
-    fn request_export_screenshots_dialog(&mut self, ctx: &egui::Context, entries: Vec<ImageEntry>) {
+    fn request_export_screenshots_dialog(
+        &mut self,
+        ctx: &egui::Context,
+        entries: Vec<ImageEntry>,
+        options: ScreenshotExportOptions,
+    ) {
         if self.loading || self.picker_open || entries.is_empty() {
             return;
         }
@@ -1051,10 +1064,13 @@ impl UpscaleCompareApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let result = match dialog.pick_folder() {
-                    Some(dest_dir) => {
-                        export_screenshots_to_folder(&dest_dir, &entries, &comparison_meta)
-                            .map(Some)
-                    }
+                    Some(dest_dir) => export_screenshots_to_folder_with_options(
+                        &dest_dir,
+                        &entries,
+                        &comparison_meta,
+                        options,
+                    )
+                    .map(Some),
                     None => Ok(None),
                 };
                 let _ = tx.send(PickerResult::ExportScreenshots { result });
@@ -1504,9 +1520,16 @@ impl UpscaleCompareApp {
         if let Some(watcher) = &self.watch_watcher {
             while let Some(event) = watcher.poll() {
                 match event {
-                    WatchEvent::NewScreenshot { path, optiscaler } => {
-                        self.watch_queue
-                            .push_back(WatchCapture { path, optiscaler });
+                    WatchEvent::NewScreenshot {
+                        path,
+                        optiscaler,
+                        detected_game,
+                    } => {
+                        self.watch_queue.push_back(WatchCapture {
+                            path,
+                            optiscaler,
+                            detected_game,
+                        });
                     }
                     WatchEvent::Error(err) => {
                         self.error_message = Some(err);
@@ -1609,6 +1632,7 @@ impl UpscaleCompareApp {
                             // Atomic rollback: drop any textures/thumbnails staged during the failed batch.
                             self.pending_import = None;
                             self.pending_watch_optiscaler = None;
+                            self.pending_watch_game = None;
                             self.sync_gpu_cache();
                             self.error_message = Some(err);
                         }
@@ -1727,6 +1751,7 @@ impl UpscaleCompareApp {
                             }
                             LoadAction::WatchAdd => {
                                 let opti = self.pending_watch_optiscaler.take();
+                                let detected_game = self.pending_watch_game.take();
                                 if let Some(mut entry) = entries.into_iter().next() {
                                     let existing_labels: Vec<String> = self
                                         .state
@@ -1742,8 +1767,13 @@ impl UpscaleCompareApp {
                                         );
                                         maybe_populate_gpu(&mut self.state.metadata, opti_state);
                                     }
+                                    if let Some(game) = detected_game {
+                                        if entry.metadata.game.trim().is_empty() {
+                                            entry.metadata.game = game;
+                                        }
+                                    }
                                     let added_label = entry.display_label().to_string();
-                                    if let Err(err) = self.state.add_images(vec![entry]) {
+                                    if let Err(err) = self.state.add_watch_image(entry) {
                                         self.sync_gpu_cache();
                                         self.notice_message = Some((err, Instant::now()));
                                     } else {
@@ -1751,6 +1781,7 @@ impl UpscaleCompareApp {
                                             &mut self.state.metadata,
                                             &embedded_session_meta,
                                         );
+                                        self.state.maybe_sync_session_game_from_images();
                                         self.sync_gpu_cache();
                                         self.save_session_now();
                                         let count = self.state.images.len();
@@ -1815,6 +1846,7 @@ impl UpscaleCompareApp {
                     }
                 } else {
                     self.pending_watch_optiscaler = capture.optiscaler;
+                    self.pending_watch_game = capture.detected_game;
                     self.watch_loading_active = true;
                     self.submit_batch(LoadAction::WatchAdd, vec![capture.path]);
                 }
@@ -5646,6 +5678,32 @@ impl UpscaleCompareApp {
         ui.spacing_mut().item_spacing.x = prev_x_spacing;
 
         ui.add_space(17.0);
+        let session_game_trimmed = draft.metadata.game.trim().to_string();
+        let show_per_image_game = {
+            let mut first_game: Option<&str> = None;
+            let mut mixed = false;
+            for e in &draft.entries {
+                let g = e.image.metadata.game.trim();
+                if g.is_empty() {
+                    continue;
+                }
+                if !session_game_trimmed.is_empty()
+                    && !g.eq_ignore_ascii_case(&session_game_trimmed)
+                {
+                    mixed = true;
+                    break;
+                }
+                if let Some(first) = first_game {
+                    if !g.eq_ignore_ascii_case(first) {
+                        mixed = true;
+                        break;
+                    }
+                } else {
+                    first_game = Some(g);
+                }
+            }
+            mixed
+        };
         let card_inner_w = (inner_w - 30.0).max(200.0); // 14px padding + 1px border per side
         for entry in &mut draft.entries {
             let active_slot = entry.active_slot;
@@ -5732,6 +5790,17 @@ impl UpscaleCompareApp {
                             },
                         );
                         ui.add_space(13.0);
+
+                        if show_per_image_game {
+                            labeled_input(
+                                ui,
+                                "Game title",
+                                &mut image.metadata.game,
+                                "e.g. Cyberpunk 2077",
+                                120,
+                            );
+                            ui.add_space(10.0);
+                        }
 
                         let prev_x = ui.spacing().item_spacing.x;
                         ui.spacing_mut().item_spacing.x = 10.0;
@@ -6374,8 +6443,12 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
+            "Select either a single game folder or a root folder containing per-game subfolders (e.g. Videos\\NVIDIA). Watch folder monitors immediate subfolders (including newly created ones) and automatically detects each screenshot's Game title from its subfolder name.",
+        );
+        draw_bullet(
+            ui,
             &format!(
-                "Ignores screenshots that already existed before watching started. New supported images are added once writing finishes, up to the {MAX_IMAGES}-image session limit."
+                "Ignores screenshots that already existed before watching started. New supported images are added once writing finishes, up to the {MAX_IMAGES}-image session limit. Once Watch folder imports more than 2 screenshots, the view automatically switches to multi-pane Side-by-Side (up to {MAX_SIDE_PANES} panes)."
             ),
         );
 
@@ -6501,7 +6574,7 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
-            "Game title, Graphics settings, and Description stay manual in Comparison details. DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
+            "Game title is auto-detected when watching a root folder with per-game subfolders (otherwise manual alongside Graphics settings and Description). DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
         );
         draw_bullet(
             ui,
@@ -6536,6 +6609,7 @@ impl UpscaleCompareApp {
             self.state.images.iter().map(|img| img.id.clone()).collect();
         let draft = self.export_draft.get_or_insert_with(|| ExportDraft {
             selected_ids: loaded_ids.clone(),
+            organize_by_game: true,
         });
         draft.selected_ids.retain(|id| loaded_ids.contains(id));
 
@@ -6691,6 +6765,97 @@ impl UpscaleCompareApp {
         );
 
         ui.add_space(10.0);
+
+        // Organize into `<Game title>` subfolders toggle (checked by default)
+        let organize_by_game = self
+            .export_draft
+            .as_ref()
+            .map(|d| d.organize_by_game)
+            .unwrap_or(true);
+        let (org_rect, org_resp) = ui.allocate_exact_size(Vec2::new(inner_w, 26.0), Sense::click());
+        let org_hovered = org_resp.hovered() && !busy;
+        if org_hovered {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        }
+        if org_resp.clicked() && !busy {
+            if let Some(d) = self.export_draft.as_mut() {
+                d.organize_by_game = !d.organize_by_game;
+            }
+        }
+        let org_cy = org_rect.center().y;
+        let org_cb =
+            Rect::from_center_size(Pos2::new(org_rect.left() + 8.0, org_cy), Vec2::splat(16.0));
+        ui.painter().rect(
+            org_cb,
+            CornerRadius::same(4),
+            if organize_by_game { ACCENT } else { BG_MODAL },
+            Stroke::new(
+                1.0_f32,
+                if organize_by_game {
+                    ACCENT
+                } else if org_hovered {
+                    BORDER_HOVER
+                } else {
+                    BORDER_INPUT
+                },
+            ),
+            StrokeKind::Inside,
+        );
+        if organize_by_game {
+            let c = org_cb.center();
+            let check_stroke = Stroke::new(1.8_f32, ACCENT_INK);
+            ui.painter().line_segment(
+                [
+                    Pos2::new(c.x - 4.0, c.y + 0.2),
+                    Pos2::new(c.x - 1.2, c.y + 3.0),
+                ],
+                check_stroke,
+            );
+            ui.painter().line_segment(
+                [
+                    Pos2::new(c.x - 1.2, c.y + 3.0),
+                    Pos2::new(c.x + 4.2, c.y - 2.8),
+                ],
+                check_stroke,
+            );
+        }
+        let org_label = ui.painter().layout_no_wrap(
+            "Organize into game subfolders".to_string(),
+            font_semibold(11.5),
+            if organize_by_game {
+                TEXT_MODAL
+            } else {
+                TEXT_LABEL
+            },
+        );
+        let org_label_x = org_rect.left() + 25.0;
+        ui.painter().galley(
+            Pos2::new(org_label_x, org_cy - org_label.size().y * 0.5),
+            org_label.clone(),
+            if organize_by_game {
+                TEXT_MODAL
+            } else {
+                TEXT_LABEL
+            },
+        );
+        let org_hint_x = org_label_x + org_label.size().x + 8.0;
+        let org_hint_max_w = (org_rect.right() - org_hint_x).max(0.0);
+        if org_hint_max_w >= 60.0 {
+            let hint_galley = layout_truncated(
+                ui.painter(),
+                "(uses Game title when set)",
+                font_regular(11.0),
+                TEXT_MUTED,
+                org_hint_max_w,
+            );
+            ui.painter().galley(
+                Pos2::new(org_hint_x, org_cy - hint_galley.size().y * 0.5),
+                hint_galley,
+                TEXT_MUTED,
+            );
+        }
+
+        ui.add_space(8.0);
 
         let display_order = self.state.details_display_order();
         let mut toggled_id: Option<String> = None;
@@ -6911,7 +7076,16 @@ impl UpscaleCompareApp {
                 })
                 .cloned()
                 .collect();
-            self.request_export_screenshots_dialog(ctx, selected_entries);
+            let organize_by_game = self
+                .export_draft
+                .as_ref()
+                .map(|d| d.organize_by_game)
+                .unwrap_or(true);
+            self.request_export_screenshots_dialog(
+                ctx,
+                selected_entries,
+                ScreenshotExportOptions { organize_by_game },
+            );
         } else if close_clicked {
             self.export_draft = None;
             self.modal = None;

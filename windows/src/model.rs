@@ -140,6 +140,8 @@ impl Default for ComparisonConfig {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct ImageMetadata {
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub game: String,
     #[serde(default)]
     pub technology: String,
     #[serde(default)]

@@ -53,6 +53,17 @@ impl EmbeddedSessionMetadata {
     }
 }
 
+/// Resolves the effective game title for an image: prefers the per-image `metadata.game` and
+/// falls back to the session-level `comparison.game`.
+pub fn effective_game_title(entry: &ImageEntry, comparison: &ComparisonMetadata) -> String {
+    let per_image = sanitize_text(&entry.metadata.game, 120);
+    if !per_image.is_empty() {
+        per_image
+    } else {
+        sanitize_text(&comparison.game, 120)
+    }
+}
+
 impl EmbeddedImageMetadata {
     pub fn from_entry(entry: &ImageEntry, comparison: &ComparisonMetadata) -> Self {
         Self {
@@ -63,7 +74,7 @@ impl EmbeddedImageMetadata {
             input: sanitize_text(&entry.metadata.input, 80),
             preset: sanitize_text(&entry.metadata.preset, 80),
             rendering_resolution: sanitize_text(&entry.metadata.rendering_resolution, 80),
-            game: sanitize_text(&comparison.game, 120),
+            game: effective_game_title(entry, comparison),
             gpu: sanitize_text(&comparison.gpu, 160),
         }
     }
@@ -84,6 +95,7 @@ impl EmbeddedImageMetadata {
 
     pub fn to_image_metadata(&self) -> ImageMetadata {
         ImageMetadata {
+            game: sanitize_text(&self.game, 120),
             technology: sanitize_text(&self.technology, 80),
             input: sanitize_text(&self.input, 80),
             preset: sanitize_text(&self.preset, 80),
@@ -113,26 +125,51 @@ pub fn format_supports_lossless_metadata(format: ImageFormatKind) -> bool {
     )
 }
 
-/// Populates empty session-level `Game title` and `GPU / hardware` fields from loaded images'
-/// embedded metadata without overwriting values already filled by the user.
+/// Populates empty session-level `Game title` (when all non-empty embedded games in the batch
+/// agree unambiguously) and `GPU / hardware` fields from loaded images' embedded metadata without
+/// overwriting values already filled by the user.
 pub fn maybe_populate_session_metadata(
     target: &mut ComparisonMetadata,
     embedded: &[EmbeddedSessionMetadata],
 ) -> bool {
     let mut changed = false;
-    for item in embedded {
-        if target.game.trim().is_empty() && !item.game.is_empty() {
-            target.game = sanitize_text(&item.game, 120);
-            changed = true;
+
+    if target.game.trim().is_empty() {
+        let mut unique_game: Option<String> = None;
+        let mut ambiguous = false;
+        for item in embedded {
+            let g = sanitize_text(&item.game, 120);
+            if g.is_empty() {
+                continue;
+            }
+            match &unique_game {
+                None => unique_game = Some(g),
+                Some(existing) if existing.eq_ignore_ascii_case(&g) => {}
+                Some(_) => {
+                    ambiguous = true;
+                    break;
+                }
+            }
         }
-        if target.gpu.trim().is_empty() && !item.gpu.is_empty() {
-            target.gpu = sanitize_text(&item.gpu, 160);
-            changed = true;
-        }
-        if !target.game.trim().is_empty() && !target.gpu.trim().is_empty() {
-            break;
+        if !ambiguous {
+            if let Some(game) = unique_game {
+                target.game = game;
+                changed = true;
+            }
         }
     }
+
+    if target.gpu.trim().is_empty() {
+        for item in embedded {
+            let gpu = sanitize_text(&item.gpu, 160);
+            if !gpu.is_empty() {
+                target.gpu = gpu;
+                changed = true;
+                break;
+            }
+        }
+    }
+
     changed
 }
 
@@ -839,13 +876,63 @@ impl ScreenshotExportReport {
     }
 }
 
-/// Saves renamed copies of `entries` into `dest_dir` without ever modifying the original files.
-/// PNG, JPEG, and WebP copies receive lossless embedded Upscale Compare metadata; all other
+/// Options controlling how renamed screenshot copies are organized on export.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ScreenshotExportOptions {
+    /// When `true`, save each screenshot into a sanitized `<Game title>` subfolder under the
+    /// destination folder (falling back to the session `Game title`, or the destination root when
+    /// neither is set).
+    pub organize_by_game: bool,
+}
+
+impl Default for ScreenshotExportOptions {
+    fn default() -> Self {
+        Self {
+            organize_by_game: true,
+        }
+    }
+}
+
+/// Sanitizes a game title into a Windows-safe single subfolder name, or returns `None` if empty.
+pub fn sanitize_export_folder_name(game: &str) -> Option<String> {
+    let trimmed = game.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let cleaned = sanitize_export_filename_stem(trimmed, "");
+    if cleaned.is_empty() || cleaned == "screenshot" && !trimmed.eq_ignore_ascii_case("screenshot")
+    {
+        None
+    } else {
+        Some(cleaned)
+    }
+}
+
+/// Saves renamed copies of `entries` directly into `dest_dir` without ever modifying the original
+/// files. PNG, JPEG, and WebP copies receive lossless embedded Upscale Compare metadata; all other
 /// formats are copied byte-for-byte untouched.
 pub fn export_screenshots_to_folder(
     dest_dir: &Path,
     entries: &[ImageEntry],
     comparison_meta: &ComparisonMetadata,
+) -> Result<ScreenshotExportReport, String> {
+    export_screenshots_to_folder_with_options(
+        dest_dir,
+        entries,
+        comparison_meta,
+        ScreenshotExportOptions {
+            organize_by_game: false,
+        },
+    )
+}
+
+/// Saves renamed copies of `entries` into `dest_dir` (or sanitized `<Game title>` subfolders when
+/// `options.organize_by_game` is enabled) without ever modifying the original files.
+pub fn export_screenshots_to_folder_with_options(
+    dest_dir: &Path,
+    entries: &[ImageEntry],
+    comparison_meta: &ComparisonMetadata,
+    options: ScreenshotExportOptions,
 ) -> Result<ScreenshotExportReport, String> {
     if entries.is_empty() {
         return Err("Select at least one screenshot to save.".to_string());
@@ -860,7 +947,8 @@ pub fn export_screenshots_to_folder(
         destination: dest_dir.to_path_buf(),
         ..Default::default()
     };
-    let mut reserved_lower: HashSet<String> = HashSet::new();
+    let mut reserved_by_dir: std::collections::HashMap<PathBuf, HashSet<String>> =
+        std::collections::HashMap::new();
 
     for entry in entries {
         let fallback_stem = entry
@@ -876,8 +964,28 @@ pub fn export_screenshots_to_folder(
             .filter(|e| !e.is_empty())
             .unwrap_or_else(|| canonical_extension(entry.format));
 
-        let dest_path = resolve_unique_export_path(dest_dir, &stem, ext, &mut reserved_lower);
         let label = entry.display_label().to_string();
+
+        let target_dir = if options.organize_by_game {
+            let game = effective_game_title(entry, comparison_meta);
+            if let Some(folder_name) = sanitize_export_folder_name(&game) {
+                let sub = dest_dir.join(folder_name);
+                if let Err(err) = std::fs::create_dir_all(&sub) {
+                    report
+                        .failed
+                        .push((label, format!("could not create game folder ({err})")));
+                    continue;
+                }
+                sub
+            } else {
+                dest_dir.to_path_buf()
+            }
+        } else {
+            dest_dir.to_path_buf()
+        };
+
+        let reserved_lower = reserved_by_dir.entry(target_dir.clone()).or_default();
+        let dest_path = resolve_unique_export_path(&target_dir, &stem, ext, reserved_lower);
 
         if format_supports_lossless_metadata(entry.format) {
             let orig_bytes = match std::fs::read(&entry.path) {

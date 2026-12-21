@@ -536,14 +536,27 @@ impl ComparisonState {
         metadata: ComparisonMetadata,
         image_updates: &[(String, ImageMetadata)],
     ) {
+        let prev_session_game = self.metadata.game.clone();
+        let next_session_game = sanitize_text(&metadata.game, 120);
+        let session_game_changed = next_session_game != prev_session_game;
+
         self.metadata = ComparisonMetadata {
-            game: sanitize_text(&metadata.game, 120),
+            game: next_session_game.clone(),
             gpu: sanitize_text(&metadata.gpu, 160),
             settings: sanitize_text(&metadata.settings, 2000),
             description: sanitize_text(&metadata.description, 2000),
         };
         for (image_id, edited) in image_updates {
             if let Some(existing) = self.images.iter_mut().find(|img| img.id == *image_id) {
+                let edited_game = sanitize_text(&edited.game, 120);
+                if edited_game != existing.metadata.game {
+                    existing.metadata.game = edited_game;
+                } else if session_game_changed
+                    && (existing.metadata.game.is_empty()
+                        || existing.metadata.game == prev_session_game)
+                {
+                    existing.metadata.game = next_session_game.clone();
+                }
                 existing.metadata.technology = sanitize_text(&edited.technology, 80);
                 existing.metadata.input = sanitize_text(&edited.input, 80);
                 existing.metadata.preset = sanitize_text(&edited.preset, 80);
@@ -552,6 +565,57 @@ impl ComparisonState {
             }
         }
         self.dirty_session = true;
+    }
+
+    /// Returns `true` when loaded images contain more than one distinct non-empty per-image game
+    /// title, or when an image has a non-empty game title that differs from the session `game`.
+    pub fn has_mixed_image_games(&self) -> bool {
+        let session_game = self.metadata.game.trim();
+        let mut first_game: Option<&str> = None;
+        for img in &self.images {
+            let g = img.metadata.game.trim();
+            if g.is_empty() {
+                continue;
+            }
+            if !session_game.is_empty() && !g.eq_ignore_ascii_case(session_game) {
+                return true;
+            }
+            if let Some(first) = first_game {
+                if !g.eq_ignore_ascii_case(first) {
+                    return true;
+                }
+            } else {
+                first_game = Some(g);
+            }
+        }
+        false
+    }
+
+    /// Auto-fills the session-level `Game title` when it is currently empty and all images with a
+    /// game title unambiguously agree on a single game.
+    pub fn maybe_sync_session_game_from_images(&mut self) -> bool {
+        if !self.metadata.game.trim().is_empty() {
+            return false;
+        }
+        let mut unique_game: Option<&str> = None;
+        for img in &self.images {
+            let g = img.metadata.game.trim();
+            if g.is_empty() {
+                continue;
+            }
+            match unique_game {
+                None => unique_game = Some(g),
+                Some(existing) if existing.eq_ignore_ascii_case(g) => {}
+                Some(_) => return false,
+            }
+        }
+        if let Some(game) = unique_game {
+            self.metadata.game = game.to_string();
+            self.dirty_session = true;
+            true
+        } else {
+            false
+        }
     }
 
     /// Returns `true` when the viewer stage is active (1 to `MAX_IMAGES` images loaded).
@@ -805,6 +869,20 @@ impl ComparisonState {
             self.config.extra_selected.clear();
         }
         self.dirty_session = true;
+        Ok(())
+    }
+
+    /// Adds a single Watch Folder screenshot and, once the session holds more than 2 images,
+    /// automatically switches to `CompareMode::Side` and expands `side_panes` to
+    /// `images.len().min(MAX_SIDE_PANES)` so newly captured screenshots appear immediately in
+    /// active panes (`A`..`J`). Manual `add_images` / `replace_all` behavior is unaffected.
+    pub fn add_watch_image(&mut self, entry: ImageEntry) -> Result<(), String> {
+        self.add_images(vec![entry])?;
+        if self.images.len() > MIN_SIDE_PANES {
+            self.set_mode(CompareMode::Side);
+            let target_panes = self.images.len().min(MAX_SIDE_PANES);
+            self.set_side_panes(target_panes);
+        }
         Ok(())
     }
 
