@@ -330,6 +330,8 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await page.getByRole('button', { name: 'Keyboard shortcuts', exact: true }).click();
   const help = page.getByRole('dialog', { name: 'A closer look at every pixel' });
   await expect(help.locator('.shortcuts')).toBeVisible();
+  await expect(help).toContainText(/Commit [a-f0-9]{8}/);
+  await expect(help).not.toContainText('0.1.0');
   await expect(help.getByTestId('modal-scrollbar')).toHaveCount(0);
   await help.getByRole('button', { name: 'Got it' }).click();
 
