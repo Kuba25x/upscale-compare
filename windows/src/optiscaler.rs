@@ -1078,7 +1078,10 @@ impl OptiScalerLogParser {
         ];
 
         // Restoring original presets when OptiScaler override is disabled:
-        //   `Restoring Preset_Quality 5` or `Restoring Preset_Quality 2147483659`
+        //   `Restoring Preset_Quality 5`, `Restoring Preset_UltraQuality 2147483659`, or
+        //   `Restoring Preset_UltraPerformance 0` (`NVSDK_NGX_DLSS_Hint_Render_Preset_Default`).
+        // A `0` restore hands default control back to NGX/driver and must NOT erase a real
+        // non-zero `Original Preset_*` already observed earlier in the session.
         if body.contains("Restoring Preset_") {
             if tracker.override_active {
                 tracker.clear_override();
@@ -1087,7 +1090,9 @@ impl OptiScalerLogParser {
             for (needle, idx) in PRESET_SLOT_MAPPINGS {
                 if let Some(pos) = body.find(needle) {
                     if let Some(v) = parse_leading_u32(&body[pos + needle.len()..]) {
-                        tracker.original_by_quality[idx] = normalize_dlss_preset_code(v);
+                        if let Some(code) = normalize_dlss_preset_code(v) {
+                            tracker.original_by_quality[idx] = Some(code);
+                        }
                     }
                     break;
                 }

@@ -51,10 +51,42 @@ pub fn game_title_from_watch_path(watch_root: &Path, file_path: &Path) -> Option
     }
 }
 
+fn game_title_from_known_screenshot_folder(watch_root: &Path) -> Option<String> {
+    let raw = watch_root.to_string_lossy();
+    let segments: Vec<&str> = raw
+        .trim()
+        .trim_matches('"')
+        .split(['\\', '/'])
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+        .collect();
+    if segments.len() < 2 {
+        return None;
+    }
+    let parent_lower = segments[segments.len() - 2].to_ascii_lowercase();
+    let is_known_capture_root = matches!(
+        parent_lower.as_str(),
+        "nvidia"
+            | "geforce experience"
+            | "amd"
+            | "radeon relive"
+            | "specialk"
+            | "special k"
+            | "reshade"
+            | "captures"
+            | "screenshots"
+    );
+    if !is_known_capture_root {
+        return None;
+    }
+    infer_game_title_from_game_path(segments[segments.len() - 1])
+}
+
 /// Resolves the auto-detected `Game title` for a Watch Folder screenshot using strict precedence:
 /// 1. Immediate per-game subfolder under `watch_root` (highest priority for multi-game roots).
 /// 2. OptiScaler-derived game title from `OptiScaler.log` (`Game Name:` or `Setting DllPath to`).
 /// 3. Clean game-title inference from `optiscaler_folder` when no log line was available.
+/// 4. Selected `watch_root` folder name when its parent is a known capture root (e.g., `NVIDIA\<Game>`).
 pub fn resolve_watch_game_title(
     watch_root: &Path,
     screenshot_path: &Path,
@@ -67,7 +99,12 @@ pub fn resolve_watch_game_title(
     if let Some(log_game) = optiscaler.and_then(|s| s.game_name.clone()) {
         return Some(log_game);
     }
-    optiscaler_folder.and_then(|folder| infer_game_title_from_game_path(&folder.to_string_lossy()))
+    if let Some(opti_path_game) = optiscaler_folder
+        .and_then(|folder| infer_game_title_from_game_path(&folder.to_string_lossy()))
+    {
+        return Some(opti_path_game);
+    }
+    game_title_from_known_screenshot_folder(watch_root)
 }
 
 /// Configuration for a Watch Folder session.
