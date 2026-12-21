@@ -29,7 +29,10 @@ use crate::session::{
     default_session_path, load_session_from, BackgroundSessionWriter, SavedSession,
 };
 use crate::state::ComparisonState;
-use crate::watch_folder::{FolderWatcher, WatchConfig, WatchEvent};
+use crate::watch_folder::{
+    default_watch_config_path, load_watch_config_or_default, save_watch_config_to, FolderWatcher,
+    WatchConfig, WatchEntry, WatchEvent, MAX_WATCH_ENTRIES,
+};
 use crate::win32_move::{hide_window_for_exit, set_pan_cursor, PanCursor};
 use eframe::egui::epaint::text::TextWrapping;
 use eframe::egui::text::{CCursor, CCursorRange, LayoutJob};
@@ -737,9 +740,11 @@ enum PickerResult {
         path: Option<PathBuf>,
     },
     PickWatchFolder {
+        entry_id: Option<String>,
         path: Option<PathBuf>,
     },
     PickOptiScalerFolder {
+        entry_id: String,
         path: Option<PathBuf>,
     },
 }
@@ -796,8 +801,10 @@ pub struct UpscaleCompareApp {
     last_session_dirty: Option<Instant>,
     pending_restore_session: Option<SavedSession>,
     pending_import: Option<PendingImport>,
-    watch_folder_path: Option<PathBuf>,
-    watch_optiscaler_folder_path: Option<PathBuf>,
+    watch_config_path: Option<PathBuf>,
+    watch_entries: Vec<WatchEntry>,
+    watch_editing_entry_id: Option<String>,
+    watch_config_dirty: bool,
     watch_watcher: Option<FolderWatcher>,
     watch_queue: VecDeque<WatchCapture>,
     pending_watch_optiscaler: Option<OptiScalerState>,
@@ -827,6 +834,11 @@ impl UpscaleCompareApp {
         let (picker_tx, picker_rx) = mpsc::channel();
         let session_path = default_session_path();
         let session_writer = session_path.clone().map(BackgroundSessionWriter::spawn);
+        let watch_config_path = default_watch_config_path();
+        let watch_entries = watch_config_path
+            .as_deref()
+            .map(load_watch_config_or_default)
+            .unwrap_or_default();
 
         let mut app = Self {
             state: ComparisonState::default(),
@@ -867,8 +879,10 @@ impl UpscaleCompareApp {
             last_session_dirty: None,
             pending_restore_session: None,
             pending_import: None,
-            watch_folder_path: None,
-            watch_optiscaler_folder_path: None,
+            watch_config_path,
+            watch_entries,
+            watch_editing_entry_id: None,
+            watch_config_dirty: false,
             watch_watcher: None,
             watch_queue: VecDeque::new(),
             pending_watch_optiscaler: None,
@@ -1119,23 +1133,68 @@ impl UpscaleCompareApp {
         self.watch_watcher.is_some()
     }
 
+    fn enabled_watch_entry_count(&self) -> usize {
+        self.watch_entries.iter().filter(|e| e.enabled).count()
+    }
+
+    fn save_watch_config_now(&mut self) {
+        self.watch_config_dirty = false;
+        if let Some(path) = &self.watch_config_path {
+            let _ = save_watch_config_to(path, &self.watch_entries);
+        }
+    }
+
+    fn sync_live_watcher(&mut self, ctx: &egui::Context, show_toast: bool) {
+        if !self.is_watching() {
+            return;
+        }
+        if self.enabled_watch_entry_count() == 0 {
+            self.stop_watch_folder();
+            if show_toast {
+                self.notice_message =
+                    Some(("Stopped watching folders".to_string(), Instant::now()));
+            }
+        } else {
+            self.start_watch_folder(ctx, show_toast);
+        }
+    }
+
+    fn flush_watch_config_if_dirty(&mut self, ctx: &egui::Context) {
+        if self.watch_config_dirty {
+            self.save_watch_config_now();
+            self.sync_live_watcher(ctx, false);
+        }
+    }
+
     fn open_watch_folder_modal(&mut self) {
         self.open_slot_menu = None;
         self.open_pane_menu = false;
         self.last_pane_menu_rect = None;
         self.watch_modal_error = None;
         self.watch_preview_cache = None;
+        if let Some(editing_id) = &self.watch_editing_entry_id {
+            if !self.watch_entries.iter().any(|e| &e.id == editing_id) {
+                self.watch_editing_entry_id = None;
+            }
+        }
         self.modal = Some(ActiveModal::WatchFolder);
     }
 
-    fn request_watch_folder_dialog(&mut self, ctx: &egui::Context) {
+    fn request_watch_folder_dialog(&mut self, ctx: &egui::Context, entry_id: Option<String>) {
         if self.picker_open {
             return;
         }
-        let initial_dir = self
-            .watch_folder_path
-            .clone()
+        let initial_dir = entry_id
+            .as_deref()
+            .and_then(|id| self.watch_entries.iter().find(|e| e.id == id))
+            .map(|e| e.screenshot_folder.clone())
             .filter(|dir| dir.exists())
+            .or_else(|| {
+                self.watch_entries
+                    .last()
+                    .map(|e| e.screenshot_folder.clone())
+                    .filter(|dir| dir.exists())
+            })
             .or_else(|| {
                 self.state
                     .images
@@ -1158,21 +1217,25 @@ impl UpscaleCompareApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let path = dialog.pick_folder();
-                let _ = tx.send(PickerResult::PickWatchFolder { path });
+                let _ = tx.send(PickerResult::PickWatchFolder { entry_id, path });
                 ctx_clone.request_repaint();
             })
             .ok();
     }
 
-    fn request_optiscaler_folder_dialog(&mut self, ctx: &egui::Context) {
+    fn request_optiscaler_folder_dialog(&mut self, ctx: &egui::Context, entry_id: String) {
         if self.picker_open {
             return;
         }
-        let initial_dir = self
-            .watch_optiscaler_folder_path
-            .clone()
+        let entry = self.watch_entries.iter().find(|e| e.id == entry_id);
+        let initial_dir = entry
+            .and_then(|e| e.optiscaler_folder.clone())
             .filter(|dir| dir.exists())
-            .or_else(|| self.watch_folder_path.clone().filter(|dir| dir.exists()));
+            .or_else(|| {
+                entry
+                    .map(|e| e.screenshot_folder.clone())
+                    .filter(|d| d.exists())
+            });
 
         self.picker_open = true;
         let tx = self.picker_tx.clone();
@@ -1187,38 +1250,51 @@ impl UpscaleCompareApp {
                     dialog = dialog.set_directory(dir);
                 }
                 let path = dialog.pick_folder();
-                let _ = tx.send(PickerResult::PickOptiScalerFolder { path });
+                let _ = tx.send(PickerResult::PickOptiScalerFolder { entry_id, path });
                 ctx_clone.request_repaint();
             })
             .ok();
     }
 
     fn start_watch_folder(&mut self, ctx: &egui::Context, show_toast: bool) {
-        let Some(folder) = self.watch_folder_path.clone() else {
-            self.watch_modal_error = Some("Choose a screenshot folder to watch first.".to_string());
+        self.save_watch_config_now();
+        let enabled_entries: Vec<WatchEntry> = self
+            .watch_entries
+            .iter()
+            .filter(|e| e.enabled && !e.screenshot_folder.as_os_str().is_empty())
+            .cloned()
+            .collect();
+        if enabled_entries.is_empty() {
+            self.watch_modal_error = Some(if self.watch_entries.is_empty() {
+                "Add a screenshot folder to watch first.".to_string()
+            } else {
+                "Enable at least one watch folder entry first.".to_string()
+            });
             return;
-        };
+        }
+
         self.stop_watch_folder();
-        let opti_folder = self.watch_optiscaler_folder_path.clone();
-        let cfg = WatchConfig::new(folder.clone(), opti_folder.clone());
+        let cfg = WatchConfig::from_entries(enabled_entries.clone());
         let ctx_clone = ctx.clone();
         match FolderWatcher::start(cfg, move || {
             ctx_clone.request_repaint();
         }) {
             Ok(watcher) => {
+                let active_count = watcher.active_entry_count();
                 self.watch_watcher = Some(watcher);
                 self.watch_modal_error = None;
                 self.watch_limit_notified = false;
                 if show_toast {
-                    let folder_name = folder
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .filter(|s| !s.is_empty())
-                        .unwrap_or("folder");
-                    let msg = if opti_folder.is_some() {
-                        format!("Watching {folder_name} with OptiScaler")
+                    let msg = if active_count == 1 {
+                        let only = &enabled_entries[0];
+                        let title = only.display_title();
+                        if only.optiscaler_folder.is_some() {
+                            format!("Watching {title} with OptiScaler")
+                        } else {
+                            format!("Watching {title} for new screenshots")
+                        }
                     } else {
-                        format!("Watching {folder_name} for new screenshots")
+                        format!("Watching {active_count} folders for new screenshots")
                     };
                     self.error_message = None;
                     self.notice_message = Some((msg, Instant::now()));
@@ -1238,28 +1314,29 @@ impl UpscaleCompareApp {
         self.watch_limit_notified = false;
     }
 
-    fn optiscaler_folder_preview(&mut self) -> Option<OptiScalerPreviewResult> {
-        let path = self.watch_optiscaler_folder_path.clone()?;
+    fn optiscaler_folder_preview_for(&mut self, path: &std::path::Path) -> OptiScalerPreviewResult {
         let now = Instant::now();
         if let Some((cached_path, fetched_at, res)) = &self.watch_preview_cache {
-            if cached_path == &path && now.duration_since(*fetched_at) < Duration::from_secs(1) {
-                return Some(res.clone());
+            if cached_path.as_path() == path
+                && now.duration_since(*fetched_at) < Duration::from_secs(1)
+            {
+                return res.clone();
             }
         }
         let needs_new = self
             .watch_preview_reader
             .as_ref()
-            .is_none_or(|reader| reader.source() != path.as_path());
+            .is_none_or(|reader| reader.source() != path);
         if needs_new {
-            self.watch_preview_reader = Some(OptiScalerDirReader::new(path.clone()));
+            self.watch_preview_reader = Some(OptiScalerDirReader::new(path.to_path_buf()));
         }
         let res = self
             .watch_preview_reader
             .as_mut()
             .expect("watch_preview_reader was just initialized")
             .refresh();
-        self.watch_preview_cache = Some((path, now, res.clone()));
-        Some(res)
+        self.watch_preview_cache = Some((path.to_path_buf(), now, res.clone()));
+        res
     }
 
     fn begin_import_comparison(&mut self, path: PathBuf) {
@@ -1495,21 +1572,40 @@ impl UpscaleCompareApp {
                         self.begin_import_comparison(path);
                     }
                 }
-                PickerResult::PickWatchFolder { path } => {
+                PickerResult::PickWatchFolder { entry_id, path } => {
                     if let Some(path) = path {
-                        self.watch_folder_path = Some(path);
-                        self.watch_modal_error = None;
-                        if self.is_watching() {
-                            self.start_watch_folder(ctx, true);
+                        match entry_id {
+                            Some(id) => {
+                                if let Some(entry) =
+                                    self.watch_entries.iter_mut().find(|e| e.id == id)
+                                {
+                                    entry.screenshot_folder = path;
+                                }
+                            }
+                            None => {
+                                if self.watch_entries.len() < MAX_WATCH_ENTRIES {
+                                    let entry = WatchEntry::new(path, None, "");
+                                    let new_id = entry.id.clone();
+                                    self.watch_entries.push(entry);
+                                    self.watch_editing_entry_id = Some(new_id);
+                                }
+                            }
                         }
+                        self.watch_modal_error = None;
+                        self.save_watch_config_now();
+                        self.sync_live_watcher(ctx, false);
                     }
                 }
-                PickerResult::PickOptiScalerFolder { path } => {
+                PickerResult::PickOptiScalerFolder { entry_id, path } => {
                     if let Some(path) = path {
-                        self.watch_optiscaler_folder_path = Some(path);
-                        self.watch_preview_cache = None;
-                        if self.is_watching() {
-                            self.start_watch_folder(ctx, true);
+                        if let Some(entry) =
+                            self.watch_entries.iter_mut().find(|e| e.id == entry_id)
+                        {
+                            entry.optiscaler_folder = Some(path);
+                            self.watch_preview_cache = None;
+                            self.watch_modal_error = None;
+                            self.save_watch_config_now();
+                            self.sync_live_watcher(ctx, false);
                         }
                     }
                 }
@@ -1954,6 +2050,10 @@ impl UpscaleCompareApp {
                             None
                         };
                     }
+                    ActiveModal::WatchFolder => {
+                        self.flush_watch_config_if_dirty(ctx);
+                        self.modal = None;
+                    }
                     ActiveModal::WatchFolderGuide => {
                         self.modal = Some(ActiveModal::WatchFolder);
                     }
@@ -2279,18 +2379,21 @@ impl UpscaleCompareApp {
                             Pos2::new(watch_right_anchor - pill_w, rect.center().y - pill_h * 0.5),
                             Vec2::new(pill_w, pill_h),
                         );
-                        let folder_hint = self
-                            .watch_folder_path
-                            .as_deref()
-                            .and_then(|p| p.file_name())
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("folder");
-                        let hover_text = if self.watch_optiscaler_folder_path.is_some() {
-                            format!(
-                                "Watching {folder_hint} with OptiScaler — click to manage or stop"
-                            )
+                        let enabled_entries: Vec<&WatchEntry> =
+                            self.watch_entries.iter().filter(|e| e.enabled).collect();
+                        let hover_text = if enabled_entries.len() == 1 {
+                            let only = enabled_entries[0];
+                            let title = only.display_title();
+                            if only.optiscaler_folder.is_some() {
+                                format!(
+                                    "Watching {title} with OptiScaler — click to manage or stop"
+                                )
+                            } else {
+                                format!("Watching {title} — click to manage or stop")
+                            }
                         } else {
-                            format!("Watching {folder_hint} — click to manage or stop")
+                            let n = enabled_entries.len().max(1);
+                            format!("Watching {n} folders — click to manage or stop")
                         };
                         let resp = ui
                             .allocate_rect(pill_rect, Sense::click())
@@ -5138,6 +5241,10 @@ impl UpscaleCompareApp {
                         None
                     };
                 }
+                Some(ActiveModal::WatchFolder) => {
+                    self.flush_watch_config_if_dirty(ctx);
+                    self.modal = None;
+                }
                 Some(ActiveModal::WatchFolderGuide) => {
                     self.modal = Some(ActiveModal::WatchFolder);
                 }
@@ -6143,143 +6250,578 @@ impl UpscaleCompareApp {
     }
 
     fn render_watch_folder_modal_body(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
+        ui.set_width(inner_w);
+        ui.set_max_width(inner_w);
+
         let body_color = Color32::from_rgb(0xb4, 0xb9, 0xc3);
         let busy_picker = self.picker_open;
 
-        ui.label(
-            RichText::new(
-                "Automatically import newly saved screenshots from a folder into this comparison. Files are read in place and never modified.",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Save one or more screenshot folders and watch all enabled entries simultaneously. Folders are remembered across restarts; files are read in place and never modified.",
+                )
+                .font(font_regular(12.0))
+                .color(body_color),
             )
-            .font(font_regular(12.0))
-            .color(body_color),
+            .wrap(),
         );
 
-        // 1. Screenshot folder (required)
         ui.add_space(14.0);
-        ui.label(
-            RichText::new("Screenshot folder")
-                .font(font_semibold(12.0))
-                .color(TEXT_LABEL),
-        );
-        ui.add_space(5.0);
 
-        let browse_w =
-            measure_text_button_width(ui.painter(), "Browse…", font_semibold(11.5), 12.0);
-        let clear_w = measure_text_button_width(ui.painter(), "Clear", font_semibold(11.5), 11.0);
-        let row_gap = 8.0f32;
-        let folder_box_w = (inner_w - browse_w - row_gap).max(120.0);
+        // Section header: Saved folders + Add folder button
+        let add_label = "+ Add folder";
+        let add_w = measure_text_button_width(ui.painter(), add_label, font_semibold(11.5), 11.0);
+        let can_add = !busy_picker && self.watch_entries.len() < MAX_WATCH_ENTRIES;
+        let mut trigger_add = false;
 
         ui.allocate_ui_with_layout(
-            Vec2::new(inner_w, 34.0),
+            Vec2::new(inner_w, 30.0),
             Layout::left_to_right(Align::Center),
             |ui| {
-                ui.spacing_mut().item_spacing.x = row_gap;
-                let (path_text, is_placeholder) = match &self.watch_folder_path {
-                    Some(p) => (p.to_string_lossy().into_owned(), false),
-                    None => ("No folder selected".to_string(), true),
-                };
-                render_readonly_path_box(ui, folder_box_w, 34.0, &path_text, is_placeholder);
-                if secondary_button(ui, "Browse…", Vec2::new(browse_w, 34.0), !busy_picker)
-                    .clicked()
-                {
-                    self.request_watch_folder_dialog(ctx);
+                ui.label(
+                    RichText::new("Watched folders")
+                        .font(font_semibold(12.5))
+                        .color(TEXT_MODAL),
+                );
+                if !self.watch_entries.is_empty() {
+                    let enabled_n = self.enabled_watch_entry_count();
+                    ui.add_space(6.0);
+                    ui.label(
+                        RichText::new(format!(
+                            "({enabled_n}/{} enabled)",
+                            self.watch_entries.len()
+                        ))
+                        .font(font_regular(11.0))
+                        .color(TEXT_MUTED),
+                    );
                 }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if secondary_button(ui, add_label, Vec2::new(add_w, 28.0), can_add).clicked() {
+                        trigger_add = true;
+                    }
+                });
             },
         );
 
-        // 2. OptiScaler folder (optional)
-        ui.add_space(14.0);
-        ui.label(
-            RichText::new("OptiScaler folder (optional)")
-                .font(font_semibold(12.0))
-                .color(TEXT_LABEL),
-        );
-        ui.add_space(5.0);
-
-        let has_opti_folder = self.watch_optiscaler_folder_path.is_some();
-        let opti_btns_w = if has_opti_folder {
-            browse_w + row_gap + clear_w + row_gap
-        } else {
-            browse_w + row_gap
-        };
-        let opti_box_w = (inner_w - opti_btns_w).max(120.0);
-        let mut clear_opti_folder = false;
-
-        ui.allocate_ui_with_layout(
-            Vec2::new(inner_w, 34.0),
-            Layout::left_to_right(Align::Center),
-            |ui| {
-                ui.spacing_mut().item_spacing.x = row_gap;
-                let (folder_text, is_placeholder) = match &self.watch_optiscaler_folder_path {
-                    Some(p) => (p.to_string_lossy().into_owned(), false),
-                    None => ("None — use screenshot filenames".to_string(), true),
-                };
-                render_readonly_path_box(ui, opti_box_w, 34.0, &folder_text, is_placeholder);
-                if secondary_button(ui, "Browse…", Vec2::new(browse_w, 34.0), !busy_picker)
-                    .clicked()
-                {
-                    self.request_optiscaler_folder_dialog(ctx);
-                }
-                if has_opti_folder
-                    && secondary_button(ui, "Clear", Vec2::new(clear_w, 34.0), !busy_picker)
-                        .clicked()
-                {
-                    clear_opti_folder = true;
-                }
-            },
-        );
-
-        if clear_opti_folder {
-            self.watch_optiscaler_folder_path = None;
-            self.watch_preview_reader = None;
-            self.watch_preview_cache = None;
-            if self.is_watching() {
-                self.start_watch_folder(ctx, true);
-            }
+        if trigger_add {
+            self.flush_watch_config_if_dirty(ctx);
+            self.request_watch_folder_dialog(ctx, None);
         }
 
-        // Live OptiScaler status preview when an OptiScaler folder is configured
-        if let Some(preview) = self.optiscaler_folder_preview() {
-            ui.add_space(6.0);
-            match preview {
-                Ok(Some((log_path, opti_state))) => {
-                    let log_name = log_path
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("OptiScaler.log");
-                    if let Some(summary) = opti_state.preview_summary() {
-                        ui.label(
-                            RichText::new(format!("Detected ({log_name}): {summary}"))
-                                .font(font_regular(11.0))
-                                .color(ACCENT),
-                        );
-                    } else {
-                        ui.label(
-                            RichText::new(format!(
-                                "Found {log_name} — waiting for OptiScaler upscaler activity."
-                            ))
-                            .font(font_regular(11.0))
+        ui.add_space(8.0);
+
+        let card_inner_w = (inner_w - 26.0).max(160.0); // 12px padding + 1px border per side
+        let browse_w =
+            measure_text_button_width(ui.painter(), "Browse…", font_semibold(11.5), 11.0);
+        let clear_w = measure_text_button_width(ui.painter(), "Clear", font_semibold(11.5), 10.0);
+        let edit_w = measure_text_button_width(ui.painter(), "Edit", font_semibold(11.0), 10.0);
+        let done_w = measure_text_button_width(ui.painter(), "Done", font_semibold(11.0), 10.0);
+        let row_gap = 8.0f32;
+
+        if self.watch_entries.is_empty() {
+            Frame::new()
+                .fill(BG_SURFACE)
+                .stroke(Stroke::new(1.0_f32, BORDER_ITEM))
+                .corner_radius(CornerRadius::same(7))
+                .inner_margin(Margin::symmetric(14, 14))
+                .show(ui, |ui| {
+                    ui.set_width((inner_w - 30.0).max(160.0));
+                    ui.set_max_width((inner_w - 30.0).max(160.0));
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(
+                                "No folders configured yet. Click + Add folder to select a game screenshot folder or a root folder with per-game subfolders (e.g. Videos\\NVIDIA).",
+                            )
+                            .font(font_regular(11.5))
                             .color(TEXT_MUTED),
-                        );
+                        )
+                        .wrap(),
+                    );
+                });
+        } else {
+            // Collect deferred actions so we can mutate watch_entries cleanly after the loop.
+            enum EntryAction {
+                ToggleEnabled(String),
+                ToggleEdit(String),
+                Remove(String),
+                PickScreenshot(String),
+                PickOptiScaler(String),
+                ClearOptiScaler(String),
+            }
+            let mut action: Option<EntryAction> = None;
+            let mut title_changed = false;
+            let mut title_lost_focus = false;
+
+            // Pre-fetch OptiScaler preview for whichever entry is currently expanded (if any).
+            let expanded_opti_preview: Option<(String, OptiScalerPreviewResult)> = self
+                .watch_editing_entry_id
+                .clone()
+                .and_then(|edit_id| {
+                    self.watch_entries
+                        .iter()
+                        .find(|e| e.id == edit_id)
+                        .and_then(|e| e.optiscaler_folder.clone())
+                        .map(|opti_path| (edit_id, opti_path))
+                })
+                .map(|(edit_id, opti_path)| {
+                    let preview = self.optiscaler_folder_preview_for(&opti_path);
+                    (edit_id, preview)
+                });
+
+            let editing_id_snapshot = self.watch_editing_entry_id.clone();
+
+            for (idx, entry) in self.watch_entries.iter_mut().enumerate() {
+                if idx > 0 {
+                    ui.add_space(8.0);
+                }
+                let entry_id = entry.id.clone();
+                let is_editing = editing_id_snapshot.as_deref() == Some(entry_id.as_str());
+                let is_enabled = entry.enabled;
+                let title = entry.display_title();
+                let card_bg = if is_enabled { BG_SURFACE } else { BG_INPUT };
+                let card_border = if is_editing {
+                    BORDER_HOVER
+                } else if is_enabled {
+                    BORDER_SEGMENTED_ACTIVE
+                } else {
+                    BORDER_ITEM
+                };
+
+                ui.push_id(&entry_id, |ui| {
+                    Frame::new()
+                        .fill(card_bg)
+                        .stroke(Stroke::new(1.0_f32, card_border))
+                        .corner_radius(CornerRadius::same(7))
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .show(ui, |ui| {
+                            ui.set_width(card_inner_w);
+                            ui.set_max_width(card_inner_w);
+
+                            // Header row: Checkbox + Title + Edit/Done + Remove (×)
+                            let btn_w = if is_editing { done_w } else { edit_w };
+                            let remove_w = 24.0f32;
+                            ui.allocate_ui_with_layout(
+                                Vec2::new(card_inner_w, 26.0),
+                                Layout::left_to_right(Align::Center),
+                                |ui| {
+                                    ui.spacing_mut().item_spacing.x = 0.0;
+                                    // Enable/disable checkbox
+                                    let (cb_hit, cb_resp) =
+                                        ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
+                                    if cb_resp.hovered() && !busy_picker {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if cb_resp.clicked() && !busy_picker {
+                                        action = Some(EntryAction::ToggleEnabled(entry_id.clone()));
+                                    }
+                                    let cb_rect =
+                                        Rect::from_center_size(cb_hit.center(), Vec2::splat(16.0));
+                                    ui.painter().rect(
+                                        cb_rect,
+                                        CornerRadius::same(4),
+                                        if is_enabled { ACCENT } else { BG_MODAL },
+                                        Stroke::new(
+                                            1.0_f32,
+                                            if is_enabled {
+                                                ACCENT
+                                            } else if cb_resp.hovered() {
+                                                BORDER_HOVER
+                                            } else {
+                                                BORDER_INPUT
+                                            },
+                                        ),
+                                        StrokeKind::Inside,
+                                    );
+                                    if is_enabled {
+                                        let c = cb_rect.center();
+                                        let check_stroke = Stroke::new(1.8_f32, ACCENT_INK);
+                                        ui.painter().line_segment(
+                                            [
+                                                Pos2::new(c.x - 4.0, c.y + 0.2),
+                                                Pos2::new(c.x - 1.2, c.y + 3.0),
+                                            ],
+                                            check_stroke,
+                                        );
+                                        ui.painter().line_segment(
+                                            [
+                                                Pos2::new(c.x - 1.2, c.y + 3.0),
+                                                Pos2::new(c.x + 4.2, c.y - 2.8),
+                                            ],
+                                            check_stroke,
+                                        );
+                                    }
+                                    ui.add_space(8.0);
+
+                                    // Entry title (click toggles edit)
+                                    let title_max_w =
+                                        (card_inner_w - 28.0 - btn_w - remove_w - 16.0).max(60.0);
+                                    let (title_rect, title_resp) = ui.allocate_exact_size(
+                                        Vec2::new(title_max_w, 24.0),
+                                        Sense::click(),
+                                    );
+                                    if title_resp.hovered() && !busy_picker {
+                                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                    }
+                                    if title_resp.clicked() && !busy_picker {
+                                        action = Some(EntryAction::ToggleEdit(entry_id.clone()));
+                                    }
+                                    let title_color = if is_enabled {
+                                        TEXT_MODAL
+                                    } else {
+                                        TEXT_MUTED
+                                    };
+                                    let title_galley = layout_truncated(
+                                        ui.painter(),
+                                        &title,
+                                        font_semibold(12.0),
+                                        title_color,
+                                        title_max_w,
+                                    );
+                                    ui.painter().galley(
+                                        Pos2::new(
+                                            title_rect.left(),
+                                            title_rect.center().y - title_galley.size().y * 0.5,
+                                        ),
+                                        title_galley,
+                                        title_color,
+                                    );
+
+                                    // Right controls: Edit/Done + Remove (×)
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.spacing_mut().item_spacing.x = 6.0;
+                                        let (rm_rect, rm_resp) = ui.allocate_exact_size(
+                                            Vec2::splat(remove_w),
+                                            Sense::click(),
+                                        );
+                                        let rm_hover = rm_resp.hovered() && !busy_picker;
+                                        if rm_hover {
+                                            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+                                            ui.painter().rect_filled(
+                                                rm_rect,
+                                                CornerRadius::same(5),
+                                                Color32::from_rgb(0x3a, 0x20, 0x24),
+                                            );
+                                        }
+                                        ui.painter().text(
+                                            rm_rect.center(),
+                                            egui::Align2::CENTER_CENTER,
+                                            "×",
+                                            font_semibold(14.0),
+                                            if rm_hover {
+                                                Color32::from_rgb(0xff, 0x99, 0x99)
+                                            } else {
+                                                TEXT_MUTED
+                                            },
+                                        );
+                                        if rm_resp
+                                            .on_hover_text("Remove watch folder")
+                                            .clicked()
+                                            && !busy_picker
+                                        {
+                                            action = Some(EntryAction::Remove(entry_id.clone()));
+                                        }
+
+                                        if secondary_button(
+                                            ui,
+                                            if is_editing { "Done" } else { "Edit" },
+                                            Vec2::new(btn_w, 24.0),
+                                            !busy_picker,
+                                        )
+                                        .clicked()
+                                        {
+                                            action =
+                                                Some(EntryAction::ToggleEdit(entry_id.clone()));
+                                        }
+                                    });
+                                },
+                            );
+
+                            if !is_editing {
+                                // Compact summary view
+                                ui.add_space(4.0);
+                                let shot_summary = format!(
+                                    "Screenshots: {}",
+                                    entry.screenshot_folder.to_string_lossy()
+                                );
+                                let (r1, _) = ui.allocate_exact_size(
+                                    Vec2::new(card_inner_w, 16.0),
+                                    Sense::hover(),
+                                );
+                                let g1 = layout_truncated(
+                                    ui.painter(),
+                                    &shot_summary,
+                                    font_regular(11.0),
+                                    TEXT_MUTED,
+                                    card_inner_w,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(r1.left(), r1.center().y - g1.size().y * 0.5),
+                                    g1,
+                                    TEXT_MUTED,
+                                );
+
+                                let opti_summary = match &entry.optiscaler_folder {
+                                    Some(p) => format!("OptiScaler: {}", p.to_string_lossy()),
+                                    None => "OptiScaler: None (filenames only)".to_string(),
+                                };
+                                let (r2, _) = ui.allocate_exact_size(
+                                    Vec2::new(card_inner_w, 16.0),
+                                    Sense::hover(),
+                                );
+                                let g2 = layout_truncated(
+                                    ui.painter(),
+                                    &opti_summary,
+                                    font_regular(11.0),
+                                    if entry.optiscaler_folder.is_some() {
+                                        TEXT_LABEL
+                                    } else {
+                                        TEXT_HINT
+                                    },
+                                    card_inner_w,
+                                );
+                                ui.painter().galley(
+                                    Pos2::new(r2.left(), r2.center().y - g2.size().y * 0.5),
+                                    g2,
+                                    if entry.optiscaler_folder.is_some() {
+                                        TEXT_LABEL
+                                    } else {
+                                        TEXT_HINT
+                                    },
+                                );
+                            } else {
+                                // Expanded editor view
+                                ui.add_space(10.0);
+
+                                // 1. Screenshot folder
+                                ui.label(
+                                    RichText::new("Screenshot folder")
+                                        .font(font_semibold(11.5))
+                                        .color(TEXT_LABEL),
+                                );
+                                ui.add_space(4.0);
+                                let folder_box_w = (card_inner_w - browse_w - row_gap).max(100.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(card_inner_w, 32.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = row_gap;
+                                        let path_text =
+                                            entry.screenshot_folder.to_string_lossy().into_owned();
+                                        render_readonly_path_box(
+                                            ui,
+                                            folder_box_w,
+                                            32.0,
+                                            &path_text,
+                                            false,
+                                        );
+                                        if secondary_button(
+                                            ui,
+                                            "Browse…",
+                                            Vec2::new(browse_w, 32.0),
+                                            !busy_picker,
+                                        )
+                                        .clicked()
+                                        {
+                                            action =
+                                                Some(EntryAction::PickScreenshot(entry_id.clone()));
+                                        }
+                                    },
+                                );
+
+                                // 2. OptiScaler folder (optional)
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("OptiScaler folder (optional)")
+                                        .font(font_semibold(11.5))
+                                        .color(TEXT_LABEL),
+                                );
+                                ui.add_space(4.0);
+                                let has_opti = entry.optiscaler_folder.is_some();
+                                let opti_btns_w = if has_opti {
+                                    browse_w + row_gap + clear_w + row_gap
+                                } else {
+                                    browse_w + row_gap
+                                };
+                                let opti_box_w = (card_inner_w - opti_btns_w).max(100.0);
+                                ui.allocate_ui_with_layout(
+                                    Vec2::new(card_inner_w, 32.0),
+                                    Layout::left_to_right(Align::Center),
+                                    |ui| {
+                                        ui.spacing_mut().item_spacing.x = row_gap;
+                                        let (folder_text, is_placeholder) =
+                                            match &entry.optiscaler_folder {
+                                                Some(p) => (p.to_string_lossy().into_owned(), false),
+                                                None => (
+                                                    "None — use screenshot filenames".to_string(),
+                                                    true,
+                                                ),
+                                            };
+                                        render_readonly_path_box(
+                                            ui,
+                                            opti_box_w,
+                                            32.0,
+                                            &folder_text,
+                                            is_placeholder,
+                                        );
+                                        if secondary_button(
+                                            ui,
+                                            "Browse…",
+                                            Vec2::new(browse_w, 32.0),
+                                            !busy_picker,
+                                        )
+                                        .clicked()
+                                        {
+                                            action =
+                                                Some(EntryAction::PickOptiScaler(entry_id.clone()));
+                                        }
+                                        if has_opti
+                                            && secondary_button(
+                                                ui,
+                                                "Clear",
+                                                Vec2::new(clear_w, 32.0),
+                                                !busy_picker,
+                                            )
+                                            .clicked()
+                                        {
+                                            action = Some(EntryAction::ClearOptiScaler(
+                                                entry_id.clone(),
+                                            ));
+                                        }
+                                    },
+                                );
+
+                                // Live OptiScaler status preview for expanded entry
+                                if let Some((_, preview)) = expanded_opti_preview
+                                    .as_ref()
+                                    .filter(|(id, _)| id == &entry_id)
+                                {
+                                    ui.add_space(5.0);
+                                    let (preview_text, preview_color) = match preview {
+                                        Ok(Some((log_path, opti_state))) => {
+                                            let log_name = log_path
+                                                .file_name()
+                                                .and_then(|n| n.to_str())
+                                                .unwrap_or("OptiScaler.log");
+                                            if let Some(summary) = opti_state.preview_summary() {
+                                                (format!("Detected ({log_name}): {summary}"), ACCENT)
+                                            } else {
+                                                (
+                                                    format!(
+                                                        "Found {log_name} — waiting for OptiScaler upscaler activity."
+                                                    ),
+                                                    TEXT_MUTED,
+                                                )
+                                            }
+                                        }
+                                        Ok(None) => (
+                                            "No OptiScaler*.log found yet — will detect automatically once the game starts."
+                                                .to_string(),
+                                            TEXT_MUTED,
+                                        ),
+                                        Err(_) => (
+                                            "OptiScaler log not readable yet — will retry automatically as screenshots arrive."
+                                                .to_string(),
+                                            TEXT_MUTED,
+                                        ),
+                                    };
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(preview_text)
+                                                .font(font_regular(11.0))
+                                                .color(preview_color),
+                                        )
+                                        .wrap(),
+                                    );
+                                }
+
+                                // 3. Custom game title (optional)
+                                ui.add_space(10.0);
+                                ui.label(
+                                    RichText::new("Custom game title (optional)")
+                                        .font(font_semibold(11.5))
+                                        .color(TEXT_LABEL),
+                                );
+                                ui.add_space(4.0);
+                                let edit_resp = ui.add(
+                                    egui::TextEdit::singleline(&mut entry.custom_game_title)
+                                        .font(font_regular(12.5))
+                                        .text_color(TEXT_PRIMARY)
+                                        .background_color(BG_INPUT)
+                                        .margin(Margin::symmetric(10, 7))
+                                        .min_size(Vec2::new(card_inner_w, 32.0))
+                                        .vertical_align(Align::Center)
+                                        .char_limit(120)
+                                        .desired_width(card_inner_w)
+                                        .hint_text(
+                                            RichText::new("Auto-detect from folder / OptiScaler")
+                                                .color(TEXT_PLACEHOLDER),
+                                        ),
+                                );
+                                if edit_resp.changed() {
+                                    title_changed = true;
+                                }
+                                if edit_resp.lost_focus() {
+                                    title_lost_focus = true;
+                                }
+                            }
+                        });
+                });
+            }
+
+            if title_changed {
+                self.watch_config_dirty = true;
+            }
+            if title_lost_focus {
+                self.flush_watch_config_if_dirty(ctx);
+            }
+
+            if let Some(act) = action {
+                match act {
+                    EntryAction::ToggleEnabled(id) => {
+                        if let Some(e) = self.watch_entries.iter_mut().find(|e| e.id == id) {
+                            e.enabled = !e.enabled;
+                        }
+                        self.watch_modal_error = None;
+                        self.save_watch_config_now();
+                        self.sync_live_watcher(ctx, false);
                     }
-                }
-                Ok(None) => {
-                    ui.label(
-                        RichText::new(
-                            "No OptiScaler*.log found yet — will detect automatically once the game starts.",
-                        )
-                        .font(font_regular(11.0))
-                        .color(TEXT_MUTED),
-                    );
-                }
-                Err(_) => {
-                    ui.label(
-                        RichText::new(
-                            "OptiScaler log not readable yet — will retry automatically as screenshots arrive.",
-                        )
-                        .font(font_regular(11.0))
-                        .color(TEXT_MUTED),
-                    );
+                    EntryAction::ToggleEdit(id) => {
+                        self.flush_watch_config_if_dirty(ctx);
+                        if self.watch_editing_entry_id.as_deref() == Some(id.as_str()) {
+                            self.watch_editing_entry_id = None;
+                        } else {
+                            self.watch_editing_entry_id = Some(id);
+                            self.watch_preview_cache = None;
+                        }
+                    }
+                    EntryAction::Remove(id) => {
+                        self.watch_entries.retain(|e| e.id != id);
+                        if self.watch_editing_entry_id.as_deref() == Some(id.as_str()) {
+                            self.watch_editing_entry_id = None;
+                        }
+                        self.watch_preview_cache = None;
+                        self.watch_modal_error = None;
+                        self.save_watch_config_now();
+                        self.sync_live_watcher(ctx, false);
+                    }
+                    EntryAction::PickScreenshot(id) => {
+                        self.flush_watch_config_if_dirty(ctx);
+                        self.request_watch_folder_dialog(ctx, Some(id));
+                    }
+                    EntryAction::PickOptiScaler(id) => {
+                        self.flush_watch_config_if_dirty(ctx);
+                        self.request_optiscaler_folder_dialog(ctx, id);
+                    }
+                    EntryAction::ClearOptiScaler(id) => {
+                        if let Some(e) = self.watch_entries.iter_mut().find(|e| e.id == id) {
+                            e.optiscaler_folder = None;
+                        }
+                        self.watch_preview_reader = None;
+                        self.watch_preview_cache = None;
+                        self.save_watch_config_now();
+                        self.sync_live_watcher(ctx, false);
+                    }
                 }
             }
         }
@@ -6292,26 +6834,35 @@ impl UpscaleCompareApp {
             .corner_radius(CornerRadius::same(7))
             .inner_margin(Margin::symmetric(12, 10))
             .show(ui, |ui| {
-                ui.set_width((inner_w - 24.0).max(120.0));
-                ui.label(
-                    RichText::new(
-                        "Pick the game folder containing OptiScaler.ini to auto-name screenshots and fill Comparison details. Set LogToFile=true (use LogLevel=1 Debug for live DLSS presets and inactive-upscaler detection).",
+                let helper_w = (inner_w - 26.0).max(120.0);
+                ui.set_width(helper_w);
+                ui.set_max_width(helper_w);
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Pick the game folder containing OptiScaler.ini to auto-name screenshots and fill Comparison details. Set LogToFile=true (use LogLevel=1 Debug for live DLSS presets and inactive-upscaler detection).",
+                        )
+                        .font(font_regular(11.0))
+                        .color(TEXT_MUTED),
                     )
-                    .font(font_regular(11.0))
-                    .color(TEXT_MUTED),
+                    .wrap(),
                 );
                 ui.add_space(4.0);
                 if inline_text_link(ui, "Setup guide & limitations", 11.0).clicked() {
+                    self.flush_watch_config_if_dirty(ctx);
                     self.modal = Some(ActiveModal::WatchFolderGuide);
                 }
             });
 
         if let Some(err) = &self.watch_modal_error {
             ui.add_space(10.0);
-            ui.label(
-                RichText::new(err)
-                    .font(font_regular(11.5))
-                    .color(TOAST_ERR_TEXT),
+            ui.add(
+                egui::Label::new(
+                    RichText::new(err)
+                        .font(font_regular(11.5))
+                        .color(TOAST_ERR_TEXT),
+                )
+                .wrap(),
             );
         }
     }
@@ -6319,7 +6870,8 @@ impl UpscaleCompareApp {
     fn render_watch_folder_modal_footer(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
         ui.add_space(16.0);
         let watching = self.is_watching();
-        let can_start = self.watch_folder_path.is_some() && !self.picker_open;
+        let enabled_count = self.enabled_watch_entry_count();
+        let can_start = enabled_count > 0 && !self.picker_open;
         let toggle_label = if watching {
             "Stop watching"
         } else {
@@ -6329,13 +6881,32 @@ impl UpscaleCompareApp {
             measure_text_button_width(ui.painter(), toggle_label, font_semibold(12.0), 14.0);
         let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
 
+        let mut stop_clicked = false;
+        let mut start_clicked = false;
+        let mut close_clicked = false;
+
         ui.allocate_ui_with_layout(
             Vec2::new(inner_w, 36.0),
             Layout::left_to_right(Align::Center),
             |ui| {
                 // Left: compact live status indicator
+                let active_folders = self
+                    .watch_watcher
+                    .as_ref()
+                    .map(|w| w.active_entry_count())
+                    .unwrap_or(enabled_count);
                 let status_text = if watching {
-                    format!("Watching · {}/{MAX_IMAGES} images", self.state.images.len())
+                    let noun = if active_folders == 1 {
+                        "folder"
+                    } else {
+                        "folders"
+                    };
+                    format!(
+                        "Watching {active_folders} {noun} · {}/{MAX_IMAGES}",
+                        self.state.images.len()
+                    )
+                } else if enabled_count > 0 {
+                    format!("{enabled_count} enabled · Not watching")
                 } else {
                     "Not watching".to_string()
                 };
@@ -6357,25 +6928,34 @@ impl UpscaleCompareApp {
                         if secondary_button(ui, toggle_label, Vec2::new(toggle_w, 36.0), true)
                             .clicked()
                         {
-                            self.stop_watch_folder();
-                            self.notice_message =
-                                Some(("Stopped watching folder".to_string(), Instant::now()));
+                            stop_clicked = true;
                         }
                     } else if primary_button(ui, toggle_label, Vec2::new(toggle_w, 36.0), can_start)
                         .clicked()
                     {
-                        self.start_watch_folder(ctx, true);
-                        if self.is_watching() {
-                            self.modal = None;
-                        }
+                        start_clicked = true;
                     }
 
                     if secondary_button(ui, "Close", Vec2::new(close_w, 36.0), true).clicked() {
-                        self.modal = None;
+                        close_clicked = true;
                     }
                 });
             },
         );
+
+        if stop_clicked {
+            self.flush_watch_config_if_dirty(ctx);
+            self.stop_watch_folder();
+            self.notice_message = Some(("Stopped watching folders".to_string(), Instant::now()));
+        } else if start_clicked {
+            self.start_watch_folder(ctx, true);
+            if self.is_watching() {
+                self.modal = None;
+            }
+        } else if close_clicked {
+            self.flush_watch_config_if_dirty(ctx);
+            self.modal = None;
+        }
     }
 
     fn render_watch_folder_guide_modal_body(&mut self, ui: &mut Ui, inner_w: f32) {
@@ -6440,6 +7020,10 @@ impl UpscaleCompareApp {
         draw_bullet(
             ui,
             "100% read-only: watches the folder via standard directory polling, never modifies files or OptiScaler.ini, and uses zero hooks or DLL injection.",
+        );
+        draw_bullet(
+            ui,
+            "Save multiple folder entries persistently across app restarts and watch all enabled entries simultaneously. Each screenshot matches the most specific enabled folder (or, if two entries share the exact same screenshot folder, the one with the most recently updated OptiScaler*.log).",
         );
         draw_bullet(
             ui,
@@ -6574,7 +7158,7 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
-            "Game title is auto-detected from per-game screenshot subfolders, OptiScaler.log, the selected OptiScaler folder, or a known capture folder name; otherwise enter it manually (Graphics settings and Description stay manual). DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
+            "Game title precedence: an entry's optional Custom game title overrides auto-detected titles (per-game screenshot subfolder > OptiScaler.log / OptiScaler folder > known capture folder name). Graphics settings and Description stay manual. DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
         );
         draw_bullet(
             ui,
