@@ -7019,11 +7019,11 @@ impl UpscaleCompareApp {
         );
         draw_bullet(
             ui,
-            "100% read-only: watches the folder via standard directory polling, never modifies files or OptiScaler.ini, and uses zero hooks or DLL injection.",
+            "100% read-only: watches folders via standard directory polling, never modifies screenshots or OptiScaler.ini, and uses zero hooks or DLL injection.",
         );
         draw_bullet(
             ui,
-            "Save multiple folder entries persistently across app restarts and watch all enabled entries simultaneously. Each screenshot matches the most specific enabled folder (or, if two entries share the exact same screenshot folder, the one with the most recently updated OptiScaler*.log).",
+            "Saved persistently in %APPDATA%\\UpscaleCompare\\watch_folders.json (never next to the .exe or in the registry). Entries stay off on launch until you click Start watching, which monitors all enabled entries simultaneously. Each screenshot matches the most specific enabled folder (or, if two entries share the exact same screenshot folder, the one with the most recently updated OptiScaler*.log).",
         );
         draw_bullet(
             ui,
@@ -7047,7 +7047,7 @@ impl UpscaleCompareApp {
         ui.add(
             egui::Label::new(
                 RichText::new(
-                    "Select the game folder containing OptiScaler.ini (you can pick it before launching the game). Upscale Compare automatically reads the newest OptiScaler*.log (works with both SingleFile=true and SingleFile=false). Enable file logging under [Log]:",
+                    "Tested with OptiScaler v0.9.5-final (other versions may behave differently if log formats change). Select the game folder containing OptiScaler.ini (you can pick it before launching the game) — Upscale Compare automatically reads the newest OptiScaler*.log (both SingleFile=true and SingleFile=false). Enable file logging under [Log]:",
                 )
                 .font(font_regular(11.5))
                 .color(body_color),
@@ -7088,7 +7088,7 @@ impl UpscaleCompareApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, and GPU (when not entered manually). Omits DLSS / DLSS RR preset letters (presets are read strictly from the active log, which requires LogLevel=1). Clears metadata only on explicit feature release/destroy.",
+                            "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, GPU, and Game title (when not entered manually). Omits DLSS / DLSS RR preset letters (presets are read strictly from the active log, which requires LogLevel=1). Clears metadata only on explicit feature release/destroy.",
                         )
                         .font(font_regular(11.0))
                         .color(body_color),
@@ -7131,7 +7131,7 @@ impl UpscaleCompareApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Adds live game-default, NVIDIA App, and unsaved DLSS/DLSS RR preset letters (A–O), dynamic resolution (DRS) updates, and inactive-upscaler detection when per-frame evaluations stop. Debug logs can grow to tens of MB during gameplay, though Upscale Compare reads them incrementally.",
+                            "Adds live DLSS/DLSS RR preset letters (A–O) when logged by the game, NVIDIA App, or OptiScaler, dynamic resolution (DRS) updates, and inactive-upscaler detection when per-frame evaluations stop. Debug logs can grow to tens of MB during gameplay, though Upscale Compare reads them incrementally.",
                         )
                         .font(font_regular(11.0))
                         .color(body_color),
@@ -7140,25 +7140,29 @@ impl UpscaleCompareApp {
                 );
             });
 
-        // 3. Known limitations & tips
+        // 3. Known limitations & edge cases
         ui.add_space(16.0);
         ui.label(
-            RichText::new("Known limitations & tips")
+            RichText::new("Known limitations & edge cases")
                 .font(font_semibold(13.0))
                 .color(TEXT_MODAL),
         );
         ui.add_space(6.0);
         draw_bullet(
             ui,
+            "DLSS preset Default (0) / Latest: when the game or OptiScaler logs 0 (Default, letting nvngx_dlss.dll choose internally — e.g. after switching from FSR/XeSS to DLSS without an override, or turning RenderPresetOverride ON then OFF when OptiScaler logs Restoring Preset_* 0) or Latest (0x00FFFFFF), Upscale Compare intentionally omits the preset letter rather than guessing.",
+        );
+        draw_bullet(
+            ui,
             "Unhooked in-game upscalers (such as statically linked FSR 2/3 without Pattern Matching enabled in OptiScaler) are not seen by OptiScaler. With LogLevel=1, Watch folder detects stopped frame evaluations (~2.5 s) and falls back to the plain filename with empty per-image details. With LogLevel=2, a silent switch where the game keeps the old handle alive writes no log line, so stale labels can remain until the feature is released or switched.",
         );
         draw_bullet(
             ui,
-            "Wait 2–3 seconds after changing upscalers or switching to native/unhooked mode before taking a screenshot so logs flush and inactive detection settles.",
+            "Wait 2–3 seconds after changing upscalers, quality presets, or switching to native/unhooked mode before taking a screenshot so OptiScaler flushes the log and inactive detection settles.",
         );
         draw_bullet(
             ui,
-            "Game title precedence: an entry's optional Custom game title overrides auto-detected titles (per-game screenshot subfolder > OptiScaler.log / OptiScaler folder > known capture folder name). Graphics settings and Description stay manual. DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g., DLSS (Preset K)).",
+            "Game title precedence: Custom game title (per entry) > watched root subfolder > OptiScaler.log / OptiScaler folder > known capture folder name (or edit manually in Comparison details). Graphics settings and Description stay manual. DLSS and DLSS RR omit DLL version numbers in Upscaling technology and show the preset letter there instead (e.g. DLSS (Preset K)).",
         );
         draw_bullet(
             ui,
