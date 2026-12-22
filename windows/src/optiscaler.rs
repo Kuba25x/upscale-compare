@@ -1054,6 +1054,10 @@ impl OptiScalerLogParser {
         }
 
         let is_dlssd = body.contains("DLSSDFeature::");
+        let is_dlss = body.contains("DLSSFeature::");
+        if !is_dlss && !is_dlssd {
+            return;
+        }
         let tracker = if is_dlssd {
             &mut self.dlssd_presets
         } else {
@@ -1426,96 +1430,6 @@ pub fn resolve_latest_optiscaler_log(dir_or_file: &Path) -> Option<PathBuf> {
     best.map(|(_, _, _, path)| path)
 }
 
-/// Optional read-only fallback that reads configured `[DLSS]` (or `[DLSSD]`) render preset
-/// overrides from `OptiScaler.ini` when no DLSS preset line was present in `OptiScaler.log`
-/// (e.g. `LogLevel=2`).
-pub fn read_dlss_preset_from_optiscaler_ini(
-    ini_path: &Path,
-    quality_preset: Option<OptiQualityPreset>,
-) -> Option<String> {
-    read_dlss_section_preset_from_optiscaler_ini(ini_path, "DLSS", quality_preset)
-}
-
-fn read_dlss_section_preset_from_optiscaler_ini(
-    ini_path: &Path,
-    target_section: &str,
-    quality_preset: Option<OptiQualityPreset>,
-) -> Option<String> {
-    let contents = std::fs::read_to_string(ini_path).ok()?;
-    let mut in_section = false;
-    let mut override_enabled = false;
-    let mut preset_for_all: Option<u32> = None;
-    let mut preset_by_quality: [Option<u32>; 6] = [None; 6];
-
-    for raw_line in contents.lines() {
-        let no_comment = raw_line.split([';', '#']).next().unwrap_or("").trim();
-        if no_comment.is_empty() {
-            continue;
-        }
-        if let Some(section) = no_comment
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-        {
-            in_section = section.trim().eq_ignore_ascii_case(target_section);
-            continue;
-        }
-        if !in_section {
-            continue;
-        }
-        let Some((raw_key, raw_val)) = no_comment.split_once('=') else {
-            continue;
-        };
-        let key = raw_key.trim().to_ascii_lowercase();
-        let val = raw_val.trim();
-        match key.as_str() {
-            "renderpresetoverride" => {
-                override_enabled = val.eq_ignore_ascii_case("true") || val == "1";
-            }
-            "renderpresetforall" => {
-                preset_for_all = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            "renderpresetperformance" => {
-                preset_by_quality[0] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            "renderpresetbalanced" => {
-                preset_by_quality[1] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            "renderpresetquality" => {
-                preset_by_quality[2] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            "renderpresetultraperformance" => {
-                preset_by_quality[3] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            "renderpresetultraquality" => {
-                preset_by_quality[4] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            "renderpresetdlaa" => {
-                preset_by_quality[5] = parse_leading_u32(val).and_then(normalize_dlss_preset_code);
-            }
-            _ => {}
-        }
-    }
-
-    if !override_enabled {
-        return None;
-    }
-
-    let per_q = quality_preset.and_then(|q| {
-        let idx = match q {
-            OptiQualityPreset::Performance => 0,
-            OptiQualityPreset::Balanced => 1,
-            OptiQualityPreset::Quality => 2,
-            OptiQualityPreset::UltraPerformance => 3,
-            OptiQualityPreset::UltraQuality => 4,
-            OptiQualityPreset::NativeAa => 5,
-        };
-        preset_by_quality[idx]
-    });
-    preset_for_all
-        .or(per_q)
-        .and_then(dlss_preset_number_to_letter)
-}
-
 /// Incremental, read-only OptiScaler log reader rooted at a game/OptiScaler folder (or direct log
 /// file). Automatically picks up newly created `OptiScaler.log` / `OptiScaler_<ticks>.log` files
 /// when a game launches or restarts after Watch Folder has already started.
@@ -1570,27 +1484,7 @@ impl OptiScalerDirReader {
             .active
             .as_mut()
             .expect("active OptiScalerLogReader was just initialized");
-        let mut state = reader.refresh()?;
-        if state.is_dlss_family()
-            && state.dlss_preset_letter.is_none()
-            && !reader.saw_active_dlss_preset_log()
-        {
-            if let Some(dir) = resolved.parent() {
-                let ini_path = dir.join("OptiScaler.ini");
-                let section = if state.upscaler.as_deref() == Some("DLSSD") {
-                    "DLSSD"
-                } else {
-                    "DLSS"
-                };
-                if let Some(letter) = read_dlss_section_preset_from_optiscaler_ini(
-                    &ini_path,
-                    section,
-                    state.quality_preset,
-                ) {
-                    state.dlss_preset_letter = Some(letter);
-                }
-            }
-        }
+        let state = reader.refresh()?;
         Ok(Some((resolved, state)))
     }
 }

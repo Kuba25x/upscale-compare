@@ -7088,7 +7088,7 @@ impl UpscaleCompareApp {
                 ui.add(
                     egui::Label::new(
                         RichText::new(
-                            "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, and GPU (when not entered manually). Falls back to saved DLSS preset overrides in OptiScaler.ini after clicking Save Settings/INI. Clears metadata only on explicit feature release/destroy.",
+                            "Detects output upscaler and version (FSR/XeSS), input backend, quality preset, render/display resolution, and GPU (when not entered manually). Omits DLSS / DLSS RR preset letters (presets are read strictly from the active log, which requires LogLevel=1). Clears metadata only on explicit feature release/destroy.",
                         )
                         .font(font_regular(11.0))
                         .color(body_color),
