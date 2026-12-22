@@ -2116,3 +2116,425 @@ fn shared_screenshot_folder_tie_breaks_by_most_recently_modified_optiscaler_log(
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn replays_real_witcher3_optiscaler_v095_trace_steps_1_through_5_and_subsequent_override_toggle() {
+    use upscale_compare::optiscaler::OptiScalerLogParser;
+
+    let mut parser = OptiScalerLogParser::new();
+
+    // Startup: OptiScaler v0.9.5-final launched with RenderPresetOverride=true (Preset K = 11),
+    // and The Witcher 3 probes XeSS resolutions via `hk_xessD3D12CreateContext` + `hk_xessGetInputResolution`.
+    let startup_and_step1 = "\
+[14:44:37.236470] [W] OptiScaler v0.9.5-final (90d9568) loaded
+[14:44:37.236656] [I] LogLevel: 1
+[14:44:37.236743] [I] DLSS.RenderPresetOverride: true
+[14:44:37.236854] [I] DLSS.RenderPresetForAll: 11
+[14:44:37.236916] [I] Setting DllPath to D:\\SteamLibrary\\steamapps\\common\\The Witcher 3\\bin\\x64_dx12
+[14:44:37.248414] [I] CheckQuirks Game Name: The Witcher 3
+[14:44:42.666690] [I] hkD3D12CreateDevice Adapter Desc: NVIDIA GeForce RTX 5060 Ti
+[14:44:47.865794] [I] XeSSProxy::Version XeSS Version: v2.0.2
+[14:44:48.013484] [I] hkD3D12CreateDevice Adapter Desc: Microsoft Basic Render Driver
+[14:44:52.653178] [D] hk_xessD3D12CreateContext
+[14:44:52.754389] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB
+[14:44:54.234080] [D] hk_xessGetInputResolution Display Resolution: 2560x1440 Render Resolution: 1280x720, Quality: 101
+[14:44:54.234222] [D] NVSDK_NGX_DLSS_GetOptimalSettingsCallback Quality: 0
+[14:45:36.346794] [I] NVSDK_NGX_D3D12_CreateFeature calling D3D12_CreateFeature for (11)
+[14:45:36.452307] [I] NVSDK_NGX_D3D12_CreateFeature D3D12_CreateFeature HandleId for (11): 1
+[14:45:36.601592] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000
+[14:45:36.601608] [I] NVSDK_NGX_D3D12_CreateFeature Creating new fsr21 upscaler
+[14:45:36.602719] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:45:36.629900] [D] FSR2FeatureDx12_212::Evaluate Input Resolution: 1280x720
+";
+    for line in startup_and_step1.lines() {
+        parser.feed_line(line);
+    }
+
+    // Step 1: Input DLSS (Performance), Output FSR 2.1.2. Startup `hk_xessD3D12CreateContext` probe
+    // must NOT hijack Input to "XeSS".
+    let s1 = parser.effective_state();
+    assert_eq!(s1.game_name.as_deref(), Some("The Witcher 3"));
+    assert_eq!(s1.gpu_name.as_deref(), Some("NVIDIA GeForce RTX 5060 Ti"));
+    assert_eq!(s1.input_api.as_deref(), Some("DLSS"));
+    assert_eq!(s1.upscaler.as_deref(), Some("FSR 2.1.2"));
+    assert_eq!(s1.quality_preset, Some(OptiQualityPreset::Performance));
+    assert_eq!(s1.render_resolution, Some((1280, 720)));
+    assert_eq!(s1.dlss_preset_letter, None);
+
+    // Step 2: Hot-swap fsr21 -> dlss with RenderPresetOverride ON (Preset K = 11).
+    let step2 = "\
+[14:45:39.798086] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1
+[14:46:10.646951] [I] NVSDK_NGX_D3D12_CreateFeature D3D12_CreateFeature HandleId for (11): 3
+[14:46:17.122655] [I] FeatureProvider_Dx12::ChangeFeature changing backend to dlss
+[14:46:18.141137] [I] FeatureProvider_Dx12::ChangeFeature Creating new dlss upscaler
+[14:46:18.141256] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:46:18.658711] [I] DLSSFeatureDx12::Init Creating DLSS feature
+[14:46:18.658757] [D] DLSSFeature::ProcessInitParams Render Size: 1280x720, Target Size: 2560x1440, Display Size: 2560x1440
+[14:46:18.658773] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 0
+[14:46:18.658781] [D] DLSSFeature::ProcessInitParams Original Preset_UltraQuality 2147483659
+[14:46:18.658790] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 0
+[14:46:18.658799] [D] DLSSFeature::ProcessInitParams Original Preset_Balanced 0
+[14:46:18.658807] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 0
+[14:46:18.658815] [D] DLSSFeature::ProcessInitParams Original Preset_UltraPerformance 0
+[14:46:18.658825] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 11
+[14:46:18.658833] [D] DLSSFeature::ProcessInitParams RenderPresetDLAA: 0
+[14:46:18.658841] [D] DLSSFeature::ProcessInitParams RenderPresetUltraQuality: 0
+[14:46:18.658849] [D] DLSSFeature::ProcessInitParams RenderPresetQuality: 0
+[14:46:18.658856] [D] DLSSFeature::ProcessInitParams RenderPresetBalanced: 0
+[14:46:18.658864] [D] DLSSFeature::ProcessInitParams RenderPresetPerformance: 0
+[14:46:18.658872] [D] DLSSFeature::ProcessInitParams RenderPresetUltraPerformance: 0
+[14:46:18.658880] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:
+[14:46:18.658889] [D] DLSSFeature::ProcessInitParams Preset_DLAA 11
+[14:46:18.658897] [D] DLSSFeature::ProcessInitParams Preset_UltraQuality 11
+[14:46:18.658905] [D] DLSSFeature::ProcessInitParams Preset_Quality 11
+[14:46:18.658912] [D] DLSSFeature::ProcessInitParams Preset_Balanced 11
+[14:46:18.658923] [D] DLSSFeature::ProcessInitParams Preset_Performance 11
+[14:46:18.658931] [D] DLSSFeature::ProcessInitParams Preset_UltraPerformance 11
+[14:46:18.769474] [I] DLSSFeatureDx12::Init _CreateFeature result: NVSDK_NGX_Result_Success
+[14:46:18.769842] [I] DLSSFeature::ReadVersion DLSS v310.9.1 loaded.
+[14:46:18.774775] [I] FeatureProvider_Dx12::ChangeFeature init successful for dlss, upscaler changed
+";
+    for line in step2.lines() {
+        parser.feed_line(line);
+    }
+
+    let s2 = parser.effective_state();
+    assert_eq!(s2.input_api.as_deref(), Some("DLSS"));
+    assert_eq!(s2.upscaler.as_deref(), Some("DLSS"));
+    assert_eq!(s2.quality_preset, Some(OptiQualityPreset::Performance));
+    assert_eq!(s2.dlss_preset_letter.as_deref(), Some("K"));
+    assert_eq!(s2.detailed_technology().as_deref(), Some("DLSS (Preset K)"));
+
+    // Step 3: Turn RenderPresetOverride OFF before NGX has ever logged resolved defaults.
+    // OptiScaler logs `Restoring Preset_Performance 0` before calling `_CreateFeature`, so no
+    // preset letter exists in the log yet: override Preset K must clear cleanly (never stale K,
+    // never fabricated).
+    let step3 = "\
+[14:46:21.955945] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 3
+[14:46:27.553406] [I] NVSDK_NGX_D3D12_CreateFeature D3D12_CreateFeature HandleId for (11): 4
+[14:46:34.180304] [D] MenuCommon::RenderMenu Applying DLSS/DLSSD preset override changes, preset index: 11
+[14:46:34.201537] [I] FeatureProvider_Dx12::ChangeFeature changing backend to dlss
+[14:46:35.213770] [I] FeatureProvider_Dx12::ChangeFeature Creating new dlss upscaler
+[14:46:35.213897] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:46:35.230498] [I] DLSSFeatureDx12::Init Creating DLSS feature
+[14:46:35.230516] [D] DLSSFeature::ProcessInitParams Restoring Preset_DLAA 0
+[14:46:35.230523] [D] DLSSFeature::ProcessInitParams Restoring Preset_UltraQuality 2147483659
+[14:46:35.230530] [D] DLSSFeature::ProcessInitParams Restoring Preset_Quality 0
+[14:46:35.230537] [D] DLSSFeature::ProcessInitParams Restoring Preset_Balanced 0
+[14:46:35.230544] [D] DLSSFeature::ProcessInitParams Restoring Preset_Performance 0
+[14:46:35.230551] [D] DLSSFeature::ProcessInitParams Restoring Preset_UltraPerformance 0
+[14:46:35.289965] [I] DLSSFeatureDx12::Init _CreateFeature result: NVSDK_NGX_Result_Success
+[14:46:35.293830] [I] FeatureProvider_Dx12::ChangeFeature init successful for dlss, upscaler changed
+";
+    for line in step3.lines() {
+        parser.feed_line(line);
+    }
+
+    let s3 = parser.effective_state();
+    assert_eq!(s3.input_api.as_deref(), Some("DLSS"));
+    assert_eq!(s3.upscaler.as_deref(), Some("DLSS"));
+    assert_eq!(s3.quality_preset, Some(OptiQualityPreset::Performance));
+    assert_eq!(s3.dlss_preset_letter, None);
+
+    // Step 4: Game switches in-game quality to Quality (2); NGX has now populated `InParameters`
+    // with driver-resolved bit-31 defaults (K/M/L), logged for the first time via `Original Preset_*`.
+    let step4 = "\
+[14:46:38.012218] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 4
+[14:47:21.747005] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000001
+[14:47:21.747016] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler
+[14:47:21.747182] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2
+[14:47:21.747238] [I] DLSSFeatureDx12::Init Creating DLSS feature
+[14:47:21.747252] [D] DLSSFeature::ProcessInitParams Render Size: 1706x960, Target Size: 2560x1440, Display Size: 2560x1440
+[14:47:21.747265] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 2147483659
+[14:47:21.747277] [D] DLSSFeature::ProcessInitParams Original Preset_UltraQuality 2147483659
+[14:47:21.747288] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659
+[14:47:21.747297] [D] DLSSFeature::ProcessInitParams Original Preset_Balanced 2147483659
+[14:47:21.747307] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 2147483661
+[14:47:21.747318] [D] DLSSFeature::ProcessInitParams Original Preset_UltraPerformance 2147483660
+[14:47:21.798179] [I] DLSSFeatureDx12::Init _CreateFeature result: NVSDK_NGX_Result_Success
+[14:47:21.832650] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000000
+";
+    for line in step4.lines() {
+        parser.feed_line(line);
+    }
+
+    let s4 = parser.effective_state();
+    assert_eq!(s4.input_api.as_deref(), Some("DLSS"));
+    assert_eq!(s4.upscaler.as_deref(), Some("DLSS"));
+    assert_eq!(s4.quality_preset, Some(OptiQualityPreset::Quality));
+    assert_eq!(s4.render_resolution, Some((1706, 960)));
+    assert_eq!(s4.dlss_preset_letter.as_deref(), Some("K"));
+
+    // Step 5: Game switches back to Performance (0) -> Preset M.
+    let step5 = "\
+[14:47:33.948587] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000002
+[14:47:33.948597] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler
+[14:47:33.948720] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:47:33.948748] [D] DLSSFeature::ProcessInitParams Render Size: 1280x720, Target Size: 2560x1440, Display Size: 2560x1440
+[14:47:33.948796] [D] DLSSFeature::ProcessInitParams Original Preset_DLAA 2147483659
+[14:47:33.948807] [D] DLSSFeature::ProcessInitParams Original Preset_UltraQuality 2147483659
+[14:47:33.948816] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659
+[14:47:33.948824] [D] DLSSFeature::ProcessInitParams Original Preset_Balanced 2147483659
+[14:47:33.948831] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 2147483661
+[14:47:33.948838] [D] DLSSFeature::ProcessInitParams Original Preset_UltraPerformance 2147483660
+[14:47:34.019668] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000001
+";
+    for line in step5.lines() {
+        parser.feed_line(line);
+    }
+
+    let s5 = parser.effective_state();
+    assert_eq!(s5.input_api.as_deref(), Some("DLSS"));
+    assert_eq!(s5.upscaler.as_deref(), Some("DLSS"));
+    assert_eq!(s5.quality_preset, Some(OptiQualityPreset::Performance));
+    assert_eq!(s5.dlss_preset_letter.as_deref(), Some("M"));
+    assert_eq!(
+        s5.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS M · Performance · 720p → 1440p")
+    );
+
+    // Step 6: Once `Original Preset_Performance 2147483661` (M) has been observed in the session,
+    // toggling RenderPresetOverride ON (even if fresh params log `Original Preset_Performance 0`)
+    // and then turning it back OFF (`Restoring Preset_Performance 0`) MUST preserve Preset M!
+    let step6 = "\
+[14:47:40.000000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to dlss
+[14:47:40.000100] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:47:40.000200] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 0
+[14:47:40.000300] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 11
+[14:47:40.000400] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:
+[14:47:40.000500] [D] DLSSFeature::ProcessInitParams Preset_Performance 11
+";
+    for line in step6.lines() {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("K")
+    );
+
+    let step6_off = "\
+[14:47:41.000000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to dlss
+[14:47:41.000100] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0
+[14:47:41.000200] [D] DLSSFeature::ProcessInitParams Restoring Preset_Performance 0
+";
+    for line in step6_off.lines() {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("M"),
+        "Original Preset_Performance 0 during override-ON init must not wipe previously learned Preset M"
+    );
+
+    // Shutdown: releasing active upscaler handle 1000002 clears upscaler info cleanly.
+    parser.feed_line("[14:48:48.469361] [D] hk_xessDestroyContext hContext: 13370001");
+    parser.feed_line(
+        "[14:48:48.825462] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000002",
+    );
+    assert!(!parser.effective_state().has_upscaler_info());
+}
+
+#[test]
+fn dlss_and_dlssd_preset_overrides_transition_cleanly_without_stale_leakage() {
+    use upscale_compare::optiscaler::OptiScalerLogParser;
+
+    let mut parser = OptiScalerLogParser::new();
+
+    // 1. Seed DLSS with game defaults: Quality=K (11), Performance=J (10).
+    for line in [
+        "[10:00:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000",
+        "[10:00:00.000100] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[10:00:00.000200] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+        "[10:00:00.000300] [D] DLSSFeature::ProcessInitParams Original Preset_Quality 2147483659",
+        "[10:00:00.000400] [D] DLSSFeature::ProcessInitParams Original Preset_Performance 2147483658",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("K")
+    );
+
+    // 2. Enable override with RenderPresetForAll: 13 (M).
+    for line in [
+        "[10:00:01.000000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 13",
+        "[10:00:01.000100] [D] DLSSFeature::ProcessInitParams RenderPresetQuality: 0",
+        "[10:00:01.000200] [D] DLSSFeature::ProcessInitParams RenderPresetPerformance: 0",
+        "[10:00:01.000300] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:",
+        "[10:00:01.000400] [D] DLSSFeature::ProcessInitParams Preset_Quality 13",
+        "[10:00:01.000500] [D] DLSSFeature::ProcessInitParams Preset_Performance 13",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("M")
+    );
+
+    // 3. Second consecutive override init (no `Original Preset_*` logged because
+    //    `dlssPresetsOverridenByOpti` is already true): switch from RenderPresetForAll=13 to
+    //    RenderPresetForAll=0 + per-quality Quality=12 (L), Performance=0 (auto -> falls back to J).
+    for line in [
+        "[10:00:02.000000] [D] DLSSFeature::ProcessInitParams RenderPresetForAll: 0",
+        "[10:00:02.000100] [D] DLSSFeature::ProcessInitParams RenderPresetQuality: 12",
+        "[10:00:02.000200] [D] DLSSFeature::ProcessInitParams RenderPresetPerformance: 0",
+        "[10:00:02.000300] [D] DLSSFeature::ProcessInitParams Preset override active, config overrides:",
+        "[10:00:02.000400] [D] DLSSFeature::ProcessInitParams Preset_Quality 12",
+        "[10:00:02.000500] [D] DLSSFeature::ProcessInitParams Preset_Performance 0",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("L")
+    );
+
+    // Switch quality to Performance while still in per-quality override mode -> must fall back
+    // to original Performance preset J (NOT stale M from the previous RenderPresetForAll!).
+    parser.feed_line(
+        "[10:00:02.500000] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0",
+    );
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("J")
+    );
+
+    // 4. Switch to FSR 3.1 -> no DLSS preset leaks; switch to DLSSD (Ray Reconstruction) which
+    //    only logs `Preset override active` + `Preset_*` (never `RenderPresetForAll:`).
+    for line in [
+        "[10:00:03.000000] [I] FeatureProvider_Dx12::ChangeFeature changing backend to fsr31",
+        "[10:00:03.000100] [I] FeatureProvider_Dx12::ChangeFeature init successful for fsr31, upscaler changed",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().upscaler.as_deref(),
+        Some("FSR 3.1")
+    );
+    assert_eq!(parser.effective_state().dlss_preset_letter, None);
+
+    for line in [
+        "[10:00:04.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating new DLSSD feature for Ray Reconstruction",
+        "[10:00:04.000100] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+        "[10:00:04.000200] [D] DLSSDFeature::ProcessInitParams Original Preset_Quality 2147483659",
+        "[10:00:04.000300] [D] DLSSDFeature::ProcessInitParams Preset override active, config overrides:",
+        "[10:00:04.000400] [D] DLSSDFeature::ProcessInitParams Preset_Quality 13",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(parser.effective_state().upscaler.as_deref(), Some("DLSSD"));
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("M")
+    );
+
+    // Second DLSSD override clears Quality back to 0 (auto) -> falls back to DLSSD original K.
+    for line in [
+        "[10:00:05.000000] [D] DLSSDFeature::ProcessInitParams Preset override active, config overrides:",
+        "[10:00:05.000100] [D] DLSSDFeature::ProcessInitParams Preset_Quality 0",
+    ] {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.effective_state().dlss_preset_letter.as_deref(),
+        Some("K")
+    );
+}
+
+#[test]
+fn input_api_state_machine_ignores_probes_skipped_fsr_dispatches_and_native_releases_and_preserves_xess_recreate(
+) {
+    use upscale_compare::optiscaler::OptiScalerLogParser;
+
+    // 1. At LogLevel=1, startup XeSS context probe AND an unused FfxApi context creation must NOT
+    //    hijack a direct DLSS `CreateFeature` (which is outside `CreateDLSSContext`).
+    let mut p1 = OptiScalerLogParser::new();
+    for line in [
+        "[11:00:00.000000] [D] hk_xessD3D12CreateContext ",
+        "[11:00:00.000100] [D] hk_xessD3D12Init ",
+        "[11:00:00.000200] [I] ffxCreateContext_Dx12 context created: 7FF100",
+        "[11:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000",
+        "[11:00:01.000100] [I] NVSDK_NGX_D3D12_CreateFeature Creating new xess upscaler",
+        "[11:00:01.000200] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+    ] {
+        p1.feed_line(line);
+    }
+    assert_eq!(p1.effective_state().input_api.as_deref(), Some("DLSS"));
+    assert_eq!(p1.effective_state().upscaler.as_deref(), Some("XeSS"));
+
+    // 2. Skipped FSR 2 dispatch (`UseFsr2Inputs not enabled, skipping`) must NOT overwrite
+    //    `input_api` to "FSR 2" and must NOT reset `saw_eval_log` / keep a frozen upscaler alive.
+    let mut p2 = OptiScalerLogParser::new();
+    for line in [
+        "[11:01:00.000000] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000000",
+        "[11:01:00.000100] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[11:01:00.000200] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+        "[11:01:00.010000] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000000, CmdList: 1234",
+        // Game switches to unhooked FSR 2; OptiScaler logs entry then "not enabled, skipping".
+        "[11:01:05.000000] [D] ffxFsr2ContextDispatch_Dx12 ",
+        "[11:01:05.000010] [D] ffxFsr2ContextDispatch_Dx12 UseFsr2Inputs not enabled, skipping",
+    ] {
+        p2.feed_line(line);
+    }
+    assert!(
+        !p2.effective_state().has_upscaler_info(),
+        "skipped FSR 2 dispatch must not keep frozen DLSS upscaler alive"
+    );
+
+    // 3. Interleaved native NGX / DLSSG FG ReleaseFeature handles (< 1M or >= 2M) must NOT wipe
+    //    in-flight FSR 2 `CreateDLSSContext` input attribution.
+    let mut p3 = OptiScalerLogParser::new();
+    for line in [
+        "[11:02:00.000000] [I] ffxFsr2ContextCreate_Dx12 context created: 7FF200",
+        "[11:02:00.001000] [D] ffxFsr2ContextDispatch_Dx12 ",
+        "[11:02:00.001100] [D] CreateDLSSContext ",
+        "[11:02:00.001200] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 3",
+        "[11:02:00.001300] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 2000001",
+        "[11:02:00.001400] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000001",
+        "[11:02:00.001500] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[11:02:00.001600] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+    ] {
+        p3.feed_line(line);
+    }
+    assert_eq!(p3.effective_state().input_api.as_deref(), Some("FSR 2"));
+    assert_eq!(p3.effective_state().upscaler.as_deref(), Some("DLSS"));
+
+    // 4. `hk_xessD3D12Execute Recreating the feature` releases and immediately recreates the NGX
+    //    handle -> must preserve Input = "XeSS" at both LogLevel=1 and LogLevel=2 (without
+    //    tripping `saw_eval_log` at LogLevel=2).
+    let mut p4_info = OptiScalerLogParser::new();
+    for line in [
+        "[11:03:00.000000] [I] hk_xessD3D12Execute Recreating the feature, render resolution motion vectors: true",
+        "[11:03:00.000100] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000000",
+        "[11:03:00.000200] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000001",
+        "[11:03:00.000300] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[11:03:00.000400] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+    ] {
+        p4_info.feed_line(line);
+    }
+    assert_eq!(p4_info.effective_state().input_api.as_deref(), Some("XeSS"));
+    assert_eq!(p4_info.effective_state().dlss_preset_letter, None);
+    assert!(
+        !p4_info.saw_eval_log(),
+        "LogLevel=2 Info recreate line must not flip saw_eval_log"
+    );
+
+    let mut p4_debug = OptiScalerLogParser::new();
+    for line in [
+        "[11:04:00.000000] [D] hk_xessD3D12Execute ",
+        "[11:04:00.000100] [I] hk_xessD3D12Execute Recreating the feature, render resolution motion vectors: true",
+        "[11:04:00.000200] [I] NVSDK_NGX_D3D12_ReleaseFeature releasing feature with id 1000000",
+        "[11:04:00.000300] [D] CreateDLSSContext ",
+        "[11:04:00.000400] [I] NVSDK_NGX_D3D12_CreateFeature HandleId: 1000001",
+        "[11:04:00.000500] [I] NVSDK_NGX_D3D12_CreateFeature Creating new dlss upscaler",
+        "[11:04:00.000600] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2",
+        "[11:04:00.000700] [D] NVSDK_NGX_D3D12_EvaluateFeature Handle: 1000001, CmdList: 1234",
+    ] {
+        p4_debug.feed_line(line);
+    }
+    assert_eq!(
+        p4_debug.effective_state().input_api.as_deref(),
+        Some("XeSS")
+    );
+    assert_eq!(p4_debug.effective_state().upscaler.as_deref(), Some("DLSS"));
+}
