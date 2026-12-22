@@ -831,16 +831,22 @@ fn parses_optiscaler_v095_bit31_dlss_presets_and_gpu_lines_including_large_debug
 }
 
 #[test]
-fn falls_back_to_optiscaler_ini_dlss_preset_when_log_has_no_debug_preset_lines() {
-    let tmp_dir = unique_temp_dir("ini-preset-fallback");
+fn loglevel2_omits_dlss_preset_letter_even_with_ini_and_startup_config_dump() {
+    let tmp_dir = unique_temp_dir("loglevel2-no-preset");
+    // Even if OptiScaler.ini has saved DLSS/DLSSD preset overrides, LogLevel=2 logs must NEVER
+    // populate a preset letter from the INI file or from startup `Config parameters:` info dumps.
     std::fs::write(
         tmp_dir.join("OptiScaler.ini"),
-        "[Log]\nLogToFile=true\nLogLevel=2\n\n[DLSS]\nRenderPresetOverride=true\nRenderPresetForAll=auto\nRenderPresetQuality=13\n",
+        "[Log]\nLogToFile=true\nLogLevel=2\n\n[DLSS]\nRenderPresetOverride=true\nRenderPresetForAll=11\nRenderPresetQuality=13\n\n[DLSSD]\nRenderPresetOverride=true\nRenderPresetForAll=11\n",
     )
     .unwrap();
     std::fs::write(
         tmp_dir.join("OptiScaler.log"),
-        "[19:00:00.000000] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB\n\
+        "[19:00:00.000000] [I] Config parameters:\n\
+         [19:00:00.000010] [I]   RenderPresetOverride: true\n\
+         [19:00:00.000020] [I]   RenderPresetForAll: 11\n\
+         [19:00:00.000030] [I]   RenderPresetQuality: 11\n\
+         [19:00:00.000100] [I] CheckForGPU Adapter: NVIDIA GeForce RTX 5060 Ti, VRAM: 16050 MB\n\
          [19:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSS upscaler feature\n\
          [19:00:01.005000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
     )
@@ -855,11 +861,32 @@ fn falls_back_to_optiscaler_ini_dlss_preset_when_log_has_no_debug_preset_lines()
         state.gpu_name.as_deref(),
         Some("NVIDIA GeForce RTX 5060 Ti")
     );
-    assert_eq!(state.dlss_preset_letter.as_deref(), Some("M"));
+    assert_eq!(state.dlss_preset_letter, None);
     assert_eq!(
         state.format_label(Some((2560, 1440))).as_deref(),
-        Some("DLSS M · Quality · 960p → 1440p")
+        Some("DLSS · Quality · 960p → 1440p")
     );
+    assert_eq!(state.detailed_technology().as_deref(), Some("DLSS"));
+
+    // DLSS RR (DLSSD) at LogLevel=2 must also omit preset letters cleanly.
+    std::fs::write(
+        tmp_dir.join("OptiScaler.log"),
+        "[19:01:00.000000] [I] Config parameters:\n\
+         [19:01:00.000020] [I]   RenderPresetForAll: 11\n\
+         [19:01:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature Creating DLSSD upscaler feature\n\
+         [19:01:01.005000] [I] IFeature::SetInitParameters Render Resolution: 1707x960, Display Resolution 2560x1440, Quality: 2\n",
+    )
+    .unwrap();
+    let (_, rr_state) = dir_reader
+        .refresh()
+        .unwrap()
+        .expect("expected DLSSD OptiScaler.log state");
+    assert_eq!(rr_state.dlss_preset_letter, None);
+    assert_eq!(
+        rr_state.format_label(Some((2560, 1440))).as_deref(),
+        Some("DLSS RR · Quality · 960p → 1440p")
+    );
+    assert_eq!(rr_state.detailed_technology().as_deref(), Some("DLSS RR"));
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
