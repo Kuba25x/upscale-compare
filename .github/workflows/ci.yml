@@ -5,6 +5,7 @@ on:
       - 'docs/**'
       - '*.md'
       - 'windows/**'
+      - '.github/workflows/linux.yml'
       - 'research/**'
       - '.agents/**'
   push:
@@ -13,6 +14,7 @@ on:
       - 'docs/**'
       - '*.md'
       - 'windows/**'
+      - '.github/workflows/linux.yml'
       - 'research/**'
       - '.agents/**'
 permissions:

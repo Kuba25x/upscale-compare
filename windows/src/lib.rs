@@ -64,6 +64,26 @@ pub fn format_app_version_label(version: &str, git_sha: Option<&str>) -> String 
     format!("Version {version}")
 }
 
+/// Returns the platform-standard application config directory inside `base`:
+/// - Windows: `<base>\UpscaleCompare` (`%APPDATA%\UpscaleCompare`)
+/// - Linux / Unix: `<base>/upscale-compare` (`$XDG_CONFIG_HOME/upscale-compare` or `~/.config/upscale-compare`)
+pub fn resolve_app_config_dir(base: &std::path::Path, is_windows: bool) -> PathBuf {
+    let folder = if is_windows {
+        "UpscaleCompare"
+    } else {
+        "upscale-compare"
+    };
+    base.join(folder)
+}
+
+/// Returns the platform-standard per-user application config directory:
+/// - Windows: `%APPDATA%\UpscaleCompare`
+/// - Linux / Unix: `$XDG_CONFIG_HOME/upscale-compare` (falling back to `~/.config/upscale-compare`)
+pub fn app_config_dir() -> Option<PathBuf> {
+    let base = dirs::config_dir()?;
+    Some(resolve_app_config_dir(&base, cfg!(target_os = "windows")))
+}
+
 /// Returns the build-time version label (`Version <Cargo.toml version>+<8-char-sha>` or
 /// `Version <Cargo.toml version>` outside a git repository).
 pub fn app_version_label() -> String {

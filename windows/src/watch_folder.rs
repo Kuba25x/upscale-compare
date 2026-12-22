@@ -104,7 +104,9 @@ impl WatchEntry {
     }
 }
 
-/// Persisted on-disk Watch Folder configuration (`%APPDATA%\UpscaleCompare\watch_folders.json`).
+/// Persisted on-disk Watch Folder configuration (`%APPDATA%\UpscaleCompare\watch_folders.json`
+/// on Windows, `$XDG_CONFIG_HOME/upscale-compare/watch_folders.json` or
+/// `~/.config/upscale-compare/watch_folders.json` on Linux).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SavedWatchConfig {
     pub version: u32,
@@ -113,10 +115,11 @@ pub struct SavedWatchConfig {
 }
 
 /// Returns the standard per-user config path for Watch Folder entries
-/// (`%APPDATA%\UpscaleCompare\watch_folders.json` on Windows).
+/// (`%APPDATA%\UpscaleCompare\watch_folders.json` on Windows,
+/// `$XDG_CONFIG_HOME/upscale-compare/watch_folders.json` or
+/// `~/.config/upscale-compare/watch_folders.json` on Linux).
 pub fn default_watch_config_path() -> Option<PathBuf> {
-    let base = dirs::config_dir()?;
-    Some(base.join("UpscaleCompare").join("watch_folders.json"))
+    Some(crate::app_config_dir()?.join("watch_folders.json"))
 }
 
 /// Loads saved Watch Folder entries from `path`. Returns `Ok(Vec::new())` if the file does not
@@ -368,6 +371,8 @@ fn game_title_from_known_screenshot_folder(watch_root: &Path) -> Option<String> 
             | "specialk"
             | "special k"
             | "reshade"
+            | "mangohud"
+            | "gamescope"
             | "captures"
             | "screenshots"
     );

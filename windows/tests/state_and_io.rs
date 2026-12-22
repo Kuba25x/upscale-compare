@@ -1729,3 +1729,69 @@ fn saving_comparison_details_from_display_order_preserves_manage_order_and_activ
     assert_eq!(state.images[2].metadata.preset, "Preset inactive");
     assert_eq!(state.images[2].metadata.rendering_resolution, "1002x600");
 }
+
+#[test]
+fn app_config_dir_uses_windows_appdata_name_and_linux_xdg_slug() {
+    use std::path::Path;
+    use upscale_compare::diagnostics::default_crash_log_path;
+    use upscale_compare::resolve_app_config_dir;
+    use upscale_compare::session::default_session_path;
+    use upscale_compare::watch_folder::default_watch_config_path;
+
+    assert_eq!(
+        resolve_app_config_dir(Path::new("/base"), true),
+        Path::new("/base").join("UpscaleCompare")
+    );
+    assert_eq!(
+        resolve_app_config_dir(Path::new("/base"), false),
+        Path::new("/base").join("upscale-compare")
+    );
+
+    let expected_dir_name = if cfg!(target_os = "windows") {
+        "UpscaleCompare"
+    } else {
+        "upscale-compare"
+    };
+
+    if let Some(watch_path) = default_watch_config_path() {
+        assert_eq!(
+            watch_path.file_name().and_then(|n| n.to_str()),
+            Some("watch_folders.json")
+        );
+        assert_eq!(
+            watch_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some(expected_dir_name)
+        );
+    }
+
+    if let Some(session_path) = default_session_path() {
+        assert_eq!(
+            session_path.file_name().and_then(|n| n.to_str()),
+            Some("session.json")
+        );
+        assert_eq!(
+            session_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some(expected_dir_name)
+        );
+    }
+
+    if let Some(crash_path) = default_crash_log_path() {
+        assert_eq!(
+            crash_path.file_name().and_then(|n| n.to_str()),
+            Some("crash.log")
+        );
+        assert_eq!(
+            crash_path
+                .parent()
+                .and_then(|p| p.file_name())
+                .and_then(|n| n.to_str()),
+            Some(expected_dir_name)
+        );
+    }
+}

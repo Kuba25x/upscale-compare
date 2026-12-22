@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Upscale Compare
+GenericName=Image Comparison Tool
+Comment=Pixel-accurate side-by-side and split-screen image comparison tool for game screenshots
+Exec=upscale-compare %F
+Icon=upscale-compare
+Terminal=false
+Categories=Graphics;Viewer;Photography;
+Keywords=upscale;compare;screenshot;dlss;fsr;xess;hdr;image;viewer;
+StartupNotify=true
+StartupWMClass=upscale-compare
+MimeType=image/png;image/jpeg;image/webp;image/bmp;image/tiff;image/avif;image/heic;image/heif;image/jxl;image/jxr;

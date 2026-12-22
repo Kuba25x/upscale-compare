@@ -6048,12 +6048,14 @@ impl UpscaleCompareApp {
             });
 
         ui.add_space(20.0);
+        #[cfg(target_os = "windows")]
+        let dpi_note = "At 100%, one source pixel of image A maps to one physical display pixel on your monitor, accounting for Windows DPI scaling. In Original Size this applies to every active pane. Match Width and Match Height scale other panes proportionally to match A from the same top-left origin.";
+        #[cfg(not(target_os = "windows"))]
+        let dpi_note = "At 100%, one source pixel of image A maps to one physical display pixel on your monitor, accounting for display DPI scaling. In Original Size this applies to every active pane. Match Width and Match Height scale other panes proportionally to match A from the same top-left origin.";
         ui.label(
-            RichText::new(
-                "At 100%, one source pixel of image A maps to one physical display pixel on your monitor, accounting for Windows DPI scaling. In Original Size this applies to every active pane. Match Width and Match Height scale other panes proportionally to match A from the same top-left origin.",
-            )
-            .font(font_regular(10.5))
-            .color(TEXT_MUTED),
+            RichText::new(dpi_note)
+                .font(font_regular(10.5))
+                .color(TEXT_MUTED),
         );
         ui.add_space(10.0);
         ui.label(
@@ -6098,12 +6100,14 @@ impl UpscaleCompareApp {
                 .color(TEXT_MODAL),
         );
         ui.add_space(6.0);
+        #[cfg(target_os = "windows")]
+        let privacy_note = "This native Windows app reads your screenshots directly from disk in read-only mode. Original image bytes are never altered, recompressed, copied into cache folders, or uploaded anywhere. Only lightweight session metadata (file paths, labels, alignment, and view settings) is stored locally so your last comparison can reopen automatically. Use Clear comparison in Manage Images to remove the saved session.";
+        #[cfg(not(target_os = "windows"))]
+        let privacy_note = "This native Linux app reads your screenshots directly from disk in read-only mode. Original image bytes are never altered, recompressed, copied into cache folders, or uploaded anywhere. Only lightweight session metadata (file paths, labels, alignment, and view settings) is stored locally so your last comparison can reopen automatically. Use Clear comparison in Manage Images to remove the saved session.";
         ui.label(
-            RichText::new(
-                "This native Windows app reads your screenshots directly from disk in read-only mode. Original image bytes are never altered, recompressed, copied into cache folders, or uploaded anywhere. Only lightweight session metadata (file paths, labels, alignment, and view settings) is stored locally so your last comparison can reopen automatically. Use Clear comparison in Manage Images to remove the saved session.",
-            )
-            .font(font_regular(12.0))
-            .color(Color32::from_rgb(0x96, 0x9e, 0xac)),
+            RichText::new(privacy_note)
+                .font(font_regular(12.0))
+                .color(Color32::from_rgb(0x96, 0x9e, 0xac)),
         );
     }
 
@@ -6332,13 +6336,15 @@ impl UpscaleCompareApp {
                 .show(ui, |ui| {
                     ui.set_width((inner_w - 30.0).max(160.0));
                     ui.set_max_width((inner_w - 30.0).max(160.0));
+                    #[cfg(target_os = "windows")]
+                    let empty_hint = "No folders configured yet. Click + Add folder to select a game screenshot folder or a root folder with per-game subfolders (e.g. Videos\\NVIDIA).";
+                    #[cfg(not(target_os = "windows"))]
+                    let empty_hint = "No folders configured yet. Click + Add folder to select a game screenshot folder or a root folder with per-game subfolders (e.g. ~/Pictures/Screenshots).";
                     ui.add(
                         egui::Label::new(
-                            RichText::new(
-                                "No folders configured yet. Click + Add folder to select a game screenshot folder or a root folder with per-game subfolders (e.g. Videos\\NVIDIA).",
-                            )
-                            .font(font_regular(11.5))
-                            .color(TEXT_MUTED),
+                            RichText::new(empty_hint)
+                                .font(font_regular(11.5))
+                                .color(TEXT_MUTED),
                         )
                         .wrap(),
                     );
@@ -7017,22 +7023,25 @@ impl UpscaleCompareApp {
                 .color(TEXT_MODAL),
         );
         ui.add_space(6.0);
-        draw_bullet(
-            ui,
-            "Works with any screenshot tool (NVIDIA Overlay / Alt+F1, Steam, Special K, ReShade, HDR .jxr) and standalone without OptiScaler.",
-        );
+        #[cfg(target_os = "windows")]
+        let tools_bullet = "Works with any screenshot tool (NVIDIA Overlay / Alt+F1, Steam, Special K, ReShade, HDR .jxr) and standalone without OptiScaler.";
+        #[cfg(not(target_os = "windows"))]
+        let tools_bullet = "Works with any screenshot tool (Steam, MangoHud, Gamescope, Spectacle, GNOME Screenshots, ReShade, HDR .jxr) and standalone without OptiScaler.";
+        draw_bullet(ui, tools_bullet);
         draw_bullet(
             ui,
             "100% read-only: watches folders via standard directory polling, never modifies screenshots or OptiScaler.ini, and uses zero hooks or DLL injection.",
         );
-        draw_bullet(
-            ui,
-            "Saved persistently in %APPDATA%\\UpscaleCompare\\watch_folders.json (never next to the .exe or in the registry). Entries stay off on launch until you click Start watching, which monitors all enabled entries simultaneously. Each screenshot matches the most specific enabled folder (or, if two entries share the exact same screenshot folder, the one with the most recently updated OptiScaler*.log).",
-        );
-        draw_bullet(
-            ui,
-            "Select either a single game folder or a root folder containing per-game subfolders (e.g. Videos\\NVIDIA). Watch folder monitors immediate subfolders (including newly created ones) and automatically detects each screenshot's Game title from its subfolder name.",
-        );
+        #[cfg(target_os = "windows")]
+        let persistence_bullet = "Saved persistently in %APPDATA%\\UpscaleCompare\\watch_folders.json (never next to the .exe or in the registry). Entries stay off on launch until you click Start watching, which monitors all enabled entries simultaneously. Each screenshot matches the most specific enabled folder (or, if two entries share the exact same screenshot folder, the one with the most recently updated OptiScaler*.log).";
+        #[cfg(not(target_os = "windows"))]
+        let persistence_bullet = "Saved persistently in ~/.config/upscale-compare/watch_folders.json (or $XDG_CONFIG_HOME/upscale-compare/watch_folders.json; never next to the binary). Entries stay off on launch until you click Start watching, which monitors all enabled entries simultaneously. Each screenshot matches the most specific enabled folder (or, if two entries share the exact same screenshot folder, the one with the most recently updated OptiScaler*.log).";
+        draw_bullet(ui, persistence_bullet);
+        #[cfg(target_os = "windows")]
+        let folder_bullet = "Select either a single game folder or a root folder containing per-game subfolders (e.g. Videos\\NVIDIA). Watch folder monitors immediate subfolders (including newly created ones) and automatically detects each screenshot's Game title from its subfolder name.";
+        #[cfg(not(target_os = "windows"))]
+        let folder_bullet = "Select either a single game folder or a root folder containing per-game subfolders (e.g. ~/Pictures/Screenshots). Watch folder monitors immediate subfolders (including newly created ones) and automatically detects each screenshot's Game title from its subfolder name.";
+        draw_bullet(ui, folder_bullet);
         draw_bullet(
             ui,
             &format!(
@@ -8664,6 +8673,91 @@ pub fn configure_fonts(ctx: &egui::Context) {
                 .entry(FontFamily::Monospace)
                 .or_default()
                 .insert(0, "consolas".to_owned());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let read_first = |candidates: &[&str]| -> Option<Vec<u8>> {
+            candidates.iter().find_map(|path| std::fs::read(path).ok())
+        };
+
+        const REGULAR_CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/inter/Inter-Regular.ttf",
+            "/usr/share/fonts/opentype/inter/Inter-Regular.otf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+        ];
+        const SEMIBOLD_CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/inter/Inter-SemiBold.ttf",
+            "/usr/share/fonts/inter/Inter-SemiBold.ttf",
+            "/usr/share/fonts/opentype/inter/Inter-SemiBold.otf",
+            "/usr/share/fonts/truetype/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-SemiBold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/google-noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+        ];
+        const MONO_CANDIDATES: &[&str] = &[
+            "/usr/share/fonts/truetype/jetbrains-mono/JetBrainsMono-Regular.ttf",
+            "/usr/share/fonts/jetbrains-mono/JetBrainsMono-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSansMono-Regular.ttf",
+            "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+            "/usr/share/fonts/google-noto/NotoSansMono-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/liberation-mono/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+            "/usr/share/fonts/dejavu-sans-mono-fonts/DejaVuSansMono.ttf",
+            "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+        ];
+
+        if let Some(bytes) = read_first(REGULAR_CANDIDATES) {
+            fonts.font_data.insert(
+                "linux_ui_regular".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Proportional)
+                .or_default()
+                .insert(0, "linux_ui_regular".to_owned());
+            semibold_chain.insert(0, "linux_ui_regular".to_owned());
+        }
+
+        if let Some(bytes) = read_first(SEMIBOLD_CANDIDATES) {
+            fonts.font_data.insert(
+                "linux_ui_semibold".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            semibold_chain.insert(0, "linux_ui_semibold".to_owned());
+        }
+
+        if let Some(bytes) = read_first(MONO_CANDIDATES) {
+            fonts.font_data.insert(
+                "linux_ui_mono".to_owned(),
+                Arc::new(egui::FontData::from_owned(bytes)),
+            );
+            fonts
+                .families
+                .entry(FontFamily::Monospace)
+                .or_default()
+                .insert(0, "linux_ui_mono".to_owned());
         }
     }
 

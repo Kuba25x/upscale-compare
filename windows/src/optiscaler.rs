@@ -1845,7 +1845,9 @@ fn looks_like_file_segment(seg: &str) -> bool {
 }
 
 fn is_ue_platform_segment(lower: &str) -> bool {
-    matches!(lower, "win64" | "win32" | "wingdk" | "windows") || lower.starts_with("win64")
+    matches!(lower, "win64" | "win32" | "wingdk" | "windows" | "linux")
+        || lower.starts_with("win64")
+        || lower.starts_with("linux")
 }
 
 fn is_generic_path_segment(seg: &str) -> bool {
@@ -1855,6 +1857,7 @@ fn is_generic_path_segment(seg: &str) -> bool {
         || lower.starts_with("x86_")
         || lower.starts_with("win64")
         || lower.starts_with("win32")
+        || lower.starts_with("linux")
         || lower.starts_with("bin_")
     {
         return true;
@@ -1898,6 +1901,20 @@ fn is_generic_path_segment(seg: &str) -> bool {
             | "steamapps"
             | "common"
             | "steamlibrary"
+            | "compatdata"
+            | "pfx"
+            | "prefixes"
+            | "prefix"
+            | "drive_c"
+            | "dosdevices"
+            | "proton"
+            | "wine"
+            | "steamuser"
+            | "heroic"
+            | "lutris"
+            | "bottles"
+            | "gog"
+            | "epic"
             | "epic games"
             | "gog games"
             | "gog galaxy"
@@ -1919,12 +1936,18 @@ fn is_generic_path_segment(seg: &str) -> bool {
             | "appdata"
             | "local"
             | "roaming"
+            | "share"
+            | "flatpak"
+            | "app"
+            | "default"
             | "temp"
             | "tmp"
             | "var"
             | "opt"
             | "usr"
             | "mnt"
+            | "run"
+            | "media"
             | "optiscaler"
             | "mods"
             | "plugins"
@@ -1954,17 +1977,20 @@ fn clean_inferred_game_title(candidate: &str) -> Option<String> {
 }
 
 /// Infers a clean game title from an OptiScaler `DllPath` or game/OptiScaler folder path (handles
-/// both `\` and `/` separators). Prefers unambiguous storefront/library paths (`steamapps\common`,
-/// `Epic Games`, `GOG Galaxy\Games`, `GOG Games`, `XboxGames`, `EA Games`, `Ubisoft Game Launcher`,
-/// `Games`), then Unreal Engine `<Game>\Binaries\Win64`, then walks backwards skipping generic
-/// runtime/architecture/system folders. Returns `None` rather than a bogus folder name.
+/// both `\` and `/` separators, Linux paths, and Wine/Proton `Z:\home\...` paths). Prefers
+/// unambiguous storefront/library paths (`steamapps/common`, `Epic Games`, `GOG Galaxy/Games`,
+/// `GOG Games`, `XboxGames`, `EA Games`, `Ubisoft Game Launcher/Games`, `Heroic`, `Lutris`,
+/// `Games`), then Unreal Engine `<Game>/Binaries/<Win64|Linux>`, then walks backwards skipping
+/// generic runtime/architecture/prefix/system folders. Returns `None` rather than a bogus name.
 pub fn infer_game_title_from_game_path(raw_path: &str) -> Option<String> {
     let mut segments: Vec<&str> = raw_path
         .trim()
         .trim_matches('"')
         .split(['\\', '/'])
         .map(str::trim)
-        .filter(|s| !s.is_empty() && *s != "." && *s != ".." && !is_windows_drive_segment(s))
+        .filter(|s| {
+            !s.is_empty() && *s != "." && *s != ".." && *s != "?" && !is_windows_drive_segment(s)
+        })
         .collect();
 
     if let Some(&last) = segments.last() {
@@ -1978,7 +2004,9 @@ pub fn infer_game_title_from_game_path(raw_path: &str) -> Option<String> {
 
     let lower_segs: Vec<String> = segments.iter().map(|s| s.to_ascii_lowercase()).collect();
 
-    // Tier 1: Storefront / library root markers.
+    // Tier 1a: Specific storefront / launcher root markers (checked before generic `Games` so
+    // Linux paths like `/home/user/Games/Heroic/<Game>` or `Z:\home\user\Games\Steam\steamapps\common\<Game>`
+    // resolve to the game rather than the launcher subfolder).
     for i in 0..lower_segs.len() {
         let next_idx = match lower_segs[i].as_str() {
             "steamapps" if lower_segs.get(i + 1).map(String::as_str) == Some("common") => {
@@ -1992,9 +2020,8 @@ pub fn infer_game_title_from_game_path(raw_path: &str) -> Option<String> {
             {
                 Some(i + 2)
             }
-            "epic games" | "gog games" | "xboxgames" | "ea games" | "origin games" | "games" => {
-                Some(i + 1)
-            }
+            "epic games" | "gog games" | "xboxgames" | "ea games" | "origin games" | "heroic"
+            | "lutris" => Some(i + 1),
             _ => None,
         };
         if let Some(idx) = next_idx {
@@ -2006,7 +2033,18 @@ pub fn infer_game_title_from_game_path(raw_path: &str) -> Option<String> {
         }
     }
 
-    // Tier 2: Unreal Engine `<Game>\Binaries\<Win64|Win32|WinGDK|Windows>` layout.
+    // Tier 1b: Generic `Games/<Game>` root folder (after specific storefronts/launchers).
+    for i in 0..lower_segs.len() {
+        if lower_segs[i] == "games" {
+            if let Some(&cand) = segments.get(i + 1) {
+                if let Some(title) = clean_inferred_game_title(cand) {
+                    return Some(title);
+                }
+            }
+        }
+    }
+
+    // Tier 2: Unreal Engine `<Game>\Binaries\<Win64|Win32|WinGDK|Windows|Linux>` layout.
     for i in 1..lower_segs.len() {
         if lower_segs[i] == "binaries"
             && lower_segs
@@ -2019,10 +2057,17 @@ pub fn infer_game_title_from_game_path(raw_path: &str) -> Option<String> {
         }
     }
 
-    // Tier 3: Walk backwards skipping generic binary/platform/mod/system folders, never treating a
-    // Windows/Unix username under `Users/<name>` or `home/<name>` as a game title.
+    // Tier 3: Walk backwards skipping generic binary/platform/mod/prefix/system folders, never
+    // treating a Windows/Unix username (`Users/<name>`, `home/<name>`, `run/media/<name>`),
+    // Flatpak app ID (`app/<id>`), or Proton Steam AppID (`compatdata/<id>`) as a game title.
     for i in (0..segments.len()).rev() {
-        if i > 0 && matches!(lower_segs[i - 1].as_str(), "users" | "home") {
+        if i > 0 && matches!(lower_segs[i - 1].as_str(), "users" | "home" | "compatdata") {
+            continue;
+        }
+        if i > 1 && lower_segs[i - 2] == "run" && lower_segs[i - 1] == "media" {
+            continue;
+        }
+        if i > 0 && lower_segs[i - 1] == "app" && segments[i].contains('.') {
             continue;
         }
         if let Some(title) = clean_inferred_game_title(segments[i]) {

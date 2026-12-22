@@ -103,6 +103,7 @@ fn main() -> ExitCode {
 
         let native_options = eframe::NativeOptions {
             viewport: egui::ViewportBuilder::default()
+                .with_app_id("upscale-compare")
                 .with_title("Upscale Compare")
                 .with_inner_size([1280.0, 800.0])
                 .with_min_inner_size([640.0, 420.0])

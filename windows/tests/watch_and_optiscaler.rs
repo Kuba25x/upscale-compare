@@ -2538,3 +2538,104 @@ fn input_api_state_machine_ignores_probes_skipped_fsr_dispatches_and_native_rele
     );
     assert_eq!(p4_debug.effective_state().upscaler.as_deref(), Some("DLSS"));
 }
+
+#[test]
+fn optiscaler_infers_game_title_from_linux_and_wine_proton_paths() {
+    use upscale_compare::optiscaler::{infer_game_title_from_game_path, OptiScalerLogParser};
+    use upscale_compare::watch_folder::resolve_watch_game_title;
+
+    // 1. Wine/Proton Windows-style Z:\ paths and extended \\?\Z:\ paths.
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"Z:\home\deck\.local\share\Steam\steamapps\common\Cyberpunk 2077\bin\x64"
+        ),
+        Some("Cyberpunk 2077".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"\\?\Z:\home\user\steamapps\common\The Witcher 3\bin\x64_dx12"
+        ),
+        Some("The Witcher 3".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            r"Z:\home\user\.var\app\com.valvesoftware.Steam\.local\share\Steam\steamapps\common\Elden Ring\Game"
+        ),
+        Some("Elden Ring".to_string())
+    );
+
+    // 2. Native Linux Steam, Flatpak Steam, SteamOS SD cards, Heroic, Lutris, UE Linux, and Proton prefixes.
+    assert_eq!(
+        infer_game_title_from_game_path(
+            "/home/deck/.local/share/Steam/steamapps/common/Hogwarts Legacy/Phoenix/Binaries/Win64"
+        ),
+        Some("Hogwarts Legacy".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            "/run/media/mmcblk0p1/steamapps/common/Silent Hill 2/SHProto/Binaries/Win64"
+        ),
+        Some("Silent Hill 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path("/home/deck/Games/Heroic/Alan Wake 2"),
+        Some("Alan Wake 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(r"Z:\home\deck\Games\Heroic\Alan Wake 2\AlanWake2.exe"),
+        Some("Alan Wake 2".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path("/home/user/Games/Lutris/Control/bin/x64"),
+        Some("Control".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            "/home/user/.local/share/Steam/steamapps/compatdata/1091500/pfx/drive_c/Program Files/Cyberpunk 2077/bin/x64"
+        ),
+        Some("Cyberpunk 2077".to_string())
+    );
+    assert_eq!(
+        infer_game_title_from_game_path("/mnt/ssd/Silent Hill 2/Binaries/Linux"),
+        Some("Silent Hill 2".to_string())
+    );
+
+    // 3. Must NEVER return Linux usernames, Flatpak app IDs, Proton AppIDs, or prefix/system folders.
+    assert_eq!(
+        infer_game_title_from_game_path(r"Z:\home\deck\Downloads\OptiScaler\bin\x64"),
+        None
+    );
+    assert_eq!(
+        infer_game_title_from_game_path(
+            "/home/deck/.local/share/Steam/steamapps/compatdata/1091500/pfx/drive_c/users/steamuser/Desktop/OptiScaler"
+        ),
+        None
+    );
+    assert_eq!(
+        infer_game_title_from_game_path("/run/media/deck/bin/x64"),
+        None
+    );
+    assert_eq!(
+        infer_game_title_from_game_path("/home/user/.var/app/com.valvesoftware.Steam/OptiScaler"),
+        None
+    );
+
+    // 4. Full OptiScaler.log parser extracts game title from a Proton Z:\ DllPath line.
+    let proton_log = "[18:46:54.705000] [I] Setting DllPath to Z:\\home\\deck\\.local\\share\\Steam\\steamapps\\common\\Cyberpunk 2077\\bin\\x64\n";
+    let mut parser = OptiScalerLogParser::new();
+    for line in proton_log.lines() {
+        parser.feed_line(line);
+    }
+    assert_eq!(
+        parser.into_state().game_name.as_deref(),
+        Some("Cyberpunk 2077")
+    );
+
+    // 5. Linux capture roots (MangoHud / Screenshots) infer flat game folder titles cleanly.
+    let mangohud_game = PathBuf::from("/home/deck/Pictures/MangoHud/Cyberpunk 2077");
+    let shot = mangohud_game.join("shot_001.png");
+    assert_eq!(
+        resolve_watch_game_title(&mangohud_game, &shot, None, None),
+        Some("Cyberpunk 2077".to_string())
+    );
+}

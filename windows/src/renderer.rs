@@ -910,20 +910,28 @@ pub fn build_wgpu_presentation_fallbacks_with_dx12(
     } else {
         vec![
             WgpuPresentationConfig {
-                label: "Primary/GL (AutoVsync, latency=1)",
-                backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
-                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
-                transparent_backbuffer: false,
-                present_mode: wgpu::PresentMode::AutoVsync,
-                desired_maximum_frame_latency: Some(1),
-            },
-            WgpuPresentationConfig {
-                label: "Primary/GL fallback (AutoVsync, latency=2)",
-                backends: wgpu::Backends::PRIMARY | wgpu::Backends::GL,
+                label: "Vulkan (AutoVsync, latency=2)",
+                backends: wgpu::Backends::VULKAN,
                 dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
                 transparent_backbuffer: false,
                 present_mode: wgpu::PresentMode::AutoVsync,
                 desired_maximum_frame_latency: Some(2),
+            },
+            WgpuPresentationConfig {
+                label: "OpenGL/GLES fallback (AutoVsync, latency=2)",
+                backends: wgpu::Backends::GL,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: Some(2),
+            },
+            WgpuPresentationConfig {
+                label: "Vulkan/GL fallback (AutoVsync, latency=1)",
+                backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
+                dx12_swapchain_kind: wgpu::wgt::Dx12SwapchainKind::DxgiFromHwnd,
+                transparent_backbuffer: false,
+                present_mode: wgpu::PresentMode::AutoVsync,
+                desired_maximum_frame_latency: Some(1),
             },
         ]
     }
