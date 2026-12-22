@@ -1802,3 +1802,290 @@ fn watch_folder_started_before_game_launch_populates_game_title_for_flat_nvidia_
     watcher.stop();
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn watch_config_persistence_round_trip_and_graceful_corrupt_recovery() {
+    use upscale_compare::watch_folder::{
+        load_watch_config_from, load_watch_config_or_default, save_watch_config_to, WatchEntry,
+    };
+
+    let tmp_dir = unique_temp_dir("watch-config-persist");
+    let cfg_path = tmp_dir.join("UpscaleCompare").join("watch_folders.json");
+
+    // 1. Missing file returns empty list cleanly without creating anything.
+    assert!(load_watch_config_from(&cfg_path).unwrap().is_empty());
+    assert!(load_watch_config_or_default(&cfg_path).is_empty());
+
+    // 2. Round-trip multiple entries (enabled/disabled, optional OptiScaler, optional custom title).
+    let mut e1 = WatchEntry::new(
+        PathBuf::from(r"D:\Wideo\NVIDIA\The Witcher 3"),
+        Some(PathBuf::from(
+            r"D:\SteamLibrary\steamapps\common\The Witcher 3\bin\x64_dx12",
+        )),
+        "The Witcher 3: Next-Gen",
+    );
+    e1.enabled = true;
+
+    let mut e2 = WatchEntry::new(PathBuf::from(r"D:\Wideo\NVIDIA"), None, "");
+    e2.enabled = false;
+
+    let e3 = WatchEntry::new(
+        PathBuf::from(r"D:\Shots\SpecialK"),
+        Some(PathBuf::from(r"D:\Games\Cyberpunk 2077\bin\x64")),
+        "",
+    );
+
+    save_watch_config_to(&cfg_path, &[e1.clone(), e2.clone(), e3.clone()]).unwrap();
+    let loaded = load_watch_config_from(&cfg_path).unwrap();
+    assert_eq!(loaded.len(), 3);
+    assert_eq!(loaded[0].screenshot_folder, e1.screenshot_folder);
+    assert_eq!(loaded[0].optiscaler_folder, e1.optiscaler_folder);
+    assert_eq!(loaded[0].custom_game_title, "The Witcher 3: Next-Gen");
+    assert!(loaded[0].enabled);
+
+    assert_eq!(loaded[1].screenshot_folder, e2.screenshot_folder);
+    assert_eq!(loaded[1].optiscaler_folder, None);
+    assert_eq!(loaded[1].custom_game_title, "");
+    assert!(!loaded[1].enabled);
+
+    assert_eq!(loaded[2].screenshot_folder, e3.screenshot_folder);
+    assert_eq!(loaded[2].optiscaler_folder, e3.optiscaler_folder);
+    assert!(loaded[2].enabled);
+
+    // 3. Corrupt JSON recovers gracefully via load_watch_config_or_default.
+    std::fs::write(&cfg_path, "{ not valid json !!!").unwrap();
+    assert!(load_watch_config_from(&cfg_path).is_err());
+    assert!(load_watch_config_or_default(&cfg_path).is_empty());
+
+    // 4. Unsupported future version returns empty list cleanly.
+    std::fs::write(&cfg_path, r#"{"version": 999, "entries": []}"#).unwrap();
+    assert!(load_watch_config_from(&cfg_path).unwrap().is_empty());
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn multi_entry_specificity_matching_custom_game_title_and_overlap_dedup() {
+    use upscale_compare::watch_folder::{
+        resolve_watch_entry_game_title, select_best_watch_entry_index, WatchEntry,
+    };
+
+    let root = PathBuf::from(r"D:\Wideo\NVIDIA");
+    let witcher_dir = root.join("The Witcher 3");
+    let cp_dir = root.join("Cyberpunk 2077");
+
+    let root_entry = WatchEntry::new(root.clone(), None, "");
+    let witcher_entry = WatchEntry::new(
+        witcher_dir.clone(),
+        Some(PathBuf::from(
+            r"D:\SteamLibrary\steamapps\common\The Witcher 3\bin\x64_dx12",
+        )),
+        "Witcher 3 Custom",
+    );
+    let mut disabled_cp = WatchEntry::new(cp_dir.clone(), None, "Disabled CP");
+    disabled_cp.enabled = false;
+
+    let entries = vec![root_entry.clone(), witcher_entry.clone(), disabled_cp];
+
+    // 1. Specific enabled entry beats broader root entry.
+    let w3_shot = witcher_dir.join("shot.png");
+    assert_eq!(select_best_watch_entry_index(&entries, &w3_shot), Some(1));
+
+    // 2. Disabled specific entry is skipped, falling back to broader enabled root entry.
+    let cp_shot = cp_dir.join("shot.png");
+    assert_eq!(select_best_watch_entry_index(&entries, &cp_shot), Some(0));
+
+    // 3. Custom game title overrides subfolder and OptiScaler log/path titles.
+    let opti_state = OptiScalerState {
+        game_name: Some("OptiScaler Log Name".to_string()),
+        ..Default::default()
+    };
+    assert_eq!(
+        resolve_watch_entry_game_title(&witcher_entry, &w3_shot, Some(&opti_state)).as_deref(),
+        Some("Witcher 3 Custom")
+    );
+    // When custom_game_title is empty, subfolder under root takes precedence over OptiScaler.
+    assert_eq!(
+        resolve_watch_entry_game_title(&root_entry, &cp_shot, Some(&opti_state)).as_deref(),
+        Some("Cyberpunk 2077")
+    );
+
+    // 4. End-to-end live FolderWatcher with overlapping root + specific game subfolder:
+    //    must emit each screenshot ONCE with the most specific entry's OptiScaler & custom title.
+    let tmp_dir = unique_temp_dir("watch-multi-overlap");
+    let root_dir = tmp_dir.join("NVIDIA");
+    let specific_dir = root_dir.join("The Witcher 3");
+    let other_game_dir = root_dir.join("Cyberpunk 2077");
+    let opti_w3 = tmp_dir.join("opti_w3");
+    std::fs::create_dir_all(&specific_dir).unwrap();
+    std::fs::create_dir_all(&other_game_dir).unwrap();
+    std::fs::create_dir_all(&opti_w3).unwrap();
+
+    std::fs::write(
+        opti_w3.join("OptiScaler.log"),
+        "\
+[18:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature creating new DLSS feature, HandleId: 1000000\n\
+[18:00:01.000100] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2\n",
+    )
+    .unwrap();
+
+    let mut cfg = WatchConfig::from_entries(vec![
+        WatchEntry::new(root_dir.clone(), None, ""),
+        WatchEntry::new(
+            specific_dir.clone(),
+            Some(opti_w3.clone()),
+            "Witcher 3 Custom",
+        ),
+    ]);
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+    assert_eq!(watcher.active_entry_count(), 2);
+
+    // Drop screenshot into overlapping specific subfolder -> matches specific entry with OptiScaler + custom title.
+    let shot_w3 = specific_dir.join("novigrad.png");
+    std::fs::write(&shot_w3, make_tiny_png(120, 140, 160)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            optiscaler,
+            detected_game,
+        } => {
+            assert_eq!(path, shot_w3);
+            assert_eq!(detected_game.as_deref(), Some("Witcher 3 Custom"));
+            assert_eq!(optiscaler.and_then(|s| s.upscaler).as_deref(), Some("DLSS"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    // Confirm no duplicate event is emitted for the overlapping root entry.
+    std::thread::sleep(Duration::from_millis(120));
+    assert!(
+        watcher.poll().is_none(),
+        "overlapping root + subfolder entries must not emit duplicate screenshot events"
+    );
+
+    // Drop screenshot into sibling subfolder -> matches root entry with subfolder game title & no OptiScaler.
+    let shot_cp = other_game_dir.join("dogtown.png");
+    std::fs::write(&shot_cp, make_tiny_png(180, 90, 60)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            optiscaler,
+            detected_game,
+        } => {
+            assert_eq!(path, shot_cp);
+            assert!(optiscaler.is_none());
+            assert_eq!(detected_game.as_deref(), Some("Cyberpunk 2077"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn shared_screenshot_folder_tie_breaks_by_most_recently_modified_optiscaler_log() {
+    use std::time::SystemTime;
+    use upscale_compare::watch_folder::{select_best_watch_entry_index, WatchEntry};
+
+    let tmp_dir = unique_temp_dir("watch-shared-tiebreak");
+    let shared_shots = tmp_dir.join("SharedShots");
+    let opti_a = tmp_dir.join("GameA");
+    let opti_b = tmp_dir.join("GameB");
+    std::fs::create_dir_all(&shared_shots).unwrap();
+    std::fs::create_dir_all(&opti_a).unwrap();
+    std::fs::create_dir_all(&opti_b).unwrap();
+
+    let log_a = opti_a.join("OptiScaler.log");
+    let log_b = opti_b.join("OptiScaler.log");
+
+    std::fs::write(
+        &log_a,
+        "\
+[18:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature creating new XeSS feature, HandleId: 1000000\n\
+[18:00:01.000100] [I] IFeature::SetInitParameters Render Resolution: 1706x960, Display Resolution 2560x1440, Quality: 2\n",
+    )
+    .unwrap();
+    std::fs::write(
+        &log_b,
+        "\
+[18:00:01.000000] [I] NVSDK_NGX_D3D12_CreateFeature creating new DLSS feature, HandleId: 1000000\n\
+[18:00:01.000100] [I] IFeature::SetInitParameters Render Resolution: 1280x720, Display Resolution 2560x1440, Quality: 0\n",
+    )
+    .unwrap();
+
+    // Make log_b newer than log_a.
+    let now = SystemTime::now();
+    let older = now - Duration::from_secs(60);
+    let newer = now - Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(&log_a)
+        .unwrap()
+        .set_modified(older)
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&log_b)
+        .unwrap()
+        .set_modified(newer)
+        .unwrap();
+
+    let entry_a = WatchEntry::new(shared_shots.clone(), Some(opti_a.clone()), "Game A");
+    let entry_b = WatchEntry::new(shared_shots.clone(), Some(opti_b.clone()), "Game B");
+    let entries = vec![entry_a.clone(), entry_b.clone()];
+
+    // Unit-level tie-breaker picks entry_b (index 1).
+    let probe = shared_shots.join("probe.png");
+    assert_eq!(select_best_watch_entry_index(&entries, &probe), Some(1));
+
+    // Live FolderWatcher with both shared entries picks entry_b first...
+    let mut cfg = WatchConfig::from_entries(entries);
+    cfg.poll_interval = Duration::from_millis(20);
+    cfg.stable_polls_required = 2;
+    let mut watcher = FolderWatcher::start(cfg, || {}).unwrap();
+
+    let shot1 = shared_shots.join("shot_b.png");
+    std::fs::write(&shot1, make_tiny_png(40, 80, 120)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            optiscaler,
+            detected_game,
+        } => {
+            assert_eq!(path, shot1);
+            assert_eq!(detected_game.as_deref(), Some("Game B"));
+            assert_eq!(optiscaler.and_then(|s| s.upscaler).as_deref(), Some("DLSS"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    // ...and once log_a becomes more recently modified, the next screenshot switches to entry_a!
+    let newest = SystemTime::now();
+    std::fs::File::options()
+        .write(true)
+        .open(&log_a)
+        .unwrap()
+        .set_modified(newest)
+        .unwrap();
+
+    let shot2 = shared_shots.join("shot_a.png");
+    std::fs::write(&shot2, make_tiny_png(120, 80, 40)).unwrap();
+    match wait_for_event(&watcher, Duration::from_secs(3)) {
+        WatchEvent::NewScreenshot {
+            path,
+            optiscaler,
+            detected_game,
+        } => {
+            assert_eq!(path, shot2);
+            assert_eq!(detected_game.as_deref(), Some("Game A"));
+            assert_eq!(optiscaler.and_then(|s| s.upscaler).as_deref(), Some("XeSS"));
+        }
+        WatchEvent::Error(e) => panic!("unexpected watch error: {e}"),
+    }
+
+    watcher.stop();
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
