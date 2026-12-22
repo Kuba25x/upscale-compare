@@ -6,16 +6,31 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static PANIC_DIALOG_SHOWN: AtomicBool = AtomicBool::new(false);
 
-/// Returns `%APPDATA%\UpscaleCompare\crash.log` on Windows (and the platform config
-/// directory equivalent elsewhere).
+/// Returns `%APPDATA%\UpscaleCompare\crash.log` on Windows and
+/// `$XDG_CONFIG_HOME/upscale-compare/crash.log` (`~/.config/upscale-compare/crash.log`) on Linux.
 pub fn default_crash_log_path() -> Option<PathBuf> {
-    let base = dirs::config_dir()?;
-    Some(base.join("UpscaleCompare").join("crash.log"))
+    Some(crate::app_config_dir()?.join("crash.log"))
 }
 
 fn resolved_crash_log_path() -> PathBuf {
-    default_crash_log_path()
-        .unwrap_or_else(|| std::env::temp_dir().join("UpscaleCompare-crash.log"))
+    default_crash_log_path().unwrap_or_else(|| {
+        #[cfg(target_os = "windows")]
+        let fallback_name = "UpscaleCompare-crash.log";
+        #[cfg(not(target_os = "windows"))]
+        let fallback_name = "upscale-compare-crash.log";
+        std::env::temp_dir().join(fallback_name)
+    })
+}
+
+fn should_show_native_error_dialog() -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        true
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var_os("DISPLAY").is_some() || std::env::var_os("WAYLAND_DISPLAY").is_some()
+    }
 }
 
 /// Appends a timestamped fatal error or panic entry to `path`, creating parent
@@ -55,7 +70,7 @@ pub fn append_crash_log(path: &Path, title: &str, details: &str) -> Result<(), S
     Ok(())
 }
 
-/// Builds a concise, actionable message suitable for a native Windows error dialog.
+/// Builds a concise, actionable message suitable for a native OS error dialog.
 pub fn format_startup_error_message(summary: &str, log_path: Option<&Path>) -> String {
     let mut msg = format!("Upscale Compare could not start cleanly.\n\nDetails:\n{summary}");
     if let Some(path) = log_path {
@@ -67,8 +82,8 @@ pub fn format_startup_error_message(summary: &str, log_path: Option<&Path>) -> S
     msg
 }
 
-/// Logs a fatal error to `%APPDATA%\UpscaleCompare\crash.log` (and stderr) and
-/// displays a native OS error dialog so GUI-subsystem crashes are never silent.
+/// Logs a fatal error to the platform crash log (and stderr) and displays a native
+/// OS error dialog when a display session is available so GUI crashes are never silent.
 pub fn report_fatal_error(title: &str, summary: &str, details: &str) -> Option<PathBuf> {
     let path = resolved_crash_log_path();
     let logged_path = match append_crash_log(&path, title, details) {
@@ -81,19 +96,21 @@ pub fn report_fatal_error(title: &str, summary: &str, details: &str) -> Option<P
 
     eprintln!("{title}: {details}");
 
-    let dialog_body = format_startup_error_message(summary, logged_path.as_deref());
-    rfd::MessageDialog::new()
-        .set_level(rfd::MessageLevel::Error)
-        .set_title(title)
-        .set_description(&dialog_body)
-        .set_buttons(rfd::MessageButtons::Ok)
-        .show();
+    if should_show_native_error_dialog() {
+        let dialog_body = format_startup_error_message(summary, logged_path.as_deref());
+        rfd::MessageDialog::new()
+            .set_level(rfd::MessageLevel::Error)
+            .set_title(title)
+            .set_description(&dialog_body)
+            .set_buttons(rfd::MessageButtons::Ok)
+            .show();
+    }
 
     logged_path
 }
 
-/// Installs a global panic hook that records panics to `%APPDATA%\UpscaleCompare\crash.log`
-/// and surfaces a native error dialog instead of exiting silently under `windows_subsystem = "windows"`.
+/// Installs a global panic hook that records panics to the platform crash log and surfaces
+/// a native error dialog instead of exiting silently under `windows_subsystem = "windows"`.
 pub fn install_panic_hook() {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |panic_info| {
@@ -120,7 +137,7 @@ pub fn install_panic_hook() {
             .map(|()| path);
 
         // Guard against recursive panic dialogs.
-        if !PANIC_DIALOG_SHOWN.swap(true, Ordering::SeqCst) {
+        if !PANIC_DIALOG_SHOWN.swap(true, Ordering::SeqCst) && should_show_native_error_dialog() {
             let dialog_body = format_startup_error_message(&summary, logged_path.as_deref());
             rfd::MessageDialog::new()
                 .set_level(rfd::MessageLevel::Error)

@@ -1,0 +1,103 @@
+name: Linux native build
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: ['windows/**', 'assets/pwa/icon-512.png', '.github/workflows/linux.yml']
+  push:
+    branches: [main]
+    paths: ['windows/**', 'assets/pwa/icon-512.png', '.github/workflows/linux.yml']
+permissions:
+  contents: read
+concurrency:
+  group: linux-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Linux build and packaging dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential \
+            pkg-config \
+            desktop-file-utils \
+            libx11-dev \
+            libxcb1-dev \
+            libxkbcommon-dev \
+            libwayland-dev
+      - name: Ensure stable Rust toolchain
+        run: |
+          rustup update stable --no-self-update
+          rustup default stable
+          rustup component add rustfmt clippy
+          rustc --version
+          cargo --version
+      - name: Cache Cargo registry and build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            windows/target/
+          key: linux-ubuntu2204-cargo-${{ hashFiles('windows/Cargo.lock') }}
+          restore-keys: |
+            linux-ubuntu2204-cargo-
+      - name: Check Rust formatting
+        working-directory: windows
+        run: cargo fmt --check
+      - name: Run automated tests
+        working-directory: windows
+        run: cargo test --locked
+      - name: Run Clippy lints
+        working-directory: windows
+        run: cargo clippy --all-targets --locked
+      - name: Build Linux release binary
+        working-directory: windows
+        run: cargo build --release --locked
+      - name: Package portable Linux tarball
+        run: |
+          set -euo pipefail
+          desktop-file-validate windows/packaging/linux/upscale-compare.desktop
+
+          stage_root="dist/upscale-compare-linux-x86_64"
+          rm -rf dist
+          mkdir -p "$stage_root"
+
+          install -m 0755 windows/target/release/upscale-compare "$stage_root/upscale-compare"
+          install -m 0644 windows/packaging/linux/upscale-compare.desktop "$stage_root/upscale-compare.desktop"
+          install -m 0644 assets/pwa/icon-512.png "$stage_root/upscale-compare.png"
+          install -m 0644 LICENSE "$stage_root/LICENSE"
+
+          archive="dist/upscale-compare-linux-x86_64.tar.gz"
+          tar -C dist -czf "$archive" upscale-compare-linux-x86_64
+
+          tar -tzf "$archive"
+          echo "--- Dynamic library dependencies ---"
+          ldd windows/target/release/upscale-compare
+          max_glibc="$(objdump -T windows/target/release/upscale-compare | grep -oE 'GLIBC_[0-9]+\.[0-9]+(\.[0-9]+)?' | sort -uV | tail -n 1 || true)"
+          echo "Max GLIBC symbol: ${max_glibc:-unknown}"
+
+          sha256="$(sha256sum "$archive" | awk '{print $1}')"
+          size_mb="$(awk -v bytes="$(stat -c '%s' "$archive")" 'BEGIN { printf "%.2f", bytes / 1048576 }')"
+          echo "Packaged $(basename "$archive") (${size_mb} MB) SHA-256: ${sha256}"
+
+          {
+            echo '### Linux Native Build (ubuntu-22.04)'
+            echo "- File: \`$(basename "$archive")\` (${size_mb} MB)"
+            echo "- SHA-256: \`${sha256}\`"
+            echo "- Max GLIBC symbol: \`${max_glibc:-unknown}\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Linux portable tarball artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: upscale-compare-linux-x86_64-${{ github.sha }}-${{ github.run_attempt }}
+          path: dist/upscale-compare-linux-x86_64.tar.gz
+          if-no-files-found: error
+          retention-days: 14

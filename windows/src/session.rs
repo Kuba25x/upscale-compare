@@ -31,8 +31,7 @@ impl SavedSession {
 }
 
 pub fn default_session_path() -> Option<PathBuf> {
-    let base = dirs::config_dir()?;
-    Some(base.join("UpscaleCompare").join("session.json"))
+    Some(crate::app_config_dir()?.join("session.json"))
 }
 
 pub fn load_session_from(path: &Path) -> Result<Option<SavedSession>, String> {

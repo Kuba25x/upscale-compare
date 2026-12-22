@@ -346,13 +346,32 @@ fn wgpu_presentation_config_selects_low_latency_dx12_mailbox_on_windows() {
     assert!(!win_vulkan_chain[1].transparent_backbuffer);
 
     let non_win = select_wgpu_presentation_config(false, None);
-    assert_eq!(
-        non_win.backends,
-        wgpu::Backends::PRIMARY | wgpu::Backends::GL
-    );
+    assert_eq!(non_win.backends, wgpu::Backends::VULKAN);
     assert!(!non_win.transparent_backbuffer);
     assert_eq!(non_win.present_mode, wgpu::PresentMode::AutoVsync);
-    assert_eq!(non_win.desired_maximum_frame_latency, Some(1));
+    assert_eq!(non_win.desired_maximum_frame_latency, Some(2));
+
+    // Linux/non-Windows startup fallback chain:
+    // Vulkan AutoVsync (latency=2) -> OpenGL/GLES AutoVsync (latency=2) -> Vulkan/GL AutoVsync (latency=1).
+    let non_win_chain = build_wgpu_presentation_fallbacks(false, None);
+    assert_eq!(non_win_chain.len(), 3);
+    assert_eq!(non_win_chain[0].backends, wgpu::Backends::VULKAN);
+    assert!(!non_win_chain[0].transparent_backbuffer);
+    assert_eq!(non_win_chain[0].present_mode, wgpu::PresentMode::AutoVsync);
+    assert_eq!(non_win_chain[0].desired_maximum_frame_latency, Some(2));
+
+    assert_eq!(non_win_chain[1].backends, wgpu::Backends::GL);
+    assert!(!non_win_chain[1].transparent_backbuffer);
+    assert_eq!(non_win_chain[1].present_mode, wgpu::PresentMode::AutoVsync);
+    assert_eq!(non_win_chain[1].desired_maximum_frame_latency, Some(2));
+
+    assert_eq!(
+        non_win_chain[2].backends,
+        wgpu::Backends::VULKAN | wgpu::Backends::GL
+    );
+    assert!(!non_win_chain[2].transparent_backbuffer);
+    assert_eq!(non_win_chain[2].present_mode, wgpu::PresentMode::AutoVsync);
+    assert_eq!(non_win_chain[2].desired_maximum_frame_latency, Some(1));
 }
 
 #[test]
