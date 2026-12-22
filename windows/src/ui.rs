@@ -2325,7 +2325,7 @@ impl UpscaleCompareApp {
                         )
                     };
                     if export_resp
-                        .on_hover_text("Export comparison or screenshots")
+                        .on_hover_tooltip("Export comparison or screenshots")
                         .clicked()
                     {
                         self.open_export_modal();
@@ -2397,7 +2397,7 @@ impl UpscaleCompareApp {
                         };
                         let resp = ui
                             .allocate_rect(pill_rect, Sense::click())
-                            .on_hover_text(hover_text);
+                            .on_hover_tooltip(hover_text);
                         let bg = if resp.hovered() {
                             Color32::from_rgb(0x1f, 0x2a, 0x1e)
                         } else {
@@ -2540,7 +2540,7 @@ impl UpscaleCompareApp {
                         Sense::hover()
                     },
                 )
-                .on_hover_text("Fewer side-by-side panes");
+                .on_hover_tooltip("Fewer side-by-side panes");
             if can_dec && dec_resp.hovered() {
                 ui.painter()
                     .rect_filled(dec_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
@@ -2572,7 +2572,7 @@ impl UpscaleCompareApp {
         inner_x += center_w + gap;
         let trigger_resp = ui
             .allocate_rect(trigger_rect, Sense::click())
-            .on_hover_text(format!(
+            .on_hover_tooltip(format!(
                 "Choose side-by-side panes ({MIN_SIDE_PANES}–{max_panes})"
             ));
         let trigger_active = self.open_pane_menu || current > MIN_SIDE_PANES;
@@ -2663,7 +2663,7 @@ impl UpscaleCompareApp {
                         Sense::hover()
                     },
                 )
-                .on_hover_text("More side-by-side panes");
+                .on_hover_tooltip("More side-by-side panes");
             if can_inc && inc_resp.hovered() {
                 ui.painter()
                     .rect_filled(inc_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
@@ -3139,7 +3139,7 @@ impl UpscaleCompareApp {
                 };
                 let import_resp = ui
                     .allocate_rect(import_rect, import_sense)
-                    .on_hover_text("Load a saved comparison (.json)");
+                    .on_hover_tooltip("Load a saved comparison (.json)");
                 let (import_bg, import_border, import_fg) = if !enabled {
                     (Color32::TRANSPARENT, BORDER_DEFAULT, TEXT_HINT)
                 } else if import_resp.hovered() {
@@ -3196,9 +3196,11 @@ impl UpscaleCompareApp {
                     Pos2::new(import_rect.right() + row_gap, row_top),
                     Vec2::new(watch_w, row_h),
                 );
-                let watch_resp = ui.allocate_rect(watch_rect, Sense::click()).on_hover_text(
-                    "Automatically import new screenshots (optional OptiScaler folder)",
-                );
+                let watch_resp = ui
+                    .allocate_rect(watch_rect, Sense::click())
+                    .on_hover_tooltip(
+                        "Automatically import new screenshots (optional OptiScaler folder)",
+                    );
                 let (watch_bg, watch_border, watch_fg) = if watching {
                     if watch_resp.hovered() {
                         (Color32::from_rgb(0x1f, 0x2a, 0x1e), ACCENT, LOADING_TEXT)
@@ -3984,7 +3986,7 @@ impl UpscaleCompareApp {
                     "Fit all images (0)"
                 };
                 if toolbar_text_button(ui, "Fit", fit_selected, metrics.fit_w)
-                    .on_hover_text(fit_tip)
+                    .on_hover_tooltip(fit_tip)
                     .clicked()
                 {
                     self.state.set_zoom(None);
@@ -4008,7 +4010,7 @@ impl UpscaleCompareApp {
                         format!("{label} source-pixel zoom ({key_num})")
                     };
                     if toolbar_text_button(ui, &label, selected, metrics.preset_widths[idx])
-                        .on_hover_text(tip)
+                        .on_hover_tooltip(tip)
                         .clicked()
                     {
                         self.state.set_zoom(Some(zoom));
@@ -4018,7 +4020,7 @@ impl UpscaleCompareApp {
                 draw_toolbar_separator(ui);
 
                 if toolbar_icon_button(ui, Icon::Minus, 15.0)
-                    .on_hover_text("Zoom out (-)")
+                    .on_hover_tooltip("Zoom out (-)")
                     .clicked()
                 {
                     self.state.step_zoom(1.0 / 1.25, panel, dpr);
@@ -4041,11 +4043,11 @@ impl UpscaleCompareApp {
                     Color32::from_rgb(0xa1, 0xa8, 0xb4),
                 );
                 if let Some(hint) = &scaled_hint {
-                    readout_resp.on_hover_text(hint);
+                    readout_resp.on_hover_tooltip(hint);
                 }
 
                 if toolbar_icon_button(ui, Icon::Plus, 15.0)
-                    .on_hover_text("Zoom in (+)")
+                    .on_hover_tooltip("Zoom in (+)")
                     .clicked()
                 {
                     self.state.step_zoom(1.25, panel, dpr);
@@ -4059,14 +4061,14 @@ impl UpscaleCompareApp {
                     Icon::Expand
                 };
                 if toolbar_icon_button(ui, fs_icon, 16.0)
-                    .on_hover_text("Fullscreen (F)")
+                    .on_hover_tooltip("Fullscreen (F)")
                     .clicked()
                 {
                     self.toggle_fullscreen(ui.ctx());
                 }
 
                 if toolbar_icon_button(ui, Icon::Info, 16.0)
-                    .on_hover_text("Comparison details")
+                    .on_hover_tooltip("Comparison details")
                     .clicked()
                 {
                     let entries = self
@@ -4093,7 +4095,7 @@ impl UpscaleCompareApp {
                 }
 
                 if toolbar_icon_button(ui, Icon::Keyboard, 17.0)
-                    .on_hover_text("Keyboard shortcuts (?)")
+                    .on_hover_tooltip("Keyboard shortcuts (?)")
                     .clicked()
                 {
                     self.modal = Some(ActiveModal::Help);
@@ -4180,7 +4182,7 @@ impl UpscaleCompareApp {
         };
         let swap_resp = ui
             .allocate_rect(swap_btn_rect, swap_sense)
-            .on_hover_text(swap_tip);
+            .on_hover_tooltip(swap_tip);
         let swap_bg = if can_compare && swap_resp.hovered() {
             BG_BUTTON_HOVER
         } else {
@@ -4671,7 +4673,7 @@ impl UpscaleCompareApp {
             if truncated {
                 trigger_resp
                     .clone()
-                    .on_hover_text(format!("{label}\n{info_text}"));
+                    .on_hover_tooltip(format!("{label}\n{info_text}"));
             }
 
             let label_col = if trigger_hovered {
@@ -4736,7 +4738,7 @@ impl UpscaleCompareApp {
             // Pencil inline-rename button (always visible and clickable inside col_rect)
             let pencil_resp = ui
                 .allocate_rect(layout.pencil_rect, Sense::click())
-                .on_hover_text("Edit screenshot label");
+                .on_hover_tooltip("Edit screenshot label");
             if pencil_resp.hovered() {
                 painter.rect_filled(layout.pencil_rect, CornerRadius::same(5), BG_BUTTON_HOVER);
                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
@@ -4925,7 +4927,7 @@ impl UpscaleCompareApp {
             );
             let pencil_resp = ui
                 .allocate_rect(pencil_rect, Sense::click())
-                .on_hover_text("Edit screenshot label");
+                .on_hover_tooltip("Edit screenshot label");
             if pencil_resp.hovered() {
                 ui.painter()
                     .rect_filled(pencil_rect, CornerRadius::same(6), BG_BUTTON_HOVER);
@@ -5426,7 +5428,7 @@ impl UpscaleCompareApp {
 
                             // Remove icon button (`width: 32px; min-height: 30px; <X size={16} />`)
                             if icon_close_button_sized(ui, Vec2::new(32.0, 30.0), 16.0, !busy)
-                                .on_hover_text("Remove image")
+                                .on_hover_tooltip("Remove image")
                                 .clicked()
                             {
                                 remove_idx = Some(idx);
@@ -5598,7 +5600,9 @@ impl UpscaleCompareApp {
                     11.5,
                     !self.picker_open,
                 )
-                .on_hover_text("Automatically import new screenshots (optional OptiScaler folder)");
+                .on_hover_tooltip(
+                    "Automatically import new screenshots (optional OptiScaler folder)",
+                );
                 if watching {
                     // Subtle green active dot at top-right corner of the Watch folder button.
                     ui.painter().circle_filled(
@@ -5621,7 +5625,7 @@ impl UpscaleCompareApp {
                         11.5,
                         !busy,
                     )
-                    .on_hover_text("Load a saved comparison (.json)")
+                    .on_hover_tooltip("Load a saved comparison (.json)")
                     .clicked()
                     {
                         self.request_import_dialog(ctx);
@@ -6503,20 +6507,20 @@ impl UpscaleCompareApp {
                                                 Color32::from_rgb(0x3a, 0x20, 0x24),
                                             );
                                         }
-                                        ui.painter().text(
-                                            rm_rect.center(),
-                                            egui::Align2::CENTER_CENTER,
-                                            "×",
-                                            font_semibold(14.0),
+                                        draw_icon(
+                                            ui.painter(),
+                                            Rect::from_center_size(
+                                                rm_rect.center(),
+                                                Vec2::splat(13.0),
+                                            ),
+                                            Icon::Close,
                                             if rm_hover {
                                                 Color32::from_rgb(0xff, 0x99, 0x99)
                                             } else {
                                                 TEXT_MUTED
                                             },
                                         );
-                                        if rm_resp
-                                            .on_hover_text("Remove watch folder")
-                                            .clicked()
+                                        if hover_tooltip(rm_resp, "Remove watch folder").clicked()
                                             && !busy_picker
                                         {
                                             action = Some(EntryAction::Remove(entry_id.clone()));
@@ -8007,7 +8011,7 @@ fn render_readonly_path_box(
         .with_clip_rect(rect.shrink2(Vec2::new(6.0, 2.0)))
         .galley(pos, galley, color);
     if !is_placeholder {
-        resp.on_hover_text(text);
+        resp.on_hover_tooltip(text);
     }
 }
 
@@ -9723,4 +9727,78 @@ pub fn compute_optical_chip_text_pos(rect: Rect, galley: &egui::Galley, cap_cent
         rect.center().x - ink_center_x,
         rect.center().y - cap_center_y,
     )
+}
+
+/// Computes tooltip outer dimensions snugly wrapping the galley's rendered glyph `mesh_bounds`
+/// with symmetric horizontal and vertical padding so fonts with asymmetric line boxes (e.g.
+/// Segoe UI on Windows) still produce visually balanced top/bottom padding.
+pub fn compute_centered_tooltip_size(galley: &egui::Galley, pad_x: f32, pad_y: f32) -> Vec2 {
+    let ink_size = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.size()
+    } else {
+        galley.size()
+    };
+    Vec2::new(
+        (ink_size.x + pad_x * 2.0).ceil(),
+        (ink_size.y + pad_y * 2.0).ceil(),
+    )
+}
+
+/// Computes the galley origin that centers the rendered glyph `mesh_bounds` both horizontally
+/// and vertically inside `rect`.
+pub fn compute_centered_tooltip_text_pos(rect: Rect, galley: &egui::Galley) -> Pos2 {
+    let ink_center = if galley.mesh_bounds.is_positive() {
+        galley.mesh_bounds.center()
+    } else {
+        galley.size().to_pos2() * 0.5
+    };
+    Pos2::new(
+        rect.center().x - ink_center.x,
+        rect.center().y - ink_center.y,
+    )
+}
+
+/// Shows a dark, rounded hover tooltip whose text ink is optically centered vertically and
+/// horizontally inside symmetric padding.
+fn hover_tooltip(resp: Response, text: impl Into<String>) -> Response {
+    let text = text.into();
+    let mut tooltip = egui::Tooltip::for_enabled(&resp);
+    tooltip.popup = tooltip.popup.frame(Frame::new());
+    tooltip.show(|ui| {
+        let max_w = ui.spacing().tooltip_width;
+        let pad_x = 9.0_f32;
+        let pad_y = 6.0_f32;
+        let wrap_w = (max_w - pad_x * 2.0).max(40.0);
+        let text_color = ui
+            .style()
+            .visuals
+            .override_text_color
+            .unwrap_or(TEXT_PRIMARY);
+        let galley = ui
+            .painter()
+            .layout(text, font_regular(12.0), text_color, wrap_w);
+        let box_size = compute_centered_tooltip_size(&galley, pad_x, pad_y);
+        let style = ui.style().clone();
+        Frame::new()
+            .fill(style.visuals.window_fill())
+            .stroke(style.visuals.window_stroke())
+            .corner_radius(style.visuals.menu_corner_radius)
+            .shadow(style.visuals.popup_shadow)
+            .show(ui, |ui| {
+                let (rect, _) = ui.allocate_exact_size(box_size, Sense::hover());
+                let text_pos = compute_centered_tooltip_text_pos(rect, &galley);
+                ui.painter().galley(text_pos, galley, text_color);
+            });
+    });
+    resp
+}
+
+trait ResponseTooltipExt {
+    fn on_hover_tooltip(self, text: impl Into<String>) -> Self;
+}
+
+impl ResponseTooltipExt for Response {
+    fn on_hover_tooltip(self, text: impl Into<String>) -> Self {
+        hover_tooltip(self, text)
+    }
 }

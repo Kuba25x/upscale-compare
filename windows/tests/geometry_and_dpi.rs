@@ -1924,3 +1924,51 @@ fn floating_inline_editor_and_header_pane_selector_stay_within_viewport_bounds()
     assert!(menu_j.right() <= vp.right() - 6.0 + 1e-3);
     assert!(menu_j.bottom() < slot_j_trigger.top());
 }
+
+#[test]
+fn tooltips_center_glyph_ink_symmetrically_horizontally_and_vertically() {
+    use eframe::egui::{self, Color32, FontId, Pos2, Rect, Vec2};
+    use upscale_compare::ui::{
+        compute_centered_tooltip_size, compute_centered_tooltip_text_pos, configure_fonts,
+    };
+
+    let ctx = egui::Context::default();
+    configure_fonts(&ctx);
+    let mut raw = egui::RawInput::default();
+    raw.screen_rect = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(1280.0, 720.0)));
+
+    let _ = ctx.run(raw, |ctx| {
+        let painter = ctx.debug_painter();
+        for text in [
+            "Remove watch folder",
+            "Remove image",
+            "Zoom out (-)",
+            "Line one\nLine two",
+        ] {
+            let galley =
+                painter.layout(text.to_string(), FontId::proportional(12.0), Color32::WHITE, 480.0);
+            let box_size = compute_centered_tooltip_size(&galley, 9.0, 6.0);
+            let rect = Rect::from_min_size(Pos2::new(100.0, 200.0), box_size);
+            let text_pos = compute_centered_tooltip_text_pos(rect, &galley);
+
+            let ink_rect = galley.mesh_bounds.translate(text_pos.to_vec2());
+            let top_pad = ink_rect.top() - rect.top();
+            let bottom_pad = rect.bottom() - ink_rect.bottom();
+            let left_pad = ink_rect.left() - rect.left();
+            let right_pad = rect.right() - ink_rect.right();
+
+            assert!(
+                (top_pad - bottom_pad).abs() <= 0.01,
+                "tooltip '{text}' vertical padding not centered: top={top_pad}, bottom={bottom_pad}"
+            );
+            assert!(
+                (left_pad - right_pad).abs() <= 0.01,
+                "tooltip '{text}' horizontal padding not centered: left={left_pad}, right={right_pad}"
+            );
+            assert!(
+                top_pad >= 5.9 && left_pad >= 8.9,
+                "tooltip '{text}' padding smaller than requested: top={top_pad}, left={left_pad}"
+            );
+        }
+    });
+}
