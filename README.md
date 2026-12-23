@@ -129,12 +129,6 @@ No computer or developer tools are needed.
    your browser or file manager, then return to the installer.
 3. Tap **Install**, open Upscale Compare and select up to ten screenshots.
 
-**Moving from a debug Preview:** keep your original screenshots outside the app and
-record any labels or alignment settings you need. Uninstall the Preview before
-installing v1.0.0. Android rejects in-place updates across these signing keys.
-Uninstalling clears private copies and the saved comparison. Reimport the originals
-after installation. Keep the stable app installed for future owner-signed updates.
-
 The same release page provides checksums, the signing fingerprint and corresponding source.
 
 Originals are streamed into private app storage with SHA-256 verification. Your
