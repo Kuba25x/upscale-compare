@@ -1,6 +1,6 @@
 # Local gesture diagnostics
 
-The initial candidate failed the reporter's actual-device retest, so this optional tool collected four Firefox/Chrome logs. Their analysis led to the complete-touch-snapshot fix, now confirmed by the reporter on Xiaomi 15T / Android 16 / Firefox 158.0.2 in both modes; Chrome remains correct. See [analysis and device acceptance](PINCH_LOG_ANALYSIS.md). Retain this development-only tool for future investigations. It is inactive in production builds.
+The initial candidate failed the reporter's actual-device retest, so this optional tool collected four Firefox/Chrome logs. Their analysis led to the complete-touch-snapshot fix, now confirmed by the reporter on Android 16 / Firefox 158.0.2 in both modes; Chrome remains correct. See [analysis and device acceptance](PINCH_LOG_ANALYSIS.md). Retain this development-only tool for future investigations. It is inactive in production builds.
 
 ## Enable and collect
 

@@ -61,12 +61,12 @@ failed run is retained as evidence rather than being described as a device pass.
 Browser tests mock the native bridge. API 36 instrumentation checks actual
 window/inset policy, cutout/gesture regions, both landscape rotations, minimalist
 transitions, Back, picker return, resume and recreation. Neither establishes
-HyperOS behavior, OEM picker UX, sustained 4K/8K memory stability or HDR precision.
+vendor-specific behavior, OEM picker UX, sustained 4K/8K memory stability or HDR precision.
 
-The signed release still requires Xiaomi 15T / Android 16 acceptance: memory traces,
+The signed release still requires physical Android 16 device acceptance: memory traces,
 repeated imports/replacements, pinch/pan and pixel presets, bars/cutout, cloud/Files
 imports, cleanup failures and offline restoration. Record the signed APK hash,
-source SHA, public certificate fingerprint and WebView/HyperOS version. Test an
+source SHA, public certificate fingerprint and WebView/OS version. Test an
 update with a higher versionCode signed by the same owner key. Historical
 mobile-web pinch reports do not qualify this native release.
 

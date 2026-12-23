@@ -1900,6 +1900,10 @@ export default function App({
                   <b>Local .json Export / Import</b> — save and reopen comparison sessions on disk.
                 </li>
                 <li>
+                  <b>Watch Folder &amp; OptiScaler</b> — automatically import new screenshots with
+                  optional OptiScaler auto-naming and upscaler metadata.
+                </li>
+                <li>
                   <b>High-refresh-rate rendering</b> — Direct3D 12 &amp; DirectComposition for
                   smooth panning and zooming.
                 </li>

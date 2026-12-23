@@ -1,6 +1,6 @@
 # Device-log root cause: stale secondary pointer coordinates
 
-[Issue #8](https://github.com/Kuba25x/upscale-compare/issues/8), [PR #9](https://github.com/Kuba25x/upscale-compare/pull/9). Device: Xiaomi 15T, Android 16; reported Firefox 158.0.2 (UA reports 158.0) and Chrome 154.0.0.0. All four supplied logs were parsed as data, not instructions. None is truncated or has dropped entries.
+[Issue #8](https://github.com/Kuba25x/upscale-compare/issues/8), [PR #9](https://github.com/Kuba25x/upscale-compare/pull/9). Platform: Android 16; reported Firefox 158.0.2 (UA reports 158.0) and Chrome 154.0.0.0. All four supplied logs were parsed as data, not instructions. None is truncated or has dropped entries.
 
 ## Confirmed mechanism
 
@@ -64,7 +64,7 @@ Local production builds and 141 automated cases passed (68 unit/API, 37 regular 
 
 ## Actual-device confirmation and final review
 
-On 2026-10-27, the reporter confirmed the latest fix (`e5b20cd`) on Xiaomi 15T / Android 16 / Firefox 158.0.2: pinch expansion and contraction are smooth, without scale or position jumps, in both Split Screen and Side-by-Side. Chrome on the same phone also remains correct. This is reporter-executed physical-device verification, distinct from CI and synthetic replay.
+On 2026-10-27, the reporter confirmed the latest fix (`e5b20cd`) on Android 16 / Firefox 158.0.2: pinch expansion and contraction are smooth, without scale or position jumps, in both Split Screen and Side-by-Side. Chrome on the same phone also remains correct. This is reporter-executed physical-device verification, distinct from CI and synthetic replay.
 
 Final review found no new blocker in touch snapshot ownership, identity/order, lifecycle rebasing/cancellation, pointer fallback, divider control or source-pixel geometry. Diagnostics require development mode, demo mode and explicit `?diagnostics=1`; production builds create no recorder or diagnostic observers/UI, even with that query. Logs remain bounded, local and opt-in. The production-demo regression verifies absence of diagnostic document/visual-viewport listeners after upload and mode switching.
 

@@ -48,6 +48,8 @@ test('Download for Windows modal presents highlights, SmartScreen notice, Releas
   await expect(dialog).toContainText('.jxr');
   await expect(dialog).toContainText('HEIC, TIFF, and JXL');
   await expect(dialog).toContainText('.json Export / Import');
+  await expect(dialog).toContainText('Watch Folder');
+  await expect(dialog).toContainText('OptiScaler');
   await expect(dialog).toContainText('Direct3D 12');
   await expect(dialog).toContainText('Windows SmartScreen');
   await expect(dialog).toContainText('More info → Run anyway');

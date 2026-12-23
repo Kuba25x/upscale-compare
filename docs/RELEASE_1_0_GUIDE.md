@@ -147,7 +147,7 @@ Confirm v2 and v3 verify and the signer SHA-256 matches $cert. Record the APK di
 
 ## 9. Test these signed bytes on a phone
 
-Use the target Xiaomi 15T / Android 16 and the [device checklist](ANDROID.md). Save the original screenshots outside the app and note labels/adjustments first. Uninstall any debug Preview via Android Settings. This erases the app's private data. Enable USB debugging temporarily, authorize the computer and connect one phone.
+Use a target Android 16 device and the [device checklist](ANDROID.md). Save the original screenshots outside the app and note labels/adjustments first. Uninstall any debug Preview via Android Settings. This erases the app's private data. Enable USB debugging temporarily, authorize the computer and connect one phone.
 
 ```powershell
 & $adb devices

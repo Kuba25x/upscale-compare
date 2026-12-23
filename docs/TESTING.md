@@ -180,7 +180,7 @@ Native-log fix validation on 2026-10-27: build passed; 68 unit/API + 37 regular 
 
 ## Final review and device acceptance
 
-On 2026-10-27, the reporter confirmed the latest fix (`e5b20cd`) on Xiaomi 15T / Android 16 / Firefox 158.0.2: pinch expansion and contraction are smooth, without scale or position jumps, in both Split Screen and Side-by-Side. Chrome on the same phone also remains correct. This is reporter-executed physical-device verification, distinct from CI and synthetic replay.
+On 2026-10-27, the reporter confirmed the latest fix (`e5b20cd`) on Android 16 / Firefox 158.0.2: pinch expansion and contraction are smooth, without scale or position jumps, in both Split Screen and Side-by-Side. Chrome on the same phone also remains correct. This is reporter-executed physical-device verification, distinct from CI and synthetic replay.
 
 Hosted Validate run #22 passed all 179 cases on the verified code. The strengthened production-demo guard also checks that the diagnostic query cannot install document input or visual-viewport observers after image upload and mode switching. The development-only diagnostic tool is retained for optional future investigations; it is inactive in public production builds. Issue #8 remains open until merge; the owner controls merge and deployment.
 
