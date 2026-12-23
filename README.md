@@ -52,7 +52,7 @@ Compare bilinear and Lanczos upscaling on a photograph of the Galactic Center.
 | Start                   | Open the link in a modern browser                      | Run `upscale-compare.exe` from Releases                         | Install the APK from Releases                         |
 | Local comparison        | Yes; no image upload                                   | Yes; native Rust app, no browser engine                         | Yes; bundled app works offline                        |
 | Offline start           | After app resources are cached; browser may evict them | Always offline; standalone `.exe`                               | App resources are bundled                             |
-| Image selection         | Browser file input                                     | Native Windows file picker, drag-and-drop, or CLI paths         | System Photo Picker; Browse files / Files alternative |
+| Image selection         | Browser file input                                     | File picker, drag-and-drop, CLI paths, or Watch Folder          | System Photo Picker; Browse files / Files alternative |
 | Session storage         | Last comparison and originals in browser storage       | File paths, labels and view state in `%APPDATA%\UpscaleCompare` | Original copies and session in private app storage    |
 | File ceiling            | 20 MiB per file                                        | 512 MiB per file                                                | Provisional 256 MiB per file                          |
 | Image bounds            | 36 million pixels; 16,384 pixels per side              | 64 million pixels; 16,384 pixels per side                       | Same pixel/dimension bounds                           |
@@ -106,7 +106,9 @@ browser engine, no WebView/WebView2, and no installation step.
    TIFF, AVIF, HEIC/HEIF, JXL or JXR screenshots via the file picker, drag-and-drop,
    or command-line arguments. HDR screenshots (such as 16-bit float scRGB JXR or
    10/12-bit PQ/HLG AVIF, HEIC/HEIF, and JXL) are automatically tone-mapped to SDR
-   for consistent comparison on standard displays.
+   for consistent comparison on standard displays. **Watch Folder** can also import
+   new screenshots automatically with optional **OptiScaler** auto-naming and
+   upscaler metadata from `OptiScaler.log`.
 
 **Windows SmartScreen:** Because this is a free open-source project built via
 public GitHub Actions without a paid code-signing certificate, Windows SmartScreen

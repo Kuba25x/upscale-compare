@@ -171,7 +171,7 @@ there is no production CLI bypass flag or production signing secret. The test ke
 and signed test output are deleted and are never uploaded as release assets.
 
 Windows Server 2025 automation is not a physical Windows 11 console test. Hidden
-password entry in your own terminal, NTFS/backup policy and Xiaomi 15T signed-APK
+password entry in your own terminal, NTFS/backup policy and physical-device signed-APK
 installation/update qualification remain owner checks. Do not generate a production
 key in CI or provide it for those automated tests.
 

@@ -1,14 +1,14 @@
 # Pinch gesture investigation
 
-Status: the reporter has confirmed the complete-touch-snapshot fix in [PR #9](https://github.com/Kuba25x/upscale-compare/pull/9) on the actual Xiaomi/Firefox device in both modes, with Chrome also working. See [final analysis and confirmation](PINCH_LOG_ANALYSIS.md). [Issue #8](https://github.com/Kuba25x/upscale-compare/issues/8) stays open until merge. The failed initial candidate and diagnostic collection below are investigation history.
+Status: the reporter has confirmed the complete-touch-snapshot fix in [PR #9](https://github.com/Kuba25x/upscale-compare/pull/9) on an actual Android/Firefox device in both modes, with Chrome also working. See [final analysis and confirmation](PINCH_LOG_ANALYSIS.md). [Issue #8](https://github.com/Kuba25x/upscale-compare/issues/8) stays open until merge. The failed initial candidate and diagnostic collection below are investigation history.
 
 ## Native logs establish the cause
 
-The four subsequent Xiaomi Firefox/Chrome logs identify mixed-age secondary Pointer Event positions as the source of the jumps. See [device-log analysis](PINCH_LOG_ANALYSIS.md) for direct evidence and the complete-touch-snapshot input fix. The earlier injected-event defects below are real but do not explain the supplied native recordings. The reporter subsequently confirmed the patched device behavior; see the linked analysis.
+The four subsequent Firefox/Chrome device logs identify mixed-age secondary Pointer Event positions as the source of the jumps. See [device-log analysis](PINCH_LOG_ANALYSIS.md) for direct evidence and the complete-touch-snapshot input fix. The earlier injected-event defects below are real but do not explain the supplied native recordings. The reporter subsequently confirmed the patched device behavior; see the linked analysis.
 
 ## Historical retest: initial candidate failed
 
-The reporter tested the candidate in a locally served demo on **Xiaomi 15T / Android 16 / Firefox 158.0.2**. The main scale/position instability persists in both modes; Chrome on that phone remains stable. The mechanisms below were reproduced in controlled tests, but they do not explain the complete native-device failure. At that checkpoint Issue #8 was unresolved and PR #9 remained a draft.
+The reporter tested the candidate in a locally served demo on **Android 16 / Firefox 158.0.2**. The main scale/position instability persists in both modes; Chrome on that phone remains stable. The mechanisms below were reproduced in controlled tests, but they do not explain the complete native-device failure. At that checkpoint Issue #8 was unresolved and PR #9 remained a draft.
 
 The next step at that checkpoint was [opt-in local diagnostics](GESTURE_DIAGNOSTICS.md). Four matched logs were subsequently collected, analyzed and used to prepare the verified fix.
 
@@ -40,7 +40,7 @@ The existing distance-ratio calculation and copied pointer positions were inspec
 
 ## Device verification checklist
 
-On 2026-10-27, the reporter confirmed the latest fix (`e5b20cd`) on Xiaomi 15T / Android 16 / Firefox 158.0.2: pinch expansion and contraction are smooth, without scale or position jumps, in both Split Screen and Side-by-Side. Chrome on the same phone also remains correct. This is reporter-executed physical-device verification, distinct from CI and synthetic replay.
+On 2026-10-27, the reporter confirmed the latest fix (`e5b20cd`) on Android 16 / Firefox 158.0.2: pinch expansion and contraction are smooth, without scale or position jumps, in both Split Screen and Side-by-Side. Chrome on the same phone also remains correct. This is reporter-executed physical-device verification, distinct from CI and synthetic replay.
 
 Retain the following checklist for future gesture changes. Automated desktop coverage alone cannot establish Android behavior.
 

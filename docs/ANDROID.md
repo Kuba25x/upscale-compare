@@ -1,7 +1,7 @@
 # Android offline app
 
 See [installation](../README.md#download-and-install-android) for stable APK downloads and Preview migration.
-Xiaomi 15T / Android 16 is the primary physical test target.
+Physical Android 16 devices are the primary test target.
 The 256 MiB file ceiling is provisional, not a guarantee that WebView can decode
 or display every accepted file. Do not describe this build as device-certified.
 
@@ -150,9 +150,9 @@ phone performance. Native JVM tests cover streaming byte/hash identity, exact
 refusal, empty inputs and dimension limits. Existing web suites retain gesture,
 pixel and backend-security regression coverage.
 
-## Required Xiaomi 15T / Android 16 qualification
+## Required physical Android 16 device qualification
 
-Record APK commit/hash, HyperOS build, WebView version, screen density/resolution,
+Record APK commit/hash, OS build, WebView version, screen density/resolution,
 refresh setting and free storage. Install the APK and disable connectivity before
 its first launch. Use synthetic PNG/JPEG/WebP originals, including high-entropy
 files above 20 MiB, mixed sizes, transparency, EXIF rotation and 16-bit PNG.
@@ -195,9 +195,9 @@ Current results are recorded in [ANDROID_RELEASE_VALIDATION.md](ANDROID_RELEASE_
 | ---------------------------------------------- | -------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
 | Frontend/backend unit and browser suites       | Shared geometry, pixels, offline adapter, gestures, web/sharing regressions                        | Android window manager or real device memory                                   |
 | JVM/Robolectric tests                          | Streaming hashes/limits, URI contracts, cancellation, rollback and lifecycle protocol              | OEM Photo Picker UI or Chromium renderer behavior                              |
-| API 36 emulator instrumentation                | Native insets, cutout policy, bars/icons, transitions, Back, picker return and Activity recreation | HyperOS-specific behavior or sustained 8K performance on Xiaomi                |
+| API 36 emulator instrumentation                | Native insets, cutout policy, bars/icons, transitions, Back, picker return and Activity recreation | Vendor-specific behavior or sustained 8K performance on physical hardware      |
 | Release preparation and disposable-key signing | Non-debuggable APK, package/version, alignment, source provenance, certificate/hash checks         | Production key custody, signed-release device acceptance or public publication |
-| Physical Xiaomi 15T / Android 16               | Qualification checklist below, still pending                                                       | No measurements are inferred from browser/emulator tests                       |
+| Physical Android 16 device                     | Qualification checklist below, still pending                                                       | No measurements are inferred from browser/emulator tests                       |
 
 No physical-device performance, memory, HDR/color precision or OEM system-UI
 certification is claimed. Automatic results must be tied to a successful run and
@@ -240,8 +240,8 @@ state preservation, pan/pinch, divider movement, portrait/landscape and short
 viewports, button placement/visibility, unchanged image nodes/URLs/load counts,
 display-policy adapter calls and Back/modal routing. Native bridge calls are
 mocked. Desktop/mobile web tests cover the unchanged HTML fullscreen behavior.
-API 36 instrumentation exercises native insets/system bars separately. Xiaomi 15T
-still requires OEM insets, physical touch and memory qualification; no phone
+API 36 instrumentation exercises native insets/system bars separately. Physical
+devices still require OEM insets, physical touch and memory qualification; no phone
 measurements are claimed here.
 
 ## System Photo Picker and Files fallback
@@ -290,7 +290,7 @@ provider runs inside Robolectric; native activity-result and call restoration co
 is exercised. Browser tests mock the bridge to verify source selection, slot bounds
 and preservation of the current comparison. Existing large-stream tests remain.
 
-On Xiaomi 15T / Android 16 verify actual tap/confirm UX, single replacement,
+On a physical Android 16 device verify actual tap/confirm UX, single replacement,
 remaining slots, Files access, cancel/back, cloud items online/offline and activity
 recreation during the picker/copy. Automated framework tests do not certify the OEM
 picker UI or real-device performance.
@@ -387,7 +387,7 @@ The normal debug APK is still built with `npm run android:apk`. Test reports and
 remain separate artifacts. Confirm the workflow outcome for the exact PR commit;
 compiled instrumentation or Robolectric tests alone do not establish a device pass.
 
-Xiaomi 15T / Android 16 still requires physical-device qualification: HyperOS bar
+Physical Android 16 devices still require qualification: OEM system-bar
 colors/icon contrast, actual camera bounds in both rotations, transient edge swipes,
 keyboard/three-button navigation, predictive Back and sustained 4K/8K touch performance.
 The emulator does not certify OEM behavior or real-device memory stability.
