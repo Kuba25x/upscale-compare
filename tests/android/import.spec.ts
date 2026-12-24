@@ -454,13 +454,13 @@ test('Android Help & About omits shortcuts and scrollable modals pin header/foot
   await expect(help.getByTestId('modal-scrollbar')).toBeVisible();
   await help.getByRole('button', { name: 'Got it' }).tap();
 
-  // Import 6 images and verify Edit comparison details in portrait & landscape.
+  // Import 6 images and verify Comparison details in portrait & landscape.
   await page.setViewportSize({ width: 394, height: 853 });
   await choose(page, [0, 1, 2, 3, 4, 5]);
   await page.getByRole('button', { name: 'Upload Images', exact: true }).click();
   await expect(page.getByTestId('stage')).toBeVisible();
   await page.getByRole('button', { name: 'Comparison details', exact: true }).tap();
-  const details = page.getByRole('dialog', { name: 'Edit comparison details' });
+  const details = page.getByRole('dialog', { name: 'Comparison details' });
   await expect(details).toBeVisible();
 
   const assertScrollableDetails = async (maxBottomGap?: number) => {

@@ -45,6 +45,7 @@ import { API_URL, fetchComparison, publicImageUrl } from './lib/api';
 import { ANDROID_MODE, DEMO_MODE, SHARING_UNAVAILABLE_MESSAGE } from './lib/config';
 import { FILE_INPUT_ACCEPT, SUPPORTED_FORMATS_LIST } from './lib/image-formats';
 import { formatBytes, loadImage } from './lib/images';
+import { getEmbeddedSessionMetadata, maybePopulateSessionMetadata } from './lib/embedded-metadata';
 import { webCommitLabel } from './lib/release-label';
 import { Viewer, type FullscreenControl } from './components/Viewer';
 import { ChoiceMenu } from './components/ChoiceMenu';
@@ -721,12 +722,11 @@ export default function App({
                 multiPaneAllowed,
               )
             : config;
-      await commitImages(
-        nextImages,
-        nextConfig,
+      const nextMetadata = maybePopulateSessionMetadata(
         replacingAll ? emptyMetadata() : metadata,
-        nextChoices,
+        getEmbeddedSessionMetadata(loaded),
       );
+      await commitImages(nextImages, nextConfig, nextMetadata, nextChoices);
       if (replacingAll) {
         setReadOnly(false);
         history.replaceState(null, '', `${location.pathname}${location.search}`);
@@ -1651,6 +1651,7 @@ export default function App({
         {modal === 'metadata' && (
           <MetadataEditor
             images={images}
+            activeSlots={activeSlots}
             metadata={metadata}
             readOnly={readOnly}
             onClose={() => setModal(null)}

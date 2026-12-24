@@ -28,6 +28,7 @@ function manifest(files: Original[], config = configuration): Manifest {
       label: `${i + 1} · ${file.name} — α`,
       metadata: {
         technology: `Technique ${i}`,
+        input: `Input ${i}`,
         preset: `Preset ${i}`,
         renderingResolution: `${file.width} × ${file.height}`,
       },

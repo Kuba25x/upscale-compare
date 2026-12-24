@@ -867,9 +867,25 @@ input[type='checkbox'] {
   margin-bottom: 13px;
   flex-wrap: wrap;
 }
+.metadata-image-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
 .metadata-image-heading b {
   font-size: 12px;
   font-weight: 550;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.slot-letter.metadata-slot-badge {
+  width: 22px;
+  height: 22px;
+  font-size: 10px;
 }
 .metadata-image-heading .muted {
   font-size: 10px;

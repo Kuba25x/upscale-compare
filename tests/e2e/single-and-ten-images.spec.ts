@@ -335,9 +335,9 @@ test('scales smoothly to 10 images with scrollable pickers/list, persistence, an
   await expect(help.getByTestId('modal-scrollbar')).toHaveCount(0);
   await help.getByRole('button', { name: 'Got it' }).click();
 
-  // Desktop Edit comparison details overflows with 10 images, pins its footer, and scrolls via custom scrollbar drag.
+  // Desktop Comparison details overflows with 10 images, pins its footer, and scrolls via custom scrollbar drag.
   await page.getByRole('button', { name: 'Comparison details', exact: true }).click();
-  const details = page.getByRole('dialog', { name: 'Edit comparison details' });
+  const details = page.getByRole('dialog', { name: 'Comparison details' });
   const detailsTrack = details.getByTestId('modal-scrollbar');
   const detailsThumb = details.getByTestId('modal-scrollbar-thumb');
   await expect(detailsTrack).toBeVisible();

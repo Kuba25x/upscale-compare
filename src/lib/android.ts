@@ -4,11 +4,21 @@ import {
   MAX_IMAGES,
   SUPPORTED_IMAGE_MIME_TYPES,
   alignmentChoicesSchema,
+  emptyImageMetadata,
   localConfigSchema,
   metadataSchema,
   imageMetadataSchema,
   type LocalImage,
+  type SupportedImageMime,
 } from '../../shared/model';
+import {
+  attachEmbeddedSessionMetadata,
+  embeddedToImageMetadata,
+  embeddedToSessionMetadata,
+  extractEmbeddedMetadataFromBytes,
+  supportsEmbeddedMetadata,
+  type EmbeddedImageMetadata,
+} from './embedded-metadata';
 import { requiresLazyDecoder } from './image-formats';
 import { createDisplayUrlFromRemoteBytes, supportsNativeAvif } from './images';
 
@@ -62,6 +72,21 @@ const Originals = registerPlugin<{
   discard(options: { ids: string[] }): Promise<void>;
 }>('Originals');
 
+async function tryExtractEmbeddedMetadataFromUrl(
+  url: string,
+  mime: SupportedImageMime,
+): Promise<EmbeddedImageMetadata | null> {
+  if (!supportsEmbeddedMetadata(mime) || typeof fetch !== 'function') return null;
+  try {
+    const response = await fetch(url);
+    if (!response.ok) return null;
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return extractEmbeddedMetadataFromBytes(mime, bytes);
+  } catch {
+    return null;
+  }
+}
+
 async function materialize(
   image: z.infer<typeof imageSchema>,
   paths: Record<string, string>,
@@ -97,16 +122,22 @@ export async function pickOriginals(
     const checked = images.map((image) => originalSchema.parse(image));
     const { paths } = await Originals.paths({ ids: checked.map((i) => i.id) });
     for (const item of checked) {
-      materialized.push(
-        await materialize(
-          {
-            ...item,
-            label: item.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot',
-            metadata: { technology: '', preset: '', renderingResolution: '' },
-          },
-          paths,
-        ),
+      const defaultLabel = item.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot';
+      const entry = await materialize(
+        {
+          ...item,
+          label: defaultLabel,
+          metadata: emptyImageMetadata(),
+        },
+        paths,
       );
+      const embedded = await tryExtractEmbeddedMetadataFromUrl(entry.url, item.type);
+      if (embedded) {
+        entry.label = embedded.label || defaultLabel;
+        entry.metadata = embeddedToImageMetadata(embedded);
+        attachEmbeddedSessionMetadata(entry, embeddedToSessionMetadata(embedded));
+      }
+      materialized.push(entry);
     }
     return materialized;
   } catch (error) {

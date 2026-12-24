@@ -201,9 +201,9 @@ test('mobile landscape handles 1-image quick-add and 10-image scrollable menus w
   await help.getByRole('button', { name: 'Got it' }).tap();
   await dialog.getByRole('button', { name: 'Close dialog' }).tap();
 
-  // Open Edit comparison details with 10 images in mobile landscape -> pins header/footer, uses full height, custom scrollbar tracks scroll, and Save details works.
+  // Open Comparison details with 10 images in mobile landscape -> pins header/footer, uses full height, custom scrollbar tracks scroll, and Save details works.
   await page.getByRole('button', { name: 'Comparison details', exact: true }).tap();
-  const details = page.getByRole('dialog', { name: 'Edit comparison details' });
+  const details = page.getByRole('dialog', { name: 'Comparison details' });
   await expect(details).toBeVisible();
   const detailsMetrics = await details.evaluate((el) => {
     const rect = el.getBoundingClientRect();

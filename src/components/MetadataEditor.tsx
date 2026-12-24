@@ -1,16 +1,27 @@
 import { useId, useState } from 'react';
 import type { LocalImage, Metadata } from '../../shared/model';
-import { metadataSchema, imageMetadataSchema } from '../../shared/model';
+import { imageMetadataSchema, metadataSchema, slotLabel } from '../../shared/model';
 import { Modal } from './Modal';
+import { detailsDisplayOrder } from '../lib/alignment';
 import { formatBytes } from '../lib/images';
+
+const IMAGE_METADATA_FIELDS = [
+  { key: 'technology', label: 'Upscaling technology' },
+  { key: 'input', label: 'Input' },
+  { key: 'preset', label: 'Quality preset' },
+  { key: 'renderingResolution', label: 'Rendering resolution' },
+] as const;
+
 export function MetadataEditor({
   images,
+  activeSlots = [],
   metadata,
   readOnly,
   onSave,
   onClose,
 }: {
   images: LocalImage[];
+  activeSlots?: readonly number[];
   metadata: Metadata;
   readOnly: boolean;
   onSave: (metadata: Metadata, images: LocalImage[]) => void;
@@ -20,9 +31,11 @@ export function MetadataEditor({
   const [screenshots, setScreenshots] = useState(images);
   const [error, setError] = useState('');
   const formId = useId();
+  const orderedEntries = detailsDisplayOrder(screenshots.length, activeSlots);
+
   return (
     <Modal
-      title={readOnly ? 'Comparison details' : 'Edit comparison details'}
+      title="Comparison details"
       onClose={onClose}
       wide
       footer={
@@ -90,46 +103,59 @@ export function MetadataEditor({
               />
             </label>
           </div>
-          {screenshots.map((image, index) => (
-            <div className="metadata-image" key={index}>
-              <div className="metadata-image-heading">
-                <b>{image.label}</b>
-                <span className="muted">
-                  {image.width} × {image.height} · {formatBytes(image.size)} ·{' '}
-                  {image.type.split('/')[1].toUpperCase()}
-                </span>
+          {orderedEntries.map(({ imageIndex, activeSlot }) => {
+            const image = screenshots[imageIndex];
+            const slotLetter = activeSlot !== null ? slotLabel(activeSlot) : null;
+            return (
+              <div
+                className="metadata-image"
+                key={image.id ?? imageIndex}
+                data-image-index={imageIndex}
+                data-slot={slotLetter ?? undefined}
+              >
+                <div className="metadata-image-heading">
+                  <div className="metadata-image-title">
+                    {slotLetter !== null && activeSlot !== null && (
+                      <span
+                        className={`slot-letter slot-${activeSlot} metadata-slot-badge`}
+                        aria-label={`Slot ${slotLetter}`}
+                      >
+                        {slotLetter}
+                      </span>
+                    )}
+                    <b>{image.label}</b>
+                  </div>
+                  <span className="muted">
+                    {image.width} × {image.height} · {formatBytes(image.size)}
+                    {image.type.includes('/') ? ` · ${image.type.split('/')[1].toUpperCase()}` : ''}
+                  </span>
+                </div>
+                <div className="form-grid">
+                  {IMAGE_METADATA_FIELDS.map(({ key, label }) => (
+                    <label key={key}>
+                      {label}
+                      <input
+                        maxLength={80}
+                        value={image.metadata[key] ?? ''}
+                        onChange={(event) =>
+                          setScreenshots((previous) =>
+                            previous.map((item, i) =>
+                              i === imageIndex
+                                ? {
+                                    ...item,
+                                    metadata: { ...item.metadata, [key]: event.target.value },
+                                  }
+                                : item,
+                            ),
+                          )
+                        }
+                      />
+                    </label>
+                  ))}
+                </div>
               </div>
-              <div className="form-grid three">
-                {(['technology', 'preset', 'renderingResolution'] as const).map((key) => (
-                  <label key={key}>
-                    {
-                      {
-                        technology: 'Upscaling technology',
-                        preset: 'Quality preset',
-                        renderingResolution: 'Rendering resolution',
-                      }[key]
-                    }
-                    <input
-                      maxLength={80}
-                      value={image.metadata[key]}
-                      onChange={(event) =>
-                        setScreenshots((previous) =>
-                          previous.map((item, i) =>
-                            i === index
-                              ? {
-                                  ...item,
-                                  metadata: { ...item.metadata, [key]: event.target.value },
-                                }
-                              : item,
-                          ),
-                        )
-                      }
-                    />
-                  </label>
-                ))}
-              </div>
-            </div>
-          ))}
+            );
+          })}
           <label>
             Graphics settings
             <textarea
