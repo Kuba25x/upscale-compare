@@ -207,12 +207,11 @@ test('single-image sessions persist across reload and removing the last image re
 
   await choose(page, [3]);
   await page.getByRole('button', { name: 'Add image', exact: true }).click();
+  await expectSelectedImageLabel(page, 'B', 'Original 3');
   expect(await lastRequest(page)).toEqual({ source: 'photos', minimum: 1, limit: 9 });
-  const filled = await config(page);
-  expect(filled.images.map((image: { name: string }) => image.name)).toEqual([
-    'Original 2.png',
-    'Original 3.png',
-  ]);
+  await expect
+    .poll(async () => (await config(page)).images.map((image: { name: string }) => image.name))
+    .toEqual(['Original 2.png', 'Original 3.png']);
   await page.reload();
   await expect(page.getByTestId('stage')).toBeVisible();
   await expectSelectedImageLabel(page, 'A', 'Original 2');
