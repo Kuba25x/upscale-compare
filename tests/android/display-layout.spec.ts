@@ -731,3 +731,83 @@ for (const mode of ['Split Screen', 'Side-by-Side']) {
     ).toBe(true);
   });
 }
+
+test('Android landscape supports compact multi-pane Side-by-Side while portrait stays 2-pane without altering safe insets', async ({
+  page,
+}) => {
+  await open(page);
+  // Portrait: strictly 2-pane, no PANES control even in Side-by-Side with 3 images.
+  await page.setViewportSize({ width: 412, height: 900 });
+  await insets(page, { statusTop: 32, navigationBottom: 24, cutoutTop: 30 });
+  await page.getByRole('button', { name: 'Side-by-Side', exact: true }).click();
+  await expect(page.getByTestId('panes-control')).toHaveCount(0);
+  await expect(page.locator('.side-layer')).toHaveCount(2);
+
+  // Landscape with cutouts: compact PANES control appears between brand and mode toggle inside safe insets.
+  await page.setViewportSize({ width: 900, height: 412 });
+  await insets(page, { cutoutLeft: 46, gestureRight: 12, gestureBottom: 18 });
+  const panesControl = page.getByTestId('panes-control');
+  await expect(panesControl).toBeVisible();
+  const brand = await box(page, '.app-header h1');
+  const panesBox = await box(page, '[data-testid="panes-control"]');
+  const modeGroup = (await page.getByRole('group', { name: 'Comparison mode' }).boundingBox())!;
+  const actions = await box(page, '.header-actions');
+  expect(brand.x).toBeGreaterThanOrEqual(46);
+  expect(brand.x + brand.width).toBeLessThanOrEqual(panesBox.x + 1);
+  expect(panesBox.x + panesBox.width).toBeLessThanOrEqual(modeGroup.x + 1);
+  expect(actions.x + actions.width).toBeLessThanOrEqual(900 - 12);
+
+  // Opening PANES dropdown and dismissing via Android hardware Back works cleanly.
+  const trigger = page.getByRole('button', { name: 'Side-by-side panes', exact: true });
+  await trigger.click();
+  const menu = page.getByRole('menu', { name: 'Side-by-side pane count', exact: true });
+  await expect(menu).toBeVisible();
+  await page.evaluate(() => (window as any)['listener-backButton']({ canGoBack: false }));
+  await expect(menu).toBeHidden();
+
+  // Select 3 panes -> 3 single-row panes, Images popover lists A–C without Swap, slot-swap prevents duplicates.
+  await trigger.click();
+  await menu.getByRole('menuitemradio', { name: '3 panes', exact: true }).click();
+  await expect(page.locator('.side-layer')).toHaveCount(3);
+  await expect(page.locator('.multi-pane-badge')).toHaveCount(3);
+
+  await page.getByRole('button', { name: 'Image controls', exact: true }).click();
+  const panel = page.getByRole('group', { name: 'Image controls', exact: true });
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('.phone-image-slot')).toHaveCount(3);
+  await expect(panel.getByRole('button', { name: 'Swap images' })).toHaveCount(0);
+  await panel.getByRole('button', { name: 'Select image C', exact: true }).click();
+  await page
+    .getByRole('menu', { name: 'Image C screenshots', exact: true })
+    .getByRole('menuitemradio')
+    .nth(0)
+    .click();
+  await expect.poll(async () => (await config(page)).selected).toEqual([2, 1]);
+  await expect.poll(async () => (await config(page)).extraSelected).toEqual([0]);
+  await page.evaluate(() => (window as any)['listener-backButton']({ canGoBack: false }));
+  await expect(panel).toBeHidden();
+
+  // Narrow landscape with symmetrical cutouts fits with zero horizontal overflow.
+  await page.setViewportSize({ width: 500, height: 240 });
+  await insets(page, { cutoutLeft: 46, cutoutRight: 46, gestureBottom: 18 });
+  await expect(panesControl).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(500);
+
+  // Minimalist mode preserves all 3 panes; rotating to portrait falls back cleanly to 2 panes and back to 3 in landscape.
+  await page.setViewportSize({ width: 900, height: 412 });
+  await insets(page, { cutoutLeft: 46, gestureRight: 12, gestureBottom: 18 });
+  await page.getByRole('button', { name: 'Enter fullscreen', exact: true }).click();
+  await expect(page.locator('.side-layer')).toHaveCount(3);
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+
+  await page.setViewportSize({ width: 412, height: 900 });
+  await insets(page, { statusTop: 32, navigationBottom: 24, cutoutTop: 30 });
+  await expect(panesControl).toHaveCount(0);
+  await expect(page.locator('.side-layer')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Swap images' })).toBeVisible();
+
+  await page.setViewportSize({ width: 900, height: 412 });
+  await insets(page, { cutoutLeft: 46, gestureRight: 12, gestureBottom: 18 });
+  await expect(panesControl).toBeVisible();
+  await expect(page.locator('.side-layer')).toHaveCount(3);
+});

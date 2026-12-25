@@ -907,7 +907,8 @@ input[type='checkbox'] {
 }
 .upload-list-shell,
 .modal-scroll-shell,
-.choice-menu-scroll-shell {
+.choice-menu-scroll-shell,
+.phone-images-scroll-shell {
   display: flex;
   align-items: stretch;
   gap: 8px;
@@ -916,7 +917,7 @@ input[type='checkbox'] {
 .upload-list-shell {
   margin: 14px 0;
 }
-:is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list {
+:is(.upload-list, .modal-scroll-content, .choice-menu-list, .phone-images-list).custom-scroll-list {
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
@@ -928,7 +929,12 @@ input[type='checkbox'] {
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
-:is(.upload-list, .modal-scroll-content, .choice-menu-list).custom-scroll-list::-webkit-scrollbar {
+:is(
+    .upload-list,
+    .modal-scroll-content,
+    .choice-menu-list,
+    .phone-images-list
+  ).custom-scroll-list::-webkit-scrollbar {
   display: none;
   width: 0;
   height: 0;
@@ -2437,6 +2443,26 @@ input[type='checkbox'] {
   grid-template-rows: none;
   gap: 4px;
 }
+.phone-images-popover.phone-images-popover-scrollable:popover-open {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.phone-images-popover.phone-images-popover-scrollable .phone-images-scroll-shell {
+  flex: 0 1 auto;
+  min-width: 0;
+  gap: 6px;
+}
+.phone-images-popover.phone-images-popover-scrollable .phone-images-scroll-shell.is-scrollable {
+  padding-right: 3px;
+}
+.phone-images-popover.phone-images-popover-scrollable .phone-images-list.custom-scroll-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 4px;
+  padding: 0;
+  overflow-x: hidden;
+}
 .phone-images-popover .phone-image-slot,
 .phone-images-popover .swap-button {
   grid-area: auto;
@@ -3266,37 +3292,150 @@ input[type='checkbox'] {
   background: #2f361c;
 }
 
-.desktop-image-controls .selector-2 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-2 {
   --choice-accent: #f6d08a;
   --choice-background: #382e1d;
 }
-.desktop-image-controls .selector-3 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-3 {
   --choice-accent: #f7b2c4;
   --choice-background: #3b222a;
 }
-.desktop-image-controls .selector-4 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-4 {
   --choice-accent: #9ae6f5;
   --choice-background: #1c333a;
 }
-.desktop-image-controls .selector-5 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-5 {
   --choice-accent: #d2b8ff;
   --choice-background: #2d2440;
 }
-.desktop-image-controls .selector-6 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-6 {
   --choice-accent: #f7bc94;
   --choice-background: #3b271c;
 }
-.desktop-image-controls .selector-7 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-7 {
   --choice-accent: #95e6cc;
   --choice-background: #1b352d;
 }
-.desktop-image-controls .selector-8 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-8 {
   --choice-accent: #f3b0e2;
   --choice-background: #392234;
 }
-.desktop-image-controls .selector-9 {
+:is(.desktop-image-controls, .phone-images-popover) .selector-9 {
   --choice-accent: #d8eb8f;
   --choice-background: #2f361c;
+}
+
+/* Mobile landscape compact PANES pill control (between brand and mode toggle) */
+.comparison-edge-to-edge.comparison-compact .app-header.has-panes-control .mode-controls {
+  gap: 6px;
+}
+.comparison-edge-to-edge.comparison-compact .pane-controls-compact {
+  order: -1;
+}
+.comparison-edge-to-edge.comparison-compact .segmented.pane-stepper-compact {
+  padding: 0;
+}
+.comparison-edge-to-edge.comparison-compact .segmented .pane-count-trigger-compact {
+  min-height: 44px;
+  min-width: 0;
+  padding: 7px 10px;
+  gap: 5px;
+  font-size: 11px;
+  color: #d8dde6;
+}
+.comparison-edge-to-edge.comparison-compact .segmented .pane-count-trigger-compact.active {
+  color: #e9eddf;
+}
+.pane-count-trigger-compact .choice-menu-value {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.pane-count-trigger-compact .pane-compact-icon {
+  display: none;
+  color: #888f9c;
+}
+.pane-count-trigger-compact.active .pane-compact-icon {
+  color: var(--accent);
+}
+.comparison-edge-to-edge.comparison-compact .pane-count-menu button {
+  min-height: 36px;
+  font-size: 12px;
+}
+@media (max-width: 800px) {
+  .comparison-edge-to-edge.comparison-compact .segmented .pane-count-trigger-compact {
+    min-width: 44px;
+    padding: 7px 8px;
+    gap: 4px;
+  }
+  .comparison-edge-to-edge.comparison-compact
+    .segmented
+    .pane-count-trigger-compact
+    .choice-menu-value {
+    display: inline-flex;
+  }
+  .comparison-edge-to-edge.comparison-compact
+    .segmented
+    .pane-count-trigger-compact
+    .pane-count-number {
+    display: inline;
+  }
+  .comparison-edge-to-edge.comparison-compact
+    .segmented
+    .pane-count-trigger-compact
+    .pane-count-word {
+    display: none;
+  }
+  .comparison-edge-to-edge.comparison-compact
+    .segmented
+    .pane-count-trigger-compact
+    .pane-compact-icon {
+    display: inline-block;
+  }
+}
+@media (max-width: 580px) {
+  .comparison-edge-to-edge.comparison-compact .app-header.has-panes-control {
+    gap: 6px;
+  }
+  .comparison-edge-to-edge.comparison-compact .app-header.has-panes-control h1 {
+    min-width: 0;
+    overflow: hidden;
+  }
+  .comparison-edge-to-edge.comparison-compact .app-header.has-panes-control h1 .brand-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .comparison-edge-to-edge.comparison-compact .segmented .pane-count-trigger-compact {
+    padding: 7px 6px;
+    gap: 2px;
+  }
+  .comparison-edge-to-edge.comparison-compact
+    .segmented
+    .pane-count-trigger-compact
+    .pane-compact-icon {
+    display: none;
+  }
+}
+.comparison-edge-to-edge.comparison-compact .image-badge.multi-pane-badge {
+  top: 9px;
+  padding: 3px 6px 3px 3px;
+  gap: 4px;
+  font-size: 10px;
+}
+.comparison-edge-to-edge.comparison-compact .image-badge.multi-pane-badge b {
+  width: 18px;
+  height: 18px;
+  font-size: 9px;
+}
+.comparison-edge-to-edge.comparison-compact
+  .image-selection-bar.image-panel-open.compact-multi-pane-panel {
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+}
+.comparison-edge-to-edge.comparison-compact
+  .image-selection-bar.image-panel-open.compact-multi-pane-panel
+  .image-selector {
+  grid-column: auto;
+  grid-row: auto;
 }
 
 .image-selection-bar.multi-pane-bar {

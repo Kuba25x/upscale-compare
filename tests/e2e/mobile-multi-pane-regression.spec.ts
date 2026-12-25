@@ -1,31 +1,148 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { imageFile } from './fixtures';
+import { installWebDisplay } from '../shared/web-display';
 
-test('mobile WWW/PWA stays strictly 2-pane in Side-by-Side without PANES control', async ({
+async function selectPanes(page: Page, count: number) {
+  const trigger = page.getByRole('button', { name: 'Side-by-side panes', exact: true });
+  await trigger.click();
+  const menu = page.getByRole('menu', { name: 'Side-by-side pane count', exact: true });
+  await expect(menu).toBeVisible();
+  await menu.getByRole('menuitemradio', { name: `${count} panes`, exact: true }).click();
+}
+
+test('mobile portrait stays strictly 2-pane while mobile landscape supports 2–10 pane Side-by-Side and clean rotation fallback', async ({
   page,
 }) => {
+  await installWebDisplay(page);
   await page.goto('/');
-  await page
-    .getByTestId('file-input')
-    .setInputFiles([
-      imageFile('Shot 1.png', 0),
-      imageFile('Shot 2.png', 1),
-      imageFile('Shot 3.png', 0),
-      imageFile('Shot 4.png', 1),
-    ]);
+  const tenImages = Array.from({ length: 10 }, (_, i) => imageFile(`Shot ${i + 1}.png`, i % 2));
+  await page.getByTestId('file-input').setInputFiles(tenImages);
   await expect(page.getByTestId('stage')).toBeVisible();
 
-  await page.getByRole('button', { name: 'Side-by-Side' }).click();
+  // Mobile portrait: strictly 2-pane, no PANES control, no Download for Windows, Swap stays visible.
+  await page.getByRole('button', { name: 'Side-by-Side', exact: true }).click();
   await expect(page.getByTestId('panes-control')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Download for Windows' })).toHaveCount(0);
   await expect(page.locator('.side-layer')).toHaveCount(2);
   await expect(page.locator('.multi-pane-bar')).toHaveCount(0);
   await expect(page.getByRole('button', { name: 'Swap images' })).toBeVisible();
 
-  // Also verify mobile landscape stays 2-pane without PANES or desktop-only Download for Windows.
+  // Rotate to mobile landscape: compact PANES control appears between brand and mode toggle.
   await page.setViewportSize({ width: 844, height: 390 });
-  await expect(page.getByTestId('panes-control')).toHaveCount(0);
+  await expect(page.locator('.app')).toHaveClass(/comparison-phone-landscape/);
   await expect(page.getByRole('button', { name: 'Download for Windows' })).toHaveCount(0);
-  await expect(page.locator('.side-layer')).toHaveCount(2);
   await expect(page.locator('.multi-pane-bar')).toHaveCount(0);
+
+  const panesControl = page.getByTestId('panes-control');
+  await expect(panesControl).toBeVisible();
+  const panesTrigger = page.getByRole('button', { name: 'Side-by-side panes', exact: true });
+  await expect(panesTrigger).toContainText('2');
+
+  // Verify header fit without collision or horizontal overflow across landscape widths.
+  for (const viewport of [
+    { width: 900, height: 412 },
+    { width: 844, height: 390 },
+    { width: 667, height: 375 },
+    { width: 500, height: 240 },
+  ]) {
+    await page.setViewportSize(viewport);
+    await expect(panesControl).toBeVisible();
+    const brand = (await page.locator('.app-header h1').boundingBox())!;
+    const panesBox = (await panesControl.boundingBox())!;
+    const modeGroup = (await page.getByRole('group', { name: 'Comparison mode' }).boundingBox())!;
+    const actions = (await page.locator('.header-actions').boundingBox())!;
+    expect(brand.x + brand.width).toBeLessThanOrEqual(panesBox.x + 1);
+    expect(panesBox.x + panesBox.width).toBeLessThanOrEqual(modeGroup.x + 1);
+    expect(modeGroup.x + modeGroup.width).toBeLessThanOrEqual(actions.x + 1);
+    expect(actions.x + actions.width).toBeLessThanOrEqual(viewport.width + 1);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
+  }
+
+  // Select 10 panes in landscape: single horizontal row of 10 clipped A–J badges.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await selectPanes(page, 10);
+  await expect(panesTrigger).toHaveClass(/\bactive\b/);
+  await expect(page.locator('.side-layer')).toHaveCount(10);
+  const badges = page.locator('.multi-pane-badge');
+  await expect(badges).toHaveCount(10);
+  const firstBadge = (await badges.nth(0).boundingBox())!;
+  const lastBadge = (await badges.nth(9).boundingBox())!;
+  expect(Math.abs(firstBadge.y - lastBadge.y)).toBeLessThanOrEqual(2);
+  expect(lastBadge.x).toBeGreaterThan(firstBadge.x);
+
+  // Images popover lists all 10 active slots (A–J), omits Swap, uses custom scrollbar, and swaps duplicates.
+  await page.getByRole('button', { name: 'Image controls', exact: true }).click();
+  const imagesPopover = page.getByRole('group', { name: 'Image controls', exact: true });
+  await expect(imagesPopover).toBeVisible();
+  await expect(imagesPopover.locator('.phone-image-slot')).toHaveCount(10);
+  await expect(imagesPopover.getByRole('button', { name: 'Swap images' })).toHaveCount(0);
+  await expect(imagesPopover.getByTestId('images-panel-scrollbar')).toBeVisible();
+
+  // Select Shot 1 (currently in Slot A) for Slot C -> automatically swaps Slot C and Slot A.
+  const slotCTrigger = imagesPopover.getByRole('button', { name: 'Select image C', exact: true });
+  await slotCTrigger.click();
+  await page
+    .getByRole('menu', { name: 'Image C screenshots', exact: true })
+    .getByRole('menuitemradio')
+    .nth(0)
+    .click();
+  await expect(
+    imagesPopover.getByRole('button', { name: 'Select image C', exact: true }),
+  ).toContainText('Shot 1');
+  await expect(
+    imagesPopover.getByRole('button', { name: 'Select image A', exact: true }),
+  ).toContainText('Shot 3');
+  await page.keyboard.press('Escape');
+
+  // Switch to 4 panes, check Comparison details active-slot ordering, then test minimalist mode.
+  await selectPanes(page, 4);
+  await expect(page.locator('.side-layer')).toHaveCount(4);
+  await page.getByRole('button', { name: 'Comparison details', exact: true }).click();
+  const details = page.getByRole('dialog', { name: 'Comparison details' });
+  await expect(details.locator('.metadata-slot-badge')).toHaveCount(4);
+  await expect(details.locator('.metadata-image').nth(0)).toContainText('Shot 3');
+  await expect(details.locator('.metadata-image').nth(2)).toContainText('Shot 1');
+  await details.getByRole('button', { name: 'Cancel' }).click();
+
+  // Minimalist mode preserves all 4 panes cleanly without header.
+  await page.getByRole('button', { name: 'Enter fullscreen', exact: true }).click();
+  await expect(page.locator('.app')).toHaveClass(/comparison-minimalist/);
+  await expect(page.locator('.side-layer')).toHaveCount(4);
+  await page.getByRole('button', { name: 'Exit fullscreen', exact: true }).click();
+  await expect(page.locator('.app')).not.toHaveClass(/comparison-minimalist/);
+  await expect(page.locator('.side-layer')).toHaveCount(4);
+
+  // Switching to Split Screen hides PANES; returning restores 4 panes.
+  await page.getByRole('button', { name: 'Split Screen', exact: true }).click();
+  await expect(panesControl).toHaveCount(0);
+  await page.getByRole('button', { name: 'Side-by-Side', exact: true }).click();
+  await expect(panesControl).toBeVisible();
+  await expect(page.locator('.side-layer')).toHaveCount(4);
+
+  // Rotating back to portrait cleanly falls back to 2-pane A/B without losing chosen pane count.
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.locator('.app')).toHaveClass(/comparison-phone-portrait/);
+  await expect(panesControl).toHaveCount(0);
+  await expect(page.locator('.side-layer')).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Swap images' })).toBeVisible();
+
+  // Rotating back to landscape restores 4 panes cleanly.
+  await page.setViewportSize({ width: 844, height: 390 });
+  await expect(panesControl).toBeVisible();
+  await expect(page.locator('.side-layer')).toHaveCount(4);
+});
+
+test('mobile landscape hides PANES control when fewer than 3 images are loaded', async ({
+  page,
+}) => {
+  await installWebDisplay(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto('/');
+  await page
+    .getByTestId('file-input')
+    .setInputFiles([imageFile('OnlyA.png', 0), imageFile('OnlyB.png', 1)]);
+  await expect(page.getByTestId('stage')).toBeVisible();
+  await page.getByRole('button', { name: 'Side-by-Side', exact: true }).click();
+  await expect(page.getByTestId('panes-control')).toHaveCount(0);
+  await expect(page.locator('.side-layer')).toHaveCount(2);
 });

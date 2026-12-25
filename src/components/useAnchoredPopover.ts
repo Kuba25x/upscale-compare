@@ -81,7 +81,9 @@ export function useAnchoredPopover(
         element.style.maxWidth = `${Math.max(0, right - left)}px`;
         element.style.setProperty('--popover-anchor-width', `${anchor.width}px`);
       }
-      const scroller = element.querySelector<HTMLElement>('.custom-scroll-list');
+      const scroller = Array.from(
+        element.querySelectorAll<HTMLElement>('.custom-scroll-list'),
+      ).find((node) => node.closest('[popover]') === element);
       const height = scroller
         ? scroller.scrollHeight + element.offsetHeight - scroller.clientHeight
         : element.scrollHeight + element.offsetHeight - element.clientHeight;
@@ -110,6 +112,7 @@ export function useAnchoredPopover(
         const maxHeight = opensUp ? above : below;
         element.style.setProperty('--popover-max-height', `${maxHeight}px`);
         if (scroller) element.style.height = `${Math.min(height, maxHeight)}px`;
+        else element.style.removeProperty('height');
         const rect = element.getBoundingClientRect();
         element.style.left = `${clamp(anchor.left, left, Math.max(left, right - rect.width))}px`;
         element.style.top = `${opensUp ? aboveEnd - rect.height : belowStart}px`;

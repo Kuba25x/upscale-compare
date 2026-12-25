@@ -19,6 +19,7 @@ import {
   supportsEmbeddedMetadata,
   type EmbeddedImageMetadata,
 } from './embedded-metadata';
+import { normalizeSideSlots } from './alignment';
 import { requiresLazyDecoder } from './image-formats';
 import { createDisplayUrlFromRemoteBytes, supportsNativeAvif } from './images';
 
@@ -158,7 +159,11 @@ async function restoreOnce() {
     for (const item of checked.images) {
       restored.push(await materialize(item, paths));
     }
-    return { ...checked, images: restored };
+    return {
+      ...checked,
+      config: normalizeSideSlots(checked.config, checked.images.length),
+      images: restored,
+    };
   } catch (error) {
     for (const item of restored) {
       if (item.url.startsWith('blob:')) URL.revokeObjectURL(item.url);
