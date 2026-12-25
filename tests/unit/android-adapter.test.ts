@@ -59,7 +59,7 @@ it('strips transient URLs from the persisted session and preserves cleanup warni
       id: `00000000-0000-4000-8000-00000000000${n}`,
       label: `Image ${n}`,
       url: 'file:///private/transient',
-      metadata: { technology: '', preset: '', renderingResolution: '' },
+      metadata: { technology: '', input: '', preset: '', renderingResolution: '' },
     })),
     metadata: emptyMetadata(),
     config: {
@@ -85,7 +85,7 @@ it('persists single-image and ten-image sessions and rejects invalid selections 
     id: `00000000-0000-4000-8000-${String(n).padStart(12, '0')}`,
     label: `Image ${n}`,
     url: 'file:///private/transient',
-    metadata: { technology: '', preset: '', renderingResolution: '' },
+    metadata: { technology: '', input: '', preset: '', renderingResolution: '' },
   });
   const baseConfig = {
     mode: 'split' as const,
@@ -161,4 +161,66 @@ it('rejects out-of-range returned images and unsupported formats without saving 
   await expect(pickOriginals(1, 1)).rejects.toThrow();
   expect(native.paths).not.toHaveBeenCalled();
   expect(native.save).not.toHaveBeenCalled();
+});
+
+it('extracts read-only embedded Upscale Compare metadata when picking PNG/JPEG/WebP originals', async () => {
+  const utf8 = new TextEncoder();
+  const basePng = Uint8Array.from(
+    Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    ),
+  );
+  const payload = utf8.encode(
+    JSON.stringify({
+      format: 'upscale-compare-image-metadata',
+      version: 1,
+      label: 'DLSS 4 Balanced',
+      technology: 'DLSS (Preset K)',
+      input: 'DLSS',
+      preset: 'Balanced',
+      rendering_resolution: '2227x1253',
+      game: 'Cyberpunk 2077',
+      gpu: 'RTX 5080',
+    }),
+  );
+  const keyword = utf8.encode('UpscaleCompare');
+  const chunkData = new Uint8Array(keyword.length + 5 + payload.length);
+  chunkData.set(keyword, 0);
+  chunkData.set(payload, keyword.length + 5);
+  const chunk = new Uint8Array(12 + chunkData.length);
+  new DataView(chunk.buffer).setUint32(0, chunkData.length, false);
+  chunk.set(utf8.encode('iTXt'), 4);
+  chunk.set(chunkData, 8);
+  const iendStart = basePng.length - 12;
+  const pngWithMeta = new Uint8Array(basePng.length + chunk.length);
+  pngWithMeta.set(basePng.subarray(0, iendStart), 0);
+  pngWithMeta.set(chunk, iendStart);
+  pngWithMeta.set(basePng.subarray(iendStart), iendStart + chunk.length);
+
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = vi.fn().mockResolvedValue({
+    ok: true,
+    arrayBuffer: async () => pngWithMeta.buffer,
+  }) as unknown as typeof fetch;
+
+  try {
+    native.pick.mockResolvedValue({ images: [original] });
+    native.paths.mockResolvedValue({ paths: { [original.id]: '/private/original.png' } });
+    const { pickOriginals } = await import('../../src/lib/android');
+    const { getEmbeddedSessionMetadata } = await import('../../src/lib/embedded-metadata');
+    const [picked] = await pickOriginals(10, 1);
+    expect(picked.label).toBe('DLSS 4 Balanced');
+    expect(picked.metadata).toEqual({
+      technology: 'DLSS (Preset K)',
+      input: 'DLSS',
+      preset: 'Balanced',
+      renderingResolution: '2227x1253',
+    });
+    expect(getEmbeddedSessionMetadata([picked])).toEqual([
+      { game: 'Cyberpunk 2077', gpu: 'RTX 5080' },
+    ]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

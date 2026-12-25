@@ -5,6 +5,14 @@ import {
   type SupportedImageMime,
 } from '../../shared/model';
 import {
+  attachEmbeddedSessionMetadata,
+  embeddedToImageMetadata,
+  embeddedToSessionMetadata,
+  extractEmbeddedMetadataFromBytes,
+  supportsEmbeddedMetadata,
+  type EmbeddedImageMetadata,
+} from './embedded-metadata';
+import {
   detectImageMimeFromBytes,
   isNativeFirstFormat,
   normalizeDeclaredMime,
@@ -109,6 +117,19 @@ export async function createDisplayUrlFromRemoteBytes(
   return { url: URL.createObjectURL(pngBlob), width: decoded.width, height: decoded.height };
 }
 
+async function tryExtractEmbeddedMetadataFromBlob(
+  file: Blob,
+  mime: SupportedImageMime,
+): Promise<EmbeddedImageMetadata | null> {
+  if (!supportsEmbeddedMetadata(mime)) return null;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    return extractEmbeddedMetadataFromBytes(mime, bytes);
+  } catch {
+    return null;
+  }
+}
+
 export async function loadImage(file: File): Promise<LocalImage> {
   if (file.size > MAX_FILE_BYTES) throw new Error(`${file.name}: the maximum file size is 20 MB.`);
   const header = new Uint8Array(await file.slice(0, 64).arrayBuffer());
@@ -122,20 +143,28 @@ export async function loadImage(file: File): Promise<LocalImage> {
 
   let displayUrl: string | undefined;
   try {
-    const result = await createDisplayUrlForFile(file, mime);
+    const [result, embedded] = await Promise.all([
+      createDisplayUrlForFile(file, mime),
+      tryExtractEmbeddedMetadataFromBlob(file, mime),
+    ]);
     displayUrl = result.url;
-    return {
+    const defaultLabel = file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot';
+    const loaded: LocalImage = {
       id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
       url: result.url,
       file,
       name: file.name,
-      label: file.name.replace(/\.[^.]+$/, '').slice(0, 120) || 'Screenshot',
+      label: embedded?.label || defaultLabel,
       width: result.width,
       height: result.height,
       size: file.size,
       type: mime,
-      metadata: emptyImageMetadata(),
+      metadata: embedded ? embeddedToImageMetadata(embedded) : emptyImageMetadata(),
     };
+    if (embedded) {
+      attachEmbeddedSessionMetadata(loaded, embeddedToSessionMetadata(embedded));
+    }
+    return loaded;
   } catch (error) {
     if (displayUrl) URL.revokeObjectURL(displayUrl);
     throw error instanceof Error &&

@@ -46,6 +46,7 @@ export const textField = (max: number) =>
 export const imageMetadataSchema = z
   .object({
     technology: textField(80).default(''),
+    input: textField(80).default(''),
     preset: textField(80).default(''),
     renderingResolution: textField(80).default(''),
   })
@@ -161,6 +162,7 @@ export interface LocalImage extends StoredImage {
 export const emptyMetadata = (): Metadata => ({ game: '', gpu: '', settings: '', description: '' });
 export const emptyImageMetadata = (): ImageMetadata => ({
   technology: '',
+  input: '',
   preset: '',
   renderingResolution: '',
 });

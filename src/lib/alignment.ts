@@ -149,6 +149,37 @@ export function activeSlotsFor(
   return slots;
 }
 
+export interface DetailsDisplayEntry {
+  imageIndex: number;
+  activeSlot: number | null;
+}
+
+/**
+ * Orders loaded images for the `Comparison details` modal:
+ * 1. Currently active comparison slots first, in exact active slot order (`A`–`J`).
+ * 2. Any remaining loaded images below in `Manage Images` order without a slot badge.
+ */
+export function detailsDisplayOrder(
+  imageCount: number,
+  activeSlots: readonly number[],
+): DetailsDisplayEntry[] {
+  const seen = new Set<number>();
+  const ordered: DetailsDisplayEntry[] = [];
+  for (let slot = 0; slot < activeSlots.length; slot++) {
+    const imageIndex = activeSlots[slot];
+    if (imageIndex >= 0 && imageIndex < imageCount && !seen.has(imageIndex)) {
+      seen.add(imageIndex);
+      ordered.push({ imageIndex, activeSlot: slot });
+    }
+  }
+  for (let imageIndex = 0; imageIndex < imageCount; imageIndex++) {
+    if (!seen.has(imageIndex)) {
+      ordered.push({ imageIndex, activeSlot: null });
+    }
+  }
+  return ordered;
+}
+
 export function firstMismatchedActiveSlot(
   images: LocalImage[],
   activeSlots: readonly number[],

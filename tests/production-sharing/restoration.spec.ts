@@ -209,11 +209,12 @@ for (const scenario of scenarios) {
       .getByLabel('Description', { exact: true })
       .fill('Originals retain their embedded metadata.');
     for (let i = 0; i < files.length; i++) {
-      await page.getByLabel('Upscaling technology', { exact: true }).nth(i).fill(`Technology ${i}`);
-      await page.getByLabel('Quality preset', { exact: true }).nth(i).fill(`Preset ${i}`);
-      await page
+      const card = page.locator(`.metadata-image[data-image-index="${i}"]`);
+      await card.getByLabel('Upscaling technology', { exact: true }).fill(`Technology ${i}`);
+      await card.getByLabel('Input', { exact: true }).fill(`Input ${i}`);
+      await card.getByLabel('Quality preset', { exact: true }).fill(`Preset ${i}`);
+      await card
         .getByLabel('Rendering resolution', { exact: true })
-        .nth(i)
         .fill(`${files[i].width} × ${files[i].height}`);
     }
     await page.getByRole('button', { name: 'Save details', exact: true }).click();
@@ -253,6 +254,7 @@ for (const scenario of scenarios) {
     expect(snapshot.images.map((image) => image.metadata)).toEqual(
       files.map((file, i) => ({
         technology: `Technology ${i}`,
+        input: `Input ${i}`,
         preset: `Preset ${i}`,
         renderingResolution: `${file.width} × ${file.height}`,
       })),
@@ -306,16 +308,20 @@ for (const scenario of scenarios) {
       snapshot.metadata.description,
     );
     for (let i = 0; i < files.length; i++) {
-      await expect(page.getByLabel('Upscaling technology', { exact: true }).nth(i)).toHaveValue(
+      const card = page.locator(`.metadata-image[data-image-index="${i}"]`);
+      await expect(card.getByLabel('Upscaling technology', { exact: true })).toHaveValue(
         snapshot.images[i].metadata.technology,
       );
-      await expect(page.getByLabel('Quality preset', { exact: true }).nth(i)).toHaveValue(
+      await expect(card.getByLabel('Input', { exact: true })).toHaveValue(
+        snapshot.images[i].metadata.input,
+      );
+      await expect(card.getByLabel('Quality preset', { exact: true })).toHaveValue(
         snapshot.images[i].metadata.preset,
       );
-      await expect(page.getByLabel('Rendering resolution', { exact: true }).nth(i)).toHaveValue(
+      await expect(card.getByLabel('Rendering resolution', { exact: true })).toHaveValue(
         snapshot.images[i].metadata.renderingResolution,
       );
-      await expect(page.getByLabel('Upscaling technology', { exact: true }).nth(i)).toBeDisabled();
+      await expect(card.getByLabel('Upscaling technology', { exact: true })).toBeDisabled();
     }
     await page.getByRole('button', { name: 'Close', exact: true }).click();
     await page.getByRole('button', { name: 'Swap images', exact: true }).click();

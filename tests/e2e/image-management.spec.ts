@@ -79,7 +79,9 @@ test('preserves a surviving selection, metadata and bytes when removing the curr
   await renameSelectedImage(page, 'A', 'C.png', 'Custom C');
   await page.getByRole('button', { name: 'Comparison details' }).click();
   await page.getByLabel('Game title').fill('Comparison metadata');
-  await page.getByLabel('Upscaling technology').nth(2).fill('Original C settings');
+  const customCCard = page.locator('.metadata-image').filter({ hasText: 'Custom C' });
+  await expect(page.locator('.metadata-image').first()).toContainText('Custom C');
+  await customCCard.getByLabel('Upscaling technology').fill('Original C settings');
   await page.getByRole('button', { name: 'Save details' }).click();
   const retainedSrc = await page.getByTestId('image-A').getAttribute('src');
   const removedSrc = await page.getByTestId('image-B').getAttribute('src');
@@ -112,7 +114,10 @@ test('preserves a surviving selection, metadata and bytes when removing the curr
   ).toBe(false);
   await page.getByRole('button', { name: 'Comparison details' }).click();
   await expect(page.getByLabel('Game title')).toHaveValue('Comparison metadata');
-  await expect(page.getByLabel('Upscaling technology').nth(1)).toHaveValue('Original C settings');
+  await expect(page.locator('.metadata-image').first()).toContainText('Custom C');
+  await expect(
+    page.locator('.metadata-image').first().getByLabel('Upscaling technology'),
+  ).toHaveValue('Original C settings');
 });
 
 test('continues to add and replace from single and empty states up to 10 images', async ({
