@@ -608,7 +608,11 @@ export default function App({
     });
     const listener = android.app.addListener('backButton', () => {
       if (loading) return;
-      if (phonePopovers.length > 0) document.getElementById(phonePopovers.at(-1)!)?.hidePopover();
+      const openPopover = [...phonePopovers]
+        .reverse()
+        .map((id) => document.getElementById(id))
+        .find((element) => element?.matches(':popover-open'));
+      if (openPopover) openPopover.hidePopover();
       else if (modal) closeAndroidModal();
       else if (minimalist) void onSetMinimalist?.(false);
       else if (compactLayout && imagePanelOpen) setImagePanelOpen(false);
