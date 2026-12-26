@@ -276,4 +276,17 @@ describe('multi-pane atomic transitions and desktop viewport gating', () => {
     expect(desktopMultiPaneLayout(true, 620)).toBe(false);
     expect(desktopMultiPaneLayout(false, 1440)).toBe(false);
   });
+
+  it('falls back cleanly to 2-pane A/B when multiPaneAllowed flips off (portrait) and restores chosen panes when re-enabled (landscape)', () => {
+    const config = baseConfig({ selected: [2, 0], sidePanes: 4, extraSelected: [3, 1] });
+    expect(activeSlotsFor(config, 5, true)).toEqual([2, 0, 3, 1]);
+    expect(activePaneCountFor(config, 5, false)).toBe(2);
+    expect(activeSlotsFor(config, 5, false)).toEqual([2, 0]);
+    expect(activeSlotsFor(config, 5, true)).toEqual([2, 0, 3, 1]);
+    expect(normalizeSideSlots(config, 3)).toMatchObject({
+      selected: [2, 0],
+      sidePanes: 3,
+      extraSelected: [1],
+    });
+  });
 });

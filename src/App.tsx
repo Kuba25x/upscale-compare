@@ -12,6 +12,7 @@ import {
   Check,
   ChevronDown,
   Columns2,
+  Columns3,
   Download,
   ExternalLink,
   Github,
@@ -49,6 +50,7 @@ import { getEmbeddedSessionMetadata, maybePopulateSessionMetadata } from './lib/
 import { webCommitLabel } from './lib/release-label';
 import { Viewer, type FullscreenControl } from './components/Viewer';
 import { ChoiceMenu } from './components/ChoiceMenu';
+import { CustomScrollArea } from './components/CustomScrollArea';
 import { DesktopImageName } from './components/DesktopImageName';
 import { useAnchoredPopover } from './components/useAnchoredPopover';
 import { GestureDiagnostics } from './components/GestureDiagnostics';
@@ -264,7 +266,11 @@ export default function App({
   }, [modal, images, loading]);
   const minimalist = presentation.minimalist;
   const compactLayout = presentation.compact;
-  const multiPaneAllowed = Boolean(!ANDROID_MODE && desktopMultiPane && !phone && !compactLayout);
+  const desktopMultiPaneAllowed = Boolean(
+    !ANDROID_MODE && desktopMultiPane && !phone && !compactLayout,
+  );
+  const mobileLandscapeMultiPane = Boolean(phoneLandscape || (compactLayout && !phonePortrait));
+  const multiPaneAllowed = desktopMultiPaneAllowed || mobileLandscapeMultiPane;
   const showWindowsDownload = Boolean(
     !ANDROID_MODE && desktopImageControls && !phone && !compactLayout,
   );
@@ -602,7 +608,11 @@ export default function App({
     });
     const listener = android.app.addListener('backButton', () => {
       if (loading) return;
-      if (phonePopovers.length > 0) document.getElementById(phonePopovers.at(-1)!)?.hidePopover();
+      const openPopover = [...phonePopovers]
+        .reverse()
+        .map((id) => document.getElementById(id))
+        .find((element) => element?.matches(':popover-open'));
+      if (openPopover) openPopover.hidePopover();
       else if (modal) closeAndroidModal();
       else if (minimalist) void onSetMinimalist?.(false);
       else if (compactLayout && imagePanelOpen) setImagePanelOpen(false);
@@ -814,6 +824,8 @@ export default function App({
   const activeSlots = activeSlotsFor(config, images.length, multiPaneAllowed);
   const activeImages = activeSlots.map((index) => images[index]).filter(Boolean);
   const isMultiPaneSide = multiPaneAllowed && config.mode === 'side' && activeSlots.length >= 3;
+  const isDesktopMultiPaneBar =
+    desktopMultiPaneAllowed && config.mode === 'side' && activeSlots.length >= 3;
   const canSelectSidePanes = multiPaneAllowed && images.length >= 3 && config.mode === 'side';
   const maxSidePanes = Math.min(images.length, MAX_SIDE_PANES);
   const currentSidePanes = activePaneCountFor(config, images.length, true);
@@ -1012,49 +1024,87 @@ export default function App({
                     <span>Side-by-Side</span>
                   </button>
                 </div>
-                {canSelectSidePanes && (
-                  <div className="pane-controls" data-testid="panes-control">
-                    <span className="eyebrow pane-eyebrow">PANES</span>
+                {canSelectSidePanes &&
+                  (mobileLandscapeMultiPane ? (
                     <div
-                      className="segmented pane-stepper"
-                      role="group"
-                      aria-label="Side-by-side panes"
+                      className="pane-controls pane-controls-compact"
+                      data-testid="panes-control"
                     >
-                      <button
-                        type="button"
-                        className="pane-step-button"
-                        aria-label="Fewer panes"
-                        title="Fewer side-by-side panes"
-                        disabled={currentSidePanes <= MIN_SIDE_PANES}
-                        onClick={() => setSidePanes(currentSidePanes - 1)}
+                      <div
+                        className="segmented pane-stepper pane-stepper-compact"
+                        role="group"
+                        aria-label="Side-by-side panes"
                       >
-                        <Minus size={13} aria-hidden="true" />
-                      </button>
-                      <ChoiceMenu<number>
-                        label="Side-by-side panes"
-                        menuLabel="Side-by-side pane count"
-                        value={`${currentSidePanes} panes`}
-                        choices={paneChoices}
-                        selected={currentSidePanes}
-                        triggerClass={`pane-count-trigger${currentSidePanes > MIN_SIDE_PANES ? ' active' : ''}`}
-                        menuClass="pane-count-menu"
-                        placement="below"
-                        onSelect={setSidePanes}
-                        focusOnPointer
-                      />
-                      <button
-                        type="button"
-                        className="pane-step-button"
-                        aria-label="More panes"
-                        title="More side-by-side panes"
-                        disabled={currentSidePanes >= maxSidePanes}
-                        onClick={() => setSidePanes(currentSidePanes + 1)}
-                      >
-                        <Plus size={13} aria-hidden="true" />
-                      </button>
+                        <ChoiceMenu<number>
+                          label="Side-by-side panes"
+                          menuLabel="Side-by-side pane count"
+                          value={
+                            <>
+                              <Columns3
+                                size={14}
+                                className="pane-compact-icon"
+                                aria-hidden="true"
+                              />
+                              <span className="pane-count-number">{currentSidePanes}</span>
+                              <span className="pane-count-word">panes</span>
+                            </>
+                          }
+                          choices={paneChoices}
+                          selected={currentSidePanes}
+                          triggerClass={`pane-count-trigger pane-count-trigger-compact${currentSidePanes > MIN_SIDE_PANES ? ' active' : ''}`}
+                          menuClass="pane-count-menu"
+                          placement="below"
+                          onSelect={setSidePanes}
+                          onOpenChange={onPhonePopoverChange}
+                          focusOnPointer
+                          customScrollbar
+                        />
+                      </div>
                     </div>
-                  </div>
-                )}
+                  ) : (
+                    <div className="pane-controls" data-testid="panes-control">
+                      <span className="eyebrow pane-eyebrow">PANES</span>
+                      <div
+                        className="segmented pane-stepper"
+                        role="group"
+                        aria-label="Side-by-side panes"
+                      >
+                        <button
+                          type="button"
+                          className="pane-step-button"
+                          aria-label="Fewer panes"
+                          title="Fewer side-by-side panes"
+                          disabled={currentSidePanes <= MIN_SIDE_PANES}
+                          onClick={() => setSidePanes(currentSidePanes - 1)}
+                        >
+                          <Minus size={13} aria-hidden="true" />
+                        </button>
+                        <ChoiceMenu<number>
+                          label="Side-by-side panes"
+                          menuLabel="Side-by-side pane count"
+                          value={`${currentSidePanes} panes`}
+                          choices={paneChoices}
+                          selected={currentSidePanes}
+                          triggerClass={`pane-count-trigger${currentSidePanes > MIN_SIDE_PANES ? ' active' : ''}`}
+                          menuClass="pane-count-menu"
+                          placement="below"
+                          onSelect={setSidePanes}
+                          focusOnPointer
+                          customScrollbar
+                        />
+                        <button
+                          type="button"
+                          className="pane-step-button"
+                          aria-label="More panes"
+                          title="More side-by-side panes"
+                          disabled={currentSidePanes >= maxSidePanes}
+                          onClick={() => setSidePanes(currentSidePanes + 1)}
+                        >
+                          <Plus size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
               </div>
               <div className="header-actions">
                 {(phoneLandscape || (!phone && presentation.edgeToEdge)) && (
@@ -1135,7 +1185,7 @@ export default function App({
               onPhonePopoverChange={onPhonePopoverChange}
             />
             {(!phone || !minimalist) &&
-              (isMultiPaneSide ? (
+              (isDesktopMultiPaneBar ? (
                 <div
                   id="image-controls"
                   ref={imagePanel}
@@ -1183,170 +1233,202 @@ export default function App({
                   })}
                 </div>
               ) : (
-                <div
-                  key={phone ?? 'default'}
-                  {...(phoneLandscape
-                    ? { ...phonePanel.popupProps, role: 'group', 'aria-label': 'Image controls' }
-                    : { id: 'image-controls', ref: imagePanel })}
-                  className={`image-selection-bar${
-                    phoneLandscape
-                      ? ' anchored-popover phone-images-popover'
-                      : phonePortrait
-                        ? ' phone-image-controls'
-                        : imagePanelOpen
-                          ? ' image-panel-open'
-                          : ''
-                  }${desktopImageControls ? ' desktop-image-controls' : ''}`}
-                >
-                  {([0, 1] as const).map((slot) => {
-                    const letter = slot === 0 ? 'A' : 'B';
-                    if (slot === 1 && !canCompare) {
-                      if (phone) {
-                        return (
-                          <div className="phone-image-slot selector-1" key={slot}>
-                            <button
-                              type="button"
-                              className="phone-image-trigger phone-quick-add"
-                              disabled={loading}
-                              onClick={() => {
-                                if (phoneLandscape && phonePanel.isOpen()) phonePanel.dismiss();
-                                requestFiles({ kind: 'add' });
-                              }}
-                            >
+                (() => {
+                  const panelSlotCount = isMultiPaneSide ? activeSlots.length : 2;
+                  const showSwap = !isMultiPaneSide;
+                  const panelItems = (
+                    <>
+                      {Array.from({ length: panelSlotCount }, (_, slot) => {
+                        const letter = slotLabel(slot);
+                        if (slot === 1 && !canCompare) {
+                          if (phone) {
+                            return (
+                              <div className="phone-image-slot selector-1" key={slot}>
+                                <button
+                                  type="button"
+                                  className="phone-image-trigger phone-quick-add"
+                                  disabled={loading}
+                                  onClick={() => {
+                                    if (phoneLandscape && phonePanel.isOpen()) phonePanel.dismiss();
+                                    requestFiles({ kind: 'add' });
+                                  }}
+                                >
+                                  <span className="slot-letter slot-1" aria-hidden="true">
+                                    B
+                                  </span>
+                                  <span className="phone-quick-add-label">
+                                    <Plus size={14} aria-hidden="true" />
+                                    <span>Add image</span>
+                                  </span>
+                                </button>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div className="image-selector selector-1 slot-add" key={slot}>
                               <span className="slot-letter slot-1" aria-hidden="true">
                                 B
                               </span>
-                              <span className="phone-quick-add-label">
-                                <Plus size={14} aria-hidden="true" />
+                              <button
+                                type="button"
+                                className="quick-add-button"
+                                disabled={loading}
+                                onClick={() => requestFiles({ kind: 'add' })}
+                              >
+                                <Plus size={15} aria-hidden="true" />
                                 <span>Add image</span>
+                              </button>
+                            </div>
+                          );
+                        }
+                        const index = isMultiPaneSide ? activeSlots[slot] : config.selected[slot];
+                        const image = images[index];
+                        if (phone) {
+                          return (
+                            <div className={`phone-image-slot selector-${slot}`} key={slot}>
+                              <ChoiceMenu
+                                label={`Select image ${letter}`}
+                                menuLabel={`Image ${letter} screenshots`}
+                                value={
+                                  <>
+                                    <span className="phone-image-label">
+                                      {image.label || image.name}
+                                    </span>
+                                    <span className="file-info">
+                                      {image.width} × {image.height}
+                                    </span>
+                                  </>
+                                }
+                                badge={
+                                  <span className={`slot-letter slot-${slot}`} aria-hidden="true">
+                                    {letter}
+                                  </span>
+                                }
+                                choices={imageChoices}
+                                selected={index}
+                                triggerClass="phone-image-trigger"
+                                menuClass="phone-image-choices"
+                                onSelect={(nextIndex) => select(slot, nextIndex)}
+                                onOpenChange={onPhonePopoverChange}
+                                customScrollbar
+                              />
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className={`image-selector selector-${slot}`} key={slot}>
+                            <span className={`slot-letter slot-${slot}`}>{letter}</span>
+                            <div className="image-selector-fields">
+                              {desktopImageControls ? (
+                                <DesktopImageName
+                                  slot={letter}
+                                  imageUrl={image.url}
+                                  label={image.label || image.name}
+                                  choices={imageChoices}
+                                  selected={index}
+                                  onSelect={(value) => select(slot, value)}
+                                  onRename={
+                                    readOnly
+                                      ? undefined
+                                      : (draft) => {
+                                          const label = draft.trim() ? draft : defaultLabel(image);
+                                          if (label !== image.label) editLabel(index, label);
+                                        }
+                                  }
+                                />
+                              ) : (
+                                <label className="select-image">
+                                  <span className="sr-only">Image {letter}</span>
+                                  <select
+                                    aria-label={`Select image ${letter}`}
+                                    value={index}
+                                    onChange={(event) => select(slot, Number(event.target.value))}
+                                  >
+                                    {images.map((item, i) => (
+                                      <option value={i} key={i}>
+                                        {item.label || item.name}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  <ChevronDown size={13} />
+                                </label>
+                              )}
+                              <span className="file-info">
+                                {image.width} × {image.height}
+                                <span>
+                                  {' '}
+                                  · {formatBytes(image.size)} ·{' '}
+                                  {image.type.split('/')[1].toUpperCase()}
+                                </span>
                               </span>
-                            </button>
+                            </div>
+                            {!desktopImageControls && !readOnly && (
+                              <label className="rename-label" title="Customize screenshot label">
+                                <Pencil size={13} />
+                                {labelEditor(image, index, `Label for image ${letter}`)}
+                              </label>
+                            )}
                           </div>
                         );
-                      }
-                      return (
-                        <div className="image-selector selector-1 slot-add" key={slot}>
-                          <span className="slot-letter slot-1" aria-hidden="true">
-                            B
-                          </span>
-                          <button
-                            type="button"
-                            className="quick-add-button"
-                            disabled={loading}
-                            onClick={() => requestFiles({ kind: 'add' })}
-                          >
-                            <Plus size={15} aria-hidden="true" />
-                            <span>Add image</span>
-                          </button>
+                      })}
+                      {showSwap && (
+                        <button
+                          className="swap-button icon-button"
+                          aria-label="Swap images"
+                          title={canCompare ? 'Swap A and B (X)' : 'Add a second image to swap'}
+                          disabled={!canCompare}
+                          onClick={swap}
+                        >
+                          <ArrowLeftRight size={16} />
+                          {phoneLandscape && <span>Swap images</span>}
+                        </button>
+                      )}
+                      {compactWeb && (localSharingTest || publishedNotice) && (
+                        <div className="image-panel-publication">
+                          {shareControl}
+                          {publishedNotice}
                         </div>
-                      );
-                    }
-                    const index = config.selected[slot],
-                      image = images[index];
-                    if (phone) {
-                      return (
-                        <div className={`phone-image-slot selector-${slot}`} key={slot}>
-                          <ChoiceMenu
-                            label={`Select image ${letter}`}
-                            menuLabel={`Image ${letter} screenshots`}
-                            value={
-                              <>
-                                <span className="phone-image-label">
-                                  {image.label || image.name}
-                                </span>
-                                <span className="file-info">
-                                  {image.width} × {image.height}
-                                </span>
-                              </>
-                            }
-                            badge={
-                              <span className={`slot-letter slot-${slot}`} aria-hidden="true">
-                                {letter}
-                              </span>
-                            }
-                            choices={imageChoices}
-                            selected={index}
-                            triggerClass="phone-image-trigger"
-                            menuClass="phone-image-choices"
-                            onSelect={(index) => select(slot, index)}
-                            onOpenChange={onPhonePopoverChange}
-                            customScrollbar
-                          />
-                        </div>
-                      );
-                    }
-                    return (
-                      <div className={`image-selector selector-${slot}`} key={slot}>
-                        <span className={`slot-letter slot-${slot}`}>{slot === 0 ? 'A' : 'B'}</span>
-                        <div className="image-selector-fields">
-                          {desktopImageControls ? (
-                            <DesktopImageName
-                              slot={letter}
-                              imageUrl={image.url}
-                              label={image.label || image.name}
-                              choices={imageChoices}
-                              selected={index}
-                              onSelect={(value) => select(slot, value)}
-                              onRename={
-                                readOnly
-                                  ? undefined
-                                  : (draft) => {
-                                      const label = draft.trim() ? draft : defaultLabel(image);
-                                      if (label !== image.label) editLabel(index, label);
-                                    }
-                              }
-                            />
-                          ) : (
-                            <label className="select-image">
-                              <span className="sr-only">Image {letter}</span>
-                              <select
-                                aria-label={`Select image ${letter}`}
-                                value={index}
-                                onChange={(event) => select(slot, Number(event.target.value))}
-                              >
-                                {images.map((item, i) => (
-                                  <option value={i} key={i}>
-                                    {item.label || item.name}
-                                  </option>
-                                ))}
-                              </select>
-                              <ChevronDown size={13} />
-                            </label>
-                          )}
-                          <span className="file-info">
-                            {image.width} × {image.height}
-                            <span>
-                              {' '}
-                              · {formatBytes(image.size)} · {image.type.split('/')[1].toUpperCase()}
-                            </span>
-                          </span>
-                        </div>
-                        {!desktopImageControls && !readOnly && (
-                          <label className="rename-label" title="Customize screenshot label">
-                            <Pencil size={13} />
-                            {labelEditor(image, index, `Label for image ${slot === 0 ? 'A' : 'B'}`)}
-                          </label>
-                        )}
-                      </div>
-                    );
-                  })}
-                  <button
-                    className="swap-button icon-button"
-                    aria-label="Swap images"
-                    title={canCompare ? 'Swap A and B (X)' : 'Add a second image to swap'}
-                    disabled={!canCompare}
-                    onClick={swap}
-                  >
-                    <ArrowLeftRight size={16} />
-                    {phoneLandscape && <span>Swap images</span>}
-                  </button>
-                  {compactWeb && (localSharingTest || publishedNotice) && (
-                    <div className="image-panel-publication">
-                      {shareControl}
-                      {publishedNotice}
+                      )}
+                    </>
+                  );
+
+                  return (
+                    <div
+                      key={phone ?? 'default'}
+                      {...(phoneLandscape
+                        ? {
+                            ...phonePanel.popupProps,
+                            role: 'group',
+                            'aria-label': 'Image controls',
+                          }
+                        : { id: 'image-controls', ref: imagePanel })}
+                      data-pane-count={isMultiPaneSide ? activeSlots.length : undefined}
+                      className={`image-selection-bar${
+                        phoneLandscape
+                          ? ' anchored-popover phone-images-popover phone-images-popover-scrollable'
+                          : phonePortrait
+                            ? ' phone-image-controls'
+                            : imagePanelOpen
+                              ? ` image-panel-open${isMultiPaneSide ? ' compact-multi-pane-panel' : ''}`
+                              : ''
+                      }${desktopImageControls ? ' desktop-image-controls' : ''}`}
+                    >
+                      {phoneLandscape ? (
+                        <CustomScrollArea
+                          customScrollbar
+                          className="phone-images-list"
+                          shellClassName="phone-images-scroll-shell"
+                          scrollbarTestId="images-panel-scrollbar"
+                          thumbTestId="images-panel-scrollbar-thumb"
+                        >
+                          {panelItems}
+                        </CustomScrollArea>
+                      ) : (
+                        panelItems
+                      )}
                     </div>
-                  )}
-                </div>
+                  );
+                })()
               ))}
             {!compactWeb && publishedNotice}
           </main>
