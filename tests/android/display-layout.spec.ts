@@ -776,6 +776,11 @@ test('Android landscape supports compact multi-pane Side-by-Side while portrait 
   await expect(panel).toBeVisible();
   await expect(panel.locator('.phone-image-slot')).toHaveCount(3);
   await expect(panel.getByRole('button', { name: 'Swap images' })).toHaveCount(0);
+  const firstOpenPanelBox = (await panel.boundingBox())!;
+  const slotABox = (await panel
+    .getByRole('button', { name: 'Select image A', exact: true })
+    .boundingBox())!;
+  expect(slotABox.width).toBeGreaterThanOrEqual(firstOpenPanelBox.width - 20);
   await panel.getByRole('button', { name: 'Select image C', exact: true }).click();
   await page
     .getByRole('menu', { name: 'Image C screenshots', exact: true })
@@ -784,6 +789,18 @@ test('Android landscape supports compact multi-pane Side-by-Side while portrait 
     .click();
   await expect.poll(async () => (await config(page)).selected).toEqual([2, 1]);
   await expect.poll(async () => (await config(page)).extraSelected).toEqual([0]);
+  await page.evaluate(() => (window as any)['listener-backButton']({ canGoBack: false }));
+  await expect(panel).toBeHidden();
+
+  // Reopening Images must preserve full height and full-width inner controls.
+  await page.getByRole('button', { name: 'Image controls', exact: true }).click();
+  await expect(panel).toBeVisible();
+  const reopenPanelBox = (await panel.boundingBox())!;
+  expect(Math.abs(reopenPanelBox.height - firstOpenPanelBox.height)).toBeLessThanOrEqual(2);
+  const reopenSlotABox = (await panel
+    .getByRole('button', { name: 'Select image A', exact: true })
+    .boundingBox())!;
+  expect(reopenSlotABox.width).toBeGreaterThanOrEqual(reopenPanelBox.width - 20);
   await page.evaluate(() => (window as any)['listener-backButton']({ canGoBack: false }));
   await expect(panel).toBeHidden();
 

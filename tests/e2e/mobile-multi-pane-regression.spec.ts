@@ -146,3 +146,102 @@ test('mobile landscape hides PANES control when fewer than 3 images are loaded',
   await expect(page.getByTestId('panes-control')).toHaveCount(0);
   await expect(page.locator('.side-layer')).toHaveCount(2);
 });
+
+test('mobile landscape Images popover keeps consistent height, tight spacing, and full-width controls across repeated reopens and slot dropdown cycles', async ({
+  page,
+}) => {
+  await installWebDisplay(page);
+  await page.setViewportSize({ width: 844, height: 390 });
+  await page.goto('/');
+  const tenImages = Array.from({ length: 10 }, (_, i) => imageFile(`236${i}.png`, i % 2));
+  await page.getByTestId('file-input').setInputFiles(tenImages);
+  await expect(page.getByTestId('stage')).toBeVisible();
+
+  const imagesToggle = page.getByRole('button', { name: 'Image controls', exact: true });
+  const imagesPopover = page.getByRole('group', { name: 'Image controls', exact: true });
+
+  const assertTwoPanePopoverGeometry = async (expectedHeight?: number) => {
+    await expect(imagesPopover).toBeVisible();
+    const panelBox = (await imagesPopover.boundingBox())!;
+    const aBox = (await imagesPopover
+      .getByRole('button', { name: 'Select image A', exact: true })
+      .boundingBox())!;
+    const bBox = (await imagesPopover
+      .getByRole('button', { name: 'Select image B', exact: true })
+      .boundingBox())!;
+    const swapBox = (await imagesPopover
+      .getByRole('button', { name: 'Swap images', exact: true })
+      .boundingBox())!;
+
+    // Panel must never collapse to a thin sliver or inflate with huge vertical gaps.
+    expect(panelBox.width).toBeCloseTo(320, 0);
+    expect(panelBox.height).toBeGreaterThanOrEqual(140);
+    expect(panelBox.height).toBeLessThanOrEqual(180);
+    if (expectedHeight !== undefined) {
+      expect(Math.abs(panelBox.height - expectedHeight)).toBeLessThanOrEqual(2);
+    }
+
+    // Tight ~4px vertical spacing between A, B, and Swap images (no stretched gaps).
+    expect(bBox.y - (aBox.y + aBox.height)).toBeGreaterThanOrEqual(2);
+    expect(bBox.y - (aBox.y + aBox.height)).toBeLessThanOrEqual(8);
+    expect(swapBox.y - (bBox.y + bBox.height)).toBeGreaterThanOrEqual(2);
+    expect(swapBox.y - (bBox.y + bBox.height)).toBeLessThanOrEqual(8);
+
+    // Inner controls must span the full inner width of the 320px popover (320 - 14px padding/border = 306px).
+    for (const box of [aBox, bBox, swapBox]) {
+      expect(box.width).toBeGreaterThanOrEqual(panelBox.width - 20);
+      expect(Math.abs(box.x - (panelBox.x + 7))).toBeLessThanOrEqual(2);
+    }
+    return panelBox.height;
+  };
+
+  // 1. Repeated Images open -> close -> reopen must preserve identical height and full-width buttons.
+  await imagesToggle.click();
+  const initialHeight = await assertTwoPanePopoverGeometry();
+
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await page.keyboard.press('Escape');
+    await expect(imagesPopover).toBeHidden();
+    await imagesToggle.click();
+    await assertTwoPanePopoverGeometry(initialHeight);
+  }
+
+  // 2. Repeatedly opening and closing Slot A's dropdown inside Images must never stretch or distort the panel.
+  const slotATrigger = imagesPopover.getByRole('button', { name: 'Select image A', exact: true });
+  const slotAMenu = page.getByRole('menu', { name: 'Image A screenshots', exact: true });
+  for (let cycle = 0; cycle < 3; cycle++) {
+    await slotATrigger.click();
+    await expect(slotAMenu).toBeVisible();
+    // Wait two animation frames so useAnchoredPopover's rAF loop runs while nested menu is open.
+    await page.evaluate(
+      () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+    );
+    await assertTwoPanePopoverGeometry(initialHeight);
+    await page.keyboard.press('Escape');
+    await expect(slotAMenu).toBeHidden();
+    await assertTwoPanePopoverGeometry(initialHeight);
+  }
+  await page.keyboard.press('Escape');
+  await expect(imagesPopover).toBeHidden();
+
+  // 3. Multi-pane (10 panes) Images popover keeps full-width slot cards alongside the custom scrollbar,
+  //    and shrinks back cleanly when switching back to 2 panes.
+  await page.getByRole('button', { name: 'Side-by-Side', exact: true }).click();
+  await selectPanes(page, 10);
+  await imagesToggle.click();
+  await expect(imagesPopover).toBeVisible();
+  await expect(imagesPopover.getByTestId('images-panel-scrollbar')).toBeVisible();
+  const multiPanelBox = (await imagesPopover.boundingBox())!;
+  const multiSlotABox = (await imagesPopover
+    .getByRole('button', { name: 'Select image A', exact: true })
+    .boundingBox())!;
+  // Full inner width minus custom scrollbar track (~6px) + gap (~6px) + right padding (~3px).
+  expect(multiSlotABox.width).toBeGreaterThanOrEqual(multiPanelBox.width - 36);
+  await page.keyboard.press('Escape');
+  await expect(imagesPopover).toBeHidden();
+
+  await selectPanes(page, 2);
+  await imagesToggle.click();
+  await expect(imagesPopover.getByTestId('images-panel-scrollbar')).toHaveCount(0);
+  await assertTwoPanePopoverGeometry(initialHeight);
+});

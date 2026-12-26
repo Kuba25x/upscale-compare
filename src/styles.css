@@ -2446,10 +2446,12 @@ input[type='checkbox'] {
 .phone-images-popover.phone-images-popover-scrollable:popover-open {
   display: flex;
   flex-direction: column;
+  align-items: stretch;
   overflow: hidden;
 }
 .phone-images-popover.phone-images-popover-scrollable .phone-images-scroll-shell {
   flex: 0 1 auto;
+  width: 100%;
   min-width: 0;
   gap: 6px;
 }

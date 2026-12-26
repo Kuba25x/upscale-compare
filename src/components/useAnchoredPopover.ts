@@ -84,9 +84,15 @@ export function useAnchoredPopover(
       const scroller = Array.from(
         element.querySelectorAll<HTMLElement>('.custom-scroll-list'),
       ).find((node) => node.closest('[popover]') === element);
-      const height = scroller
-        ? scroller.scrollHeight + element.offsetHeight - scroller.clientHeight
-        : element.scrollHeight + element.offsetHeight - element.clientHeight;
+      const elementStyle = getComputedStyle(element);
+      const borderY =
+        (parseFloat(elementStyle.borderTopWidth) || 0) +
+        (parseFloat(elementStyle.borderBottomWidth) || 0);
+      const chromeY =
+        borderY +
+        (parseFloat(elementStyle.paddingTop) || 0) +
+        (parseFloat(elementStyle.paddingBottom) || 0);
+      const height = scroller ? scroller.scrollHeight + chromeY : element.scrollHeight + borderY;
       const bounds = [
         left,
         top,
@@ -111,7 +117,7 @@ export function useAnchoredPopover(
             : below < height && above > below;
         const maxHeight = opensUp ? above : below;
         element.style.setProperty('--popover-max-height', `${maxHeight}px`);
-        if (scroller) element.style.height = `${Math.min(height, maxHeight)}px`;
+        if (scroller && height > maxHeight) element.style.height = `${maxHeight}px`;
         else element.style.removeProperty('height');
         const rect = element.getBoundingClientRect();
         element.style.left = `${clamp(anchor.left, left, Math.max(left, right - rect.width))}px`;
@@ -122,7 +128,10 @@ export function useAnchoredPopover(
     };
     place();
     applyPendingFocus(element);
-    return () => cancelAnimationFrame(frame);
+    return () => {
+      cancelAnimationFrame(frame);
+      element.style.removeProperty('height');
+    };
   }, [open, placement, enabled]);
 
   useLayoutEffect(() => {
