@@ -524,13 +524,20 @@ fn watch_folder_standalone_without_optiscaler_and_supported_extensions_filter() 
             "expected .{ext} to be accepted by Watch Folder"
         );
     }
-    for rejected in ["json", "log", "ini", "tmp", "txt", "mp4", "dng"] {
+    for rejected in ["json", "log", "ini", "tmp", "txt", "mp4"] {
         let p = Path::new("file").with_extension(rejected);
         assert!(
             !is_supported_watch_image_path(&p),
             "expected .{rejected} to be ignored by Watch Folder"
         );
     }
+    let dng_path = Path::new("file.dng");
+    let expect_dng = upscale_compare::wic::is_discovered_wic_extension("dng");
+    assert_eq!(
+        is_supported_watch_image_path(dng_path),
+        expect_dng,
+        "expected .dng acceptance ({expect_dng}) to match installed Windows WIC codecs"
+    );
 
     let tmp_dir = unique_temp_dir("standalone");
     let mut cfg = WatchConfig::new(tmp_dir.clone(), None);
