@@ -12,6 +12,7 @@ pub mod session;
 pub mod state;
 pub mod ui;
 pub mod watch_folder;
+pub mod wic;
 pub mod win32_move;
 
 use std::ffi::OsString;

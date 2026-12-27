@@ -1,5 +1,5 @@
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub const MAX_IMAGES: usize = 20;
 pub const MIN_SIDE_PANES: usize = 2;
@@ -178,6 +178,7 @@ pub enum ImageFormatKind {
     Heic,
     Heif,
     Tiff,
+    Wic,
 }
 
 impl ImageFormatKind {
@@ -193,6 +194,7 @@ impl ImageFormatKind {
             ImageFormatKind::Heic => "HEIC",
             ImageFormatKind::Heif => "HEIF",
             ImageFormatKind::Tiff => "TIFF",
+            ImageFormatKind::Wic => "WIC",
         }
     }
 }
@@ -221,6 +223,34 @@ impl ImageEntry {
         } else {
             &self.label
         }
+    }
+
+    /// Clean uppercase format label for UI badges/metadata. For built-in formats returns the
+    /// canonical badge name; for Windows WIC system-codec images derives an uppercase label
+    /// from the file extension (e.g. `NEF`, `CR3`, `DNG`, `DDS`).
+    pub fn format_badge_name(&self) -> String {
+        if self.format != ImageFormatKind::Wic {
+            return self.format.badge_name().to_string();
+        }
+        let ext = self
+            .path
+            .extension()
+            .and_then(|e| e.to_str())
+            .or_else(|| Path::new(&self.name).extension().and_then(|e| e.to_str()));
+        if let Some(ext) = ext {
+            let clean: String = ext
+                .trim()
+                .trim_start_matches('.')
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric())
+                .take(8)
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            if !clean.is_empty() {
+                return clean;
+            }
+        }
+        self.format.badge_name().to_string()
     }
 }
 

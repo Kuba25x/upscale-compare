@@ -779,6 +779,7 @@ fn canonical_extension(format: ImageFormatKind) -> &'static str {
         ImageFormatKind::Heic => "heic",
         ImageFormatKind::Heif => "heif",
         ImageFormatKind::Tiff => "tiff",
+        ImageFormatKind::Wic => "img",
     }
 }
 
