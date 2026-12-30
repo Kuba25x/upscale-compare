@@ -1218,3 +1218,217 @@ fn session_and_cli_support_avif_jxl_jxr_entries() {
 
     let _ = std::fs::remove_dir_all(&tmp_dir);
 }
+
+#[test]
+fn wic_extension_discovery_deduplicates_and_excludes_builtin_extensions() {
+    use upscale_compare::wic::{
+        all_supported_image_extensions, is_builtin_image_extension, parse_wic_extension_list,
+        BUILTIN_IMAGE_EXTENSIONS,
+    };
+
+    let raw_codec_lists = [
+        ".PNG,.png, .JPG , *.jpeg ; .WebP",
+        ".tif,.TIFF,.avif,.heic,.heif,.jxl,.jxr,.bmp",
+        ".NEF,.nrw,.cr2,.CR3,.arw,.dng",
+        ".dds, .gif, .ico, .nef, .bad-ext!, .toolongextensionname, ",
+    ];
+    let parsed = parse_wic_extension_list(&raw_codec_lists);
+    assert_eq!(
+        parsed,
+        vec!["arw", "cr2", "cr3", "dds", "dng", "gif", "ico", "nef", "nrw"]
+    );
+
+    for ext in BUILTIN_IMAGE_EXTENSIONS {
+        assert!(is_builtin_image_extension(ext));
+        assert!(!parsed.iter().any(|p| p.eq_ignore_ascii_case(ext)));
+    }
+    assert!(!is_builtin_image_extension("nef"));
+    assert!(!is_builtin_image_extension("dds"));
+
+    let all = all_supported_image_extensions();
+    for (idx, &builtin) in BUILTIN_IMAGE_EXTENSIONS.iter().enumerate() {
+        assert_eq!(all[idx], builtin);
+    }
+}
+
+#[test]
+fn wic_routing_preserves_builtin_tiff_and_routes_tiff_raw_extensions_on_windows() {
+    use std::path::Path;
+    use upscale_compare::wic::should_route_tiff_header_to_wic_for_platform;
+
+    // Built-in `.tif`/`.tiff` and extensionless TIFFs ALWAYS stay on the built-in TIFF decoder.
+    assert!(!should_route_tiff_header_to_wic_for_platform(
+        Path::new("photo.tif"),
+        true
+    ));
+    assert!(!should_route_tiff_header_to_wic_for_platform(
+        Path::new("photo.TIFF"),
+        true
+    ));
+    assert!(!should_route_tiff_header_to_wic_for_platform(
+        Path::new("no_extension"),
+        true
+    ));
+    assert!(!should_route_tiff_header_to_wic_for_platform(
+        Path::new("image.png"),
+        true
+    ));
+
+    // TIFF-based camera RAW containers route to WIC on Windows, and never on non-Windows.
+    for raw_name in ["DSC_0001.NEF", "IMG_0002.cr2", "shot.ARW", "raw.dng"] {
+        assert!(should_route_tiff_header_to_wic_for_platform(
+            Path::new(raw_name),
+            true
+        ));
+        assert!(!should_route_tiff_header_to_wic_for_platform(
+            Path::new(raw_name),
+            false
+        ));
+    }
+}
+
+#[test]
+fn wic_format_badge_name_and_lossless_export_copy_only() {
+    use upscale_compare::embedded_metadata::{
+        export_screenshots_to_folder, format_supports_lossless_metadata,
+    };
+    use upscale_compare::model::{ComparisonMetadata, ImageEntry, ImageMetadata};
+
+    assert!(!format_supports_lossless_metadata(ImageFormatKind::Wic));
+
+    let make_entry = |path: &str, name: &str, format: ImageFormatKind| ImageEntry {
+        id: "img-wic-1".to_string(),
+        path: PathBuf::from(path),
+        name: name.to_string(),
+        label: "Nikon Raw Shot".to_string(),
+        width: 4000,
+        height: 3000,
+        file_size: 1234,
+        format,
+        metadata: ImageMetadata::default(),
+    };
+
+    assert_eq!(
+        make_entry("DSC_0001.nef", "DSC_0001.nef", ImageFormatKind::Wic).format_badge_name(),
+        "NEF"
+    );
+    assert_eq!(
+        make_entry("IMG_0002.CR3", "IMG_0002.CR3", ImageFormatKind::Wic).format_badge_name(),
+        "CR3"
+    );
+    assert_eq!(
+        make_entry("tex.dds", "tex.dds", ImageFormatKind::Wic).format_badge_name(),
+        "DDS"
+    );
+    assert_eq!(
+        make_entry("no_ext", "no_ext", ImageFormatKind::Wic).format_badge_name(),
+        "WIC"
+    );
+    assert_eq!(
+        make_entry("shot.png", "shot.png", ImageFormatKind::Png).format_badge_name(),
+        "PNG"
+    );
+
+    // Export copies WIC files byte-for-byte untouched (renamed only, preserving `.nef` extension).
+    let tmp_dir = unique_temp_dir("wic-export-copy");
+    let src_path = tmp_dir.join("DSC_0001.NEF");
+    let dest_dir = tmp_dir.join("out");
+    std::fs::create_dir_all(&dest_dir).unwrap();
+    let original_bytes = b"II\x2A\x00\x08\x00\x00\x00mock-raw-payload-bytes".to_vec();
+    std::fs::write(&src_path, &original_bytes).unwrap();
+
+    let entry = make_entry(
+        src_path.to_str().unwrap(),
+        "DSC_0001.NEF",
+        ImageFormatKind::Wic,
+    );
+    let report =
+        export_screenshots_to_folder(&dest_dir, &[entry], &ComparisonMetadata::default()).unwrap();
+    assert_eq!(report.saved_with_metadata, 0);
+    assert_eq!(report.saved_renamed_only, 1);
+    assert_eq!(report.written_paths.len(), 1);
+    assert_eq!(
+        report.written_paths[0].file_name().and_then(|n| n.to_str()),
+        Some("Nikon Raw Shot.NEF")
+    );
+    assert_eq!(
+        std::fs::read(&report.written_paths[0]).unwrap(),
+        original_bytes
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}
+
+#[test]
+fn wic_float_rgba_converter_handles_linear_sdr_and_hdr_scrgb_and_raw_errors() {
+    use std::path::Path;
+    use upscale_compare::wic::{convert_wic_rgba_f32_to_srgb_u8, unsupported_format_error};
+
+    // Linear SDR `[0.0, 0.5, 1.0, 0.5]` encodes cleanly to sRGB8.
+    let sdr = convert_wic_rgba_f32_to_srgb_u8(&[0.0, 0.5, 1.0, 0.5]);
+    assert_eq!(sdr.len(), 4);
+    assert_eq!(sdr[0], 0);
+    assert!(
+        (185..=190).contains(&sdr[1]),
+        "expected ~188, got {}",
+        sdr[1]
+    );
+    assert_eq!(sdr[2], 255);
+    assert!((127..=128).contains(&sdr[3]));
+
+    // HDR scRGB `[2.5, 1.0, 0.0, 1.0]` routes through BT.2408 tone mapping cleanly.
+    let hdr = convert_wic_rgba_f32_to_srgb_u8(&[2.5, 1.0, 0.0, 1.0]);
+    let expected_hdr = upscale_compare::hdr::scrgb_to_srgb_u8(2.5, 1.0, 0.0);
+    assert_eq!(hdr.len(), 4);
+    assert_eq!(&hdr[..3], &expected_hdr);
+    assert!(hdr[0] > hdr[1] && hdr[1] > hdr[2]);
+    assert_eq!(hdr[3], 255);
+
+    let err = unsupported_format_error("DSC_0001.NEF", Path::new("DSC_0001.NEF"));
+    assert!(err.contains("DSC_0001.NEF"));
+    assert!(err.contains(".NEF"));
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_wic_discovers_system_codecs_and_decodes_gif_fallback_without_touching_builtins() {
+    use upscale_compare::wic::{discovered_wic_extensions, is_supported_image_extension};
+
+    // Standard Windows ships built-in WIC decoders for GIF and ICO (outside our built-in list).
+    let exts = discovered_wic_extensions();
+    assert!(
+        exts.iter().any(|e| e == "gif"),
+        "expected Windows WIC to discover .gif codec, got: {exts:?}"
+    );
+    assert!(is_supported_image_extension("gif"));
+    assert!(!exts.iter().any(|e| e == "png" || e == "jpg" || e == "tif"));
+
+    // Minimal valid 2x2 GIF89a (red/green/blue/white) decoded strictly via WIC fallback.
+    #[rustfmt::skip]
+    let gif_bytes: &[u8] = &[
+        b'G', b'I', b'F', b'8', b'9', b'a',
+        0x02, 0x00, 0x02, 0x00, // 2x2
+        0x91, 0x00, 0x00,       // GCT flag, 4 colors
+        0xFF, 0x00, 0x00,       // 0: red
+        0x00, 0xFF, 0x00,       // 1: green
+        0x00, 0x00, 0xFF,       // 2: blue
+        0xFF, 0xFF, 0xFF,       // 3: white
+        0x2C, 0x00, 0x00, 0x00, 0x00, 0x02, 0x00, 0x02, 0x00, 0x00,
+        0x02, 0x02, 0x44, 0x01, 0x00, // LZW data
+        0x3B,
+    ];
+
+    let tmp_dir = unique_temp_dir("wic-gif-decode");
+    let gif_path = tmp_dir.join("sample.gif");
+    std::fs::write(&gif_path, gif_bytes).unwrap();
+
+    let decoded = decode_image_from_path(&gif_path, None).expect("WIC should decode GIF");
+    assert_eq!(decoded.entry.format, ImageFormatKind::Wic);
+    assert_eq!(decoded.entry.format_badge_name(), "GIF");
+    assert_eq!(decoded.entry.width, 2);
+    assert_eq!(decoded.entry.height, 2);
+    assert_eq!(decoded.rgba.len(), 2 * 2 * 4);
+    assert_eq!(std::fs::read(&gif_path).unwrap(), gif_bytes);
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

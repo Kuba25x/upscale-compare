@@ -951,15 +951,16 @@ impl UpscaleCompareApp {
         std::thread::Builder::new()
             .name("file-picker".to_string())
             .spawn(move || {
+                let all_exts = crate::wic::all_supported_image_extensions();
+                let ext_refs: Vec<&str> = all_exts.iter().map(String::as_str).collect();
+                let filter_label = if crate::wic::discovered_wic_extensions().is_empty() {
+                    "Images (PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, JXR)"
+                } else {
+                    "Images (PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, JXR + system codecs)"
+                };
                 let dialog = rfd::FileDialog::new()
                     .set_title("Choose comparison images")
-                    .add_filter(
-                        "Images (PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, JXR)",
-                        &[
-                            "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "avif", "heic",
-                            "heif", "jxl", "jxr",
-                        ],
-                    );
+                    .add_filter(filter_label, &ext_refs);
                 let paths = if single {
                     dialog.pick_file().into_iter().collect()
                 } else {
@@ -6241,6 +6242,67 @@ impl UpscaleCompareApp {
             .font(font_regular(11.5))
             .color(body_color),
         );
+
+        #[cfg(windows)]
+        {
+            ui.add_space(16.0);
+            ui.label(
+                RichText::new("System codecs (Windows WIC)")
+                    .font(font_semibold(13.0))
+                    .color(TEXT_MODAL),
+            );
+            ui.add_space(8.0);
+            let wic_exts = crate::wic::discovered_wic_extensions();
+            if wic_exts.is_empty() {
+                ui.label(
+                    RichText::new(
+                        "No additional Windows Imaging Component (WIC) decoder extensions beyond the built-in formats were detected on this PC.",
+                    )
+                    .font(font_regular(11.5))
+                    .color(body_color),
+                );
+            } else {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    let chip_font = font_mono(11.0);
+                    let cap_galley =
+                        ui.painter()
+                            .layout_no_wrap("H".to_string(), chip_font.clone(), key_color);
+                    let cap_center_y = if cap_galley.mesh_bounds.is_positive() {
+                        cap_galley.mesh_bounds.center().y
+                    } else {
+                        cap_galley.size().y * 0.5
+                    };
+                    let chip_h = 24.0;
+                    for ext in wic_exts {
+                        let label = ext.to_ascii_uppercase();
+                        let galley =
+                            ui.painter()
+                                .layout_no_wrap(label, chip_font.clone(), key_color);
+                        let chip_w = (galley.size().x + 16.0).ceil();
+                        let (rect, _) =
+                            ui.allocate_exact_size(Vec2::new(chip_w, chip_h), Sense::hover());
+                        ui.painter().rect(
+                            rect,
+                            CornerRadius::same(6),
+                            BG_BUTTON,
+                            Stroke::new(1.0_f32, BORDER_DEFAULT),
+                            StrokeKind::Inside,
+                        );
+                        let text_pos = compute_optical_chip_text_pos(rect, &galley, cap_center_y);
+                        ui.painter().galley(text_pos, galley, key_color);
+                    }
+                });
+                ui.add_space(6.0);
+                ui.label(
+                    RichText::new(
+                        "Extra formats (including camera RAW such as NEF, CR3, ARW, or DNG when a Windows/OEM codec is installed) are decoded read-only via Windows WIC as a fallback. Rendering reflects the installed Windows codec.",
+                    )
+                    .font(font_regular(11.0))
+                    .color(body_color),
+                );
+            }
+        }
     }
 
     fn render_supported_formats_modal_footer(&mut self, ui: &mut Ui, inner_w: f32) {

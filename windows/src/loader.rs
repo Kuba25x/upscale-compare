@@ -186,7 +186,7 @@ fn detect_isobmff_image_format(header: &[u8]) -> Option<ImageFormatKind> {
     }
 }
 
-fn validate_dimensions(file_name: &str, width: u32, height: u32) -> Result<(), String> {
+pub(crate) fn validate_dimensions(file_name: &str, width: u32, height: u32) -> Result<(), String> {
     if width == 0 || height == 0 {
         return Err(format!("{file_name}: invalid zero image dimensions."));
     }
@@ -245,22 +245,40 @@ pub fn decode_image_from_path(
         total
     };
 
-    let format = detect_image_format(&header[..header_len]).ok_or_else(|| {
-        format!(
-            "{file_name}: unsupported format. Choose PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, or JXR images."
-        )
-    })?;
+    // Built-in deterministic decoders ALWAYS take priority. The only exception is TIFF-based
+    // camera RAW containers (e.g. `.NEF`, `.CR2`, `.ARW`, `.DNG`) which share the TIFF magic
+    // header: on Windows, route those non-TIFF extensions to the WIC system-codec fallback while
+    // keeping `.tif`/`.tiff` strictly on the built-in TIFF decoder.
+    let detected = detect_image_format(&header[..header_len]);
+    let builtin_format = match detected {
+        Some(ImageFormatKind::Tiff) if crate::wic::should_route_tiff_header_to_wic(path) => None,
+        other => other,
+    };
 
-    let (dec_w, dec_h, rgba) = match format {
-        ImageFormatKind::Png
-        | ImageFormatKind::Jpeg
-        | ImageFormatKind::WebP
-        | ImageFormatKind::Bmp => decode_standard_image(path, &file_name)?,
-        ImageFormatKind::Avif => decode_avif_image(path, &file_name)?,
-        ImageFormatKind::Jxl => decode_jxl_image(path, &file_name)?,
-        ImageFormatKind::Jxr => decode_jxr_image(path, &file_name)?,
-        ImageFormatKind::Heic | ImageFormatKind::Heif => decode_heic_image(path, &file_name)?,
-        ImageFormatKind::Tiff => decode_tiff_image(path, &file_name)?,
+    let (format, dec_w, dec_h, rgba) = if let Some(fmt) = builtin_format {
+        let (w, h, pixels) = match fmt {
+            ImageFormatKind::Png
+            | ImageFormatKind::Jpeg
+            | ImageFormatKind::WebP
+            | ImageFormatKind::Bmp => decode_standard_image(path, &file_name)?,
+            ImageFormatKind::Avif => decode_avif_image(path, &file_name)?,
+            ImageFormatKind::Jxl => decode_jxl_image(path, &file_name)?,
+            ImageFormatKind::Jxr => decode_jxr_image(path, &file_name)?,
+            ImageFormatKind::Heic | ImageFormatKind::Heif => decode_heic_image(path, &file_name)?,
+            ImageFormatKind::Tiff => decode_tiff_image(path, &file_name)?,
+            ImageFormatKind::Wic => unreachable!("detect_image_format never returns Wic"),
+        };
+        (fmt, w, h, pixels)
+    } else {
+        #[cfg(windows)]
+        {
+            let (w, h, pixels) = crate::wic::decode_wic_image(path, &file_name)?;
+            (ImageFormatKind::Wic, w, h, pixels)
+        }
+        #[cfg(not(windows))]
+        {
+            return Err(crate::wic::unsupported_format_error(&file_name, path));
+        }
     };
 
     let thumbnail = build_thumbnail(&rgba, dec_w, dec_h, 120, 72);

@@ -198,15 +198,12 @@ pub fn save_watch_config_to(path: &Path, entries: &[WatchEntry]) -> Result<(), S
     Ok(())
 }
 
-/// Returns `true` when `path` has a supported screenshot image extension (case-insensitive).
+/// Returns `true` when `path` has a supported screenshot image extension (case-insensitive),
+/// including built-in formats and any extra Windows WIC system-codec extensions.
 pub fn is_supported_watch_image_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| {
-            WATCH_SUPPORTED_EXTENSIONS
-                .iter()
-                .any(|&supported| ext.eq_ignore_ascii_case(supported))
-        })
+        .is_some_and(crate::wic::is_supported_image_extension)
 }
 
 /// Splits a path into normalized lowercase segments (handling both `\` and `/` separators) for
@@ -814,5 +811,17 @@ fn file_header_is_readable_image(path: &Path) -> bool {
     if n < 2 {
         return false;
     }
-    detect_image_format(&header[..n]).is_some()
+    if detect_image_format(&header[..n]).is_some() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(crate::wic::is_discovered_wic_extension)
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
 }
