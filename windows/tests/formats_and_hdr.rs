@@ -1288,6 +1288,49 @@ fn wic_routing_preserves_builtin_tiff_and_routes_tiff_raw_extensions_on_windows(
 }
 
 #[test]
+fn wic_display_extension_filter_excludes_redundant_builtin_aliases() {
+    use upscale_compare::wic::{
+        filter_display_wic_extensions, is_redundant_builtin_alias, parse_wic_extension_list,
+        REDUNDANT_BUILTIN_ALIAS_EXTENSIONS,
+    };
+
+    for alias in REDUNDANT_BUILTIN_ALIAS_EXTENSIONS {
+        assert!(
+            is_redundant_builtin_alias(alias),
+            "expected {alias} to be treated as redundant built-in alias"
+        );
+        assert!(is_redundant_builtin_alias(&format!(
+            ".{}",
+            alias.to_ascii_uppercase()
+        )));
+    }
+    for extra in [
+        "nef", "dng", "cr2", "cr3", "arw", "raf", "dds", "gif", "ico",
+    ] {
+        assert!(!is_redundant_builtin_alias(extra));
+    }
+
+    // `parse_wic_extension_list` keeps openable aliases like `.jfif`, `.dib`, `.wdp`, `.hif`...
+    let raw = [
+        ".PNG,.JPG,.JFIF,.JPE,.EXIF,.DIB,.RLE,.WDP,.HDP",
+        ".AVCI,.AVCS,.AVIFS,.HEICS,.HEIFS,.HIF,.HEIX,.HEVC,.HEVX",
+        ".NEF,.DNG,.CR2,.CR3,.ARW,.RAF,.DDS,.GIF,.ICO,.nef",
+    ];
+    let discovered = parse_wic_extension_list(&raw);
+    assert!(discovered.iter().any(|e| e == "jfif"));
+    assert!(discovered.iter().any(|e| e == "dib"));
+    assert!(discovered.iter().any(|e| e == "wdp"));
+    assert!(discovered.iter().any(|e| e == "hif"));
+
+    // ...while `filter_display_wic_extensions` hides redundant aliases from the modal UI.
+    let displayed = filter_display_wic_extensions(&discovered);
+    assert_eq!(
+        displayed,
+        vec!["arw", "cr2", "cr3", "dds", "dng", "gif", "ico", "nef", "raf"]
+    );
+}
+
+#[test]
 fn wic_format_badge_name_and_lossless_export_copy_only() {
     use upscale_compare::embedded_metadata::{
         export_screenshots_to_folder, format_supports_lossless_metadata,
@@ -1311,6 +1354,10 @@ fn wic_format_badge_name_and_lossless_export_copy_only() {
     assert_eq!(
         make_entry("DSC_0001.nef", "DSC_0001.nef", ImageFormatKind::Wic).format_badge_name(),
         "NEF"
+    );
+    assert_eq!(
+        make_entry("DSC_7537.dng", "DSC_7537.dng", ImageFormatKind::Wic).format_badge_name(),
+        "DNG"
     );
     assert_eq!(
         make_entry("IMG_0002.CR3", "IMG_0002.CR3", ImageFormatKind::Wic).format_badge_name(),
@@ -1392,7 +1439,9 @@ fn wic_float_rgba_converter_handles_linear_sdr_and_hdr_scrgb_and_raw_errors() {
 #[cfg(windows)]
 #[test]
 fn windows_wic_discovers_system_codecs_and_decodes_gif_fallback_without_touching_builtins() {
-    use upscale_compare::wic::{discovered_wic_extensions, is_supported_image_extension};
+    use upscale_compare::wic::{
+        discovered_wic_extensions, display_wic_extensions, is_supported_image_extension,
+    };
 
     // Standard Windows ships built-in WIC decoders for GIF and ICO (outside our built-in list).
     let exts = discovered_wic_extensions();
@@ -1402,6 +1451,12 @@ fn windows_wic_discovers_system_codecs_and_decodes_gif_fallback_without_touching
     );
     assert!(is_supported_image_extension("gif"));
     assert!(!exts.iter().any(|e| e == "png" || e == "jpg" || e == "tif"));
+
+    let displayed = display_wic_extensions();
+    assert!(displayed.iter().any(|e| e == "gif"));
+    assert!(!displayed
+        .iter()
+        .any(|e| matches!(e.as_str(), "jfif" | "jpe" | "dib" | "wdp" | "hif")));
 
     // Minimal valid 2x2 GIF89a (red/green/blue/white) decoded strictly via WIC fallback.
     #[rustfmt::skip]
