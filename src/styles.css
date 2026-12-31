@@ -1917,7 +1917,7 @@ input[type='checkbox'] {
   min-height: 63px;
 }
 .desktop-image-controls .image-selector {
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: nowrap;
 }
 .desktop-image-controls .image-selector.slot-add {
