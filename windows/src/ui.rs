@@ -4392,27 +4392,49 @@ impl UpscaleCompareApp {
             {
                 let v = target_ui.visuals_mut();
                 v.extreme_bg_color = BG_INLINE_INPUT;
-                v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_INLINE_INPUT);
-                v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, BORDER_HOVER);
-                v.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT);
-                v.widgets.inactive.corner_radius = CornerRadius::same(5);
-                v.widgets.hovered.corner_radius = CornerRadius::same(5);
-                v.widgets.active.corner_radius = CornerRadius::same(5);
+                // Keep selected text and cursor clearly visible without a bright green focus ring.
+                v.selection.stroke = Stroke::new(1.0_f32, TEXT_INLINE_INPUT);
+                v.widgets.inactive.bg_stroke = Stroke::NONE;
+                v.widgets.hovered.bg_stroke = Stroke::NONE;
+                v.widgets.active.bg_stroke = Stroke::NONE;
             }
             if let Some(rename) = self.inline_rename.as_mut() {
+                let frame_rect =
+                    Rect::from_min_size(target_ui.cursor().min, Vec2::new(edit_w, 29.0));
+                let frame_hovered = target_ui.rect_contains_pointer(frame_rect);
+                let border_col = if frame_hovered {
+                    BORDER_HOVER
+                } else {
+                    BORDER_INLINE_INPUT
+                };
+                target_ui.painter().rect(
+                    frame_rect,
+                    CornerRadius::same(5),
+                    BG_INLINE_INPUT,
+                    Stroke::new(1.0_f32, border_col),
+                    StrokeKind::Inside,
+                );
+                let inner_rect = frame_rect.shrink2(Vec2::new(7.0, 0.0));
+                let mut text_ui = target_ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(inner_rect)
+                        .layout(Layout::left_to_right(Align::Center)),
+                );
                 let mut output = egui::TextEdit::singleline(&mut rename.draft)
                     .id_salt(("inline_rename_input", slot, index))
+                    .frame(false)
                     .char_limit(MAX_LABEL_CHARS)
                     .hint_text(RichText::new("Screenshot label").color(TEXT_PLACEHOLDER))
                     .font(font_regular(12.0))
                     .text_color(TEXT_INLINE_INPUT)
-                    .background_color(BG_INLINE_INPUT)
-                    .margin(Margin::symmetric(7, 6))
-                    .min_size(Vec2::new(edit_w, 29.0))
-                    .desired_width(edit_w)
+                    .background_color(Color32::TRANSPARENT)
+                    .margin(Margin::ZERO)
+                    .min_size(Vec2::new(inner_rect.width(), 29.0))
+                    .desired_width(inner_rect.width())
                     .vertical_align(Align::Center)
                     .cursor_at_end(false)
-                    .show(target_ui);
+                    .show(&mut text_ui);
+                target_ui.advance_cursor_after_rect(frame_rect);
                 if rename.just_opened {
                     rename.just_opened = false;
                     let char_count = rename.draft.chars().count();
