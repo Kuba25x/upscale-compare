@@ -8,6 +8,18 @@ pub const BUILTIN_IMAGE_EXTENSIONS: [&str; 12] = [
     "png", "jpg", "jpeg", "webp", "bmp", "tif", "tiff", "avif", "heic", "heif", "jxl", "jxr",
 ];
 
+/// Alternate file extensions registered by Windows WIC decoders that are redundant aliases of
+/// formats already handled by Upscale Compare's built-in decoders (JPEG, BMP, JXR, AVIF, HEIC/HEIF).
+/// These are hidden from the `Supported formats` modal's WIC list to keep the UI uncluttered, while
+/// still remaining openable if encountered on disk.
+pub const REDUNDANT_BUILTIN_ALIAS_EXTENSIONS: [&str; 18] = [
+    "jfif", "jpe", "jif", "jfi", "exif", // JPEG aliases
+    "dib", "rle", // BMP aliases
+    "wdp", "hdp", // JPEG XR (JXR) aliases
+    "avci", "avcs", "avifs", // AVIF / HEIF AVC aliases
+    "heics", "heifs", "hif", "heix", "hevc", "hevx", // HEIC / HEIF aliases
+];
+
 /// Common camera RAW extensions used to provide helpful guidance when no Windows WIC codec is
 /// installed for a file the user attempts to open.
 const CAMERA_RAW_EXTENSIONS: [&str; 18] = [
@@ -22,6 +34,39 @@ pub fn is_builtin_image_extension(ext: &str) -> bool {
     BUILTIN_IMAGE_EXTENSIONS
         .iter()
         .any(|&builtin| trimmed.eq_ignore_ascii_case(builtin))
+}
+
+/// Returns `true` if `ext` is a redundant alias of a format already supported by built-in decoders.
+pub fn is_redundant_builtin_alias(ext: &str) -> bool {
+    let trimmed = ext.trim().trim_start_matches('.');
+    REDUNDANT_BUILTIN_ALIAS_EXTENSIONS
+        .iter()
+        .any(|&alias| trimmed.eq_ignore_ascii_case(alias))
+}
+
+/// Filters a list of discovered WIC extensions for display in the `Supported formats` modal,
+/// removing built-in extensions and redundant aliases of built-in formats while keeping order,
+/// normalization, and deduplication clean.
+pub fn filter_display_wic_extensions<S: AsRef<str>>(exts: &[S]) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    for raw in exts {
+        let cleaned = raw
+            .as_ref()
+            .trim()
+            .trim_start_matches('*')
+            .trim_start_matches('.');
+        if cleaned.is_empty()
+            || cleaned.len() > 12
+            || !cleaned.bytes().all(|b| b.is_ascii_alphanumeric())
+        {
+            continue;
+        }
+        let lower = cleaned.to_ascii_lowercase();
+        if !is_builtin_image_extension(&lower) && !is_redundant_builtin_alias(&lower) {
+            set.insert(lower);
+        }
+    }
+    set.into_iter().collect()
 }
 
 /// Returns `true` if `ext` (case-insensitive, with or without leading `.`) is `.tif` or `.tiff`.
@@ -96,6 +141,12 @@ pub fn discovered_wic_extensions() -> &'static [String] {
 #[cfg(not(windows))]
 pub fn discovered_wic_extensions() -> &'static [String] {
     &[]
+}
+
+/// Returns the curated, sorted list of extra Windows WIC extensions for UI display in
+/// `Supported formats`, with redundant aliases of built-in formats removed.
+pub fn display_wic_extensions() -> Vec<String> {
+    filter_display_wic_extensions(discovered_wic_extensions())
 }
 
 /// Returns `true` if `ext` is provided by a discovered Windows WIC system codec.

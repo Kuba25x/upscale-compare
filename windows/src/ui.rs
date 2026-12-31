@@ -658,7 +658,7 @@ enum ActiveModal {
     Metadata,
     Help,
     Privacy { return_to_help: bool },
-    SupportedFormats,
+    SupportedFormats { return_to_manage: bool },
 }
 
 impl ActiveModal {
@@ -672,7 +672,7 @@ impl ActiveModal {
             ActiveModal::Metadata => "metadata",
             ActiveModal::Help => "help",
             ActiveModal::Privacy { .. } => "privacy",
-            ActiveModal::SupportedFormats => "supported_formats",
+            ActiveModal::SupportedFormats { .. } => "supported_formats",
         }
     }
 
@@ -686,7 +686,7 @@ impl ActiveModal {
             ActiveModal::Metadata => "Comparison details",
             ActiveModal::Help => "A closer look at every pixel",
             ActiveModal::Privacy { .. } => "Your images, your choice",
-            ActiveModal::SupportedFormats => "Supported formats",
+            ActiveModal::SupportedFormats { .. } => "Supported formats",
         }
     }
 
@@ -780,6 +780,8 @@ pub struct UpscaleCompareApp {
     error_message: Option<String>,
     notice_message: Option<(String, Instant)>,
     modal: Option<ActiveModal>,
+    #[cfg(windows)]
+    supported_formats_show_wic: bool,
     last_modal_key: Option<&'static str>,
     pending_backdrop_stage_layers: Option<Vec<ImageLayerDraw>>,
     backdrop_font_gen: u64,
@@ -858,6 +860,8 @@ impl UpscaleCompareApp {
             error_message: None,
             notice_message: None,
             modal: None,
+            #[cfg(windows)]
+            supported_formats_show_wic: false,
             last_modal_key: None,
             pending_backdrop_stage_layers: None,
             backdrop_font_gen: 1,
@@ -2014,6 +2018,26 @@ impl UpscaleCompareApp {
         self.modal = None;
     }
 
+    fn open_supported_formats(&mut self, return_to_manage: bool) {
+        #[cfg(windows)]
+        {
+            self.supported_formats_show_wic = false;
+        }
+        self.modal = Some(ActiveModal::SupportedFormats { return_to_manage });
+    }
+
+    fn close_supported_formats(&mut self, return_to_manage: bool) {
+        #[cfg(windows)]
+        {
+            self.supported_formats_show_wic = false;
+        }
+        self.modal = if return_to_manage {
+            Some(ActiveModal::ManageImages)
+        } else {
+            None
+        };
+    }
+
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.fullscreen = !self.fullscreen;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
@@ -2050,6 +2074,9 @@ impl UpscaleCompareApp {
                         } else {
                             None
                         };
+                    }
+                    ActiveModal::SupportedFormats { return_to_manage } => {
+                        self.close_supported_formats(return_to_manage);
                     }
                     ActiveModal::WatchFolder => {
                         self.flush_watch_config_if_dirty(ctx);
@@ -3094,7 +3121,7 @@ impl UpscaleCompareApp {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                 }
                 if link_resp.clicked() {
-                    self.modal = Some(ActiveModal::SupportedFormats);
+                    self.open_supported_formats(false);
                 }
 
                 // Subtle, unobtrusive secondary action row below the landing hint:
@@ -4653,7 +4680,7 @@ impl UpscaleCompareApp {
             image.width,
             image.height,
             format_bytes(image.file_size),
-            image.format.badge_name()
+            image.format_badge_name()
         );
 
         let is_editing = self
@@ -4985,7 +5012,7 @@ impl UpscaleCompareApp {
             image.width,
             image.height,
             format_bytes(image.file_size),
-            image.format.badge_name()
+            image.format_badge_name()
         );
         let info_galley = layout_truncated(
             ui.painter(),
@@ -5170,7 +5197,7 @@ impl UpscaleCompareApp {
                     }
                 },
             ),
-            ActiveModal::SupportedFormats => show_modal_card_with_sections(
+            ActiveModal::SupportedFormats { return_to_manage } => show_modal_card_with_sections(
                 ctx,
                 modal_key,
                 active_modal.title(),
@@ -5181,7 +5208,9 @@ impl UpscaleCompareApp {
                 |section, ui, w| match section {
                     ModalSection::Top => {}
                     ModalSection::Body => self.render_supported_formats_modal_body(ui, w),
-                    ModalSection::Footer => self.render_supported_formats_modal_footer(ui, w),
+                    ModalSection::Footer => {
+                        self.render_supported_formats_modal_footer(ui, return_to_manage, w)
+                    }
                 },
             ),
             ActiveModal::WatchFolder => show_modal_card_with_sections(
@@ -5243,6 +5272,9 @@ impl UpscaleCompareApp {
                     } else {
                         None
                     };
+                }
+                Some(ActiveModal::SupportedFormats { return_to_manage }) => {
+                    self.close_supported_formats(return_to_manage);
                 }
                 Some(ActiveModal::WatchFolder) => {
                     self.flush_watch_config_if_dirty(ctx);
@@ -5391,7 +5423,7 @@ impl UpscaleCompareApp {
                                 image.width,
                                 image.height,
                                 format_bytes(image.file_size),
-                                image.format.badge_name()
+                                image.format_badge_name()
                             );
                             let meta_galley = layout_truncated(
                                 ui.painter(),
@@ -5456,13 +5488,86 @@ impl UpscaleCompareApp {
 
     fn render_manage_images_footer(&mut self, ctx: &egui::Context, ui: &mut Ui, inner_w: f32) {
         ui.add_space(16.0);
-        ui.label(
-            RichText::new(format!(
-                "PNG, JPEG, WebP, BMP, TIFF, AVIF, HEIC, HEIF, JXL, JXR · Up to {MAX_IMAGES} images · 64 MP / 16,384 px per side"
-            ))
-            .font(font_regular(10.0))
-            .color(TEXT_MUTED),
+        let hint_font = font_regular(10.0);
+        let link_rest_color = Color32::from_rgb(0x88, 0x90, 0x9e);
+        let link_hover_color = Color32::from_rgb(0xb3, 0xb8, 0xc3);
+        let prefix_galley = ui.painter().layout_no_wrap(
+            format!("Up to {MAX_IMAGES} images · "),
+            hint_font.clone(),
+            TEXT_MUTED,
         );
+        let link_measure = ui.painter().layout_no_wrap(
+            "Supported formats".to_string(),
+            hint_font.clone(),
+            link_rest_color,
+        );
+        let suffix_galley = ui.painter().layout_no_wrap(
+            " · 64 MP / 16,384 px per side".to_string(),
+            hint_font.clone(),
+            TEXT_MUTED,
+        );
+        let line_h = prefix_galley
+            .size()
+            .y
+            .max(link_measure.size().y)
+            .max(suffix_galley.size().y);
+        let (row_rect, _) =
+            ui.allocate_exact_size(Vec2::new(inner_w, line_h.max(16.0)), Sense::hover());
+        let text_y = row_rect.center().y - line_h * 0.5;
+        let prefix_x = row_rect.left();
+        let link_x = prefix_x + prefix_galley.size().x;
+        let link_w = link_measure.size().x;
+        let link_h = link_measure.size().y;
+        let suffix_x = link_x + link_w;
+
+        ui.painter()
+            .galley(Pos2::new(prefix_x, text_y), prefix_galley, TEXT_MUTED);
+        ui.painter()
+            .galley(Pos2::new(suffix_x, text_y), suffix_galley, TEXT_MUTED);
+
+        let link_hit_rect = Rect::from_min_size(
+            Pos2::new(link_x - 2.0, row_rect.center().y - 10.0),
+            Vec2::new(link_w + 4.0, 20.0),
+        );
+        let link_sense = if self.loading {
+            Sense::hover()
+        } else {
+            Sense::click()
+        };
+        let link_resp = ui.interact(
+            link_hit_rect,
+            ui.id().with("manage_images_supported_formats_link"),
+            link_sense,
+        );
+        let link_hovered = !self.loading && link_resp.hovered();
+        let link_color = if link_hovered {
+            link_hover_color
+        } else {
+            link_rest_color
+        };
+        let link_galley =
+            ui.painter()
+                .layout_no_wrap("Supported formats".to_string(), hint_font, link_color);
+        ui.painter()
+            .galley(Pos2::new(link_x, text_y), link_galley, link_color);
+        let underline_color = if link_hovered {
+            link_hover_color
+        } else {
+            Color32::from_rgba_unmultiplied(0x88, 0x90, 0x9e, 0x66)
+        };
+        ui.painter().line_segment(
+            [
+                Pos2::new(link_x, text_y + link_h + 0.5),
+                Pos2::new(link_x + link_w, text_y + link_h + 0.5),
+            ],
+            Stroke::new(1.0_f32, underline_color),
+        );
+        if link_hovered {
+            ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+        }
+        if !self.loading && link_resp.clicked() {
+            self.open_supported_formats(true);
+        }
 
         if self.loading {
             ui.add_space(10.0);
@@ -5837,7 +5942,7 @@ impl UpscaleCompareApp {
                             image.width,
                             image.height,
                             format_bytes(image.file_size),
-                            image.format.badge_name()
+                            image.format_badge_name()
                         );
                         let meta_w = ui
                             .painter()
@@ -6144,7 +6249,10 @@ impl UpscaleCompareApp {
         );
     }
 
-    fn render_supported_formats_modal_body(&mut self, ui: &mut Ui, _inner_w: f32) {
+    fn render_supported_formats_modal_body(&mut self, ui: &mut Ui, inner_w: f32) {
+        ui.set_width(inner_w);
+        ui.set_max_width(inner_w);
+
         let body_color = Color32::from_rgb(0x96, 0x9e, 0xac);
         let key_color = Color32::from_rgb(0xc9, 0xd5, 0xbf);
         let value_color = Color32::from_rgb(0xb3, 0xb9, 0xc6);
@@ -6235,12 +6343,15 @@ impl UpscaleCompareApp {
                 .color(TEXT_MODAL),
         );
         ui.add_space(6.0);
-        ui.label(
-            RichText::new(
-                "Source files are opened read-only and are never modified or recompressed on disk. HDR and wide-gamut inputs (16-bit/32-bit float scRGB JXR, floating-point HDR TIFF, or 10/12-bit PQ/HLG AVIF, HEIC/HEIF, and JXL) are converted on load to 8-bit sRGB for SDR display using a fixed BT.2408 (203-nit) tone curve with smooth highlight rolloff, keeping exposure consistent across compared pairs.",
+        ui.add(
+            egui::Label::new(
+                RichText::new(
+                    "Source files are opened read-only and are never modified or recompressed on disk. HDR and wide-gamut inputs (16-bit/32-bit float scRGB JXR, floating-point HDR TIFF, or 10/12-bit PQ/HLG AVIF, HEIC/HEIF, and JXL) are converted on load to 8-bit sRGB for SDR display using a fixed BT.2408 (203-nit) tone curve with smooth highlight rolloff, keeping exposure consistent across compared pairs.",
+                )
+                .font(font_regular(11.5))
+                .color(body_color),
             )
-            .font(font_regular(11.5))
-            .color(body_color),
+            .wrap(),
         );
 
         #[cfg(windows)]
@@ -6251,61 +6362,106 @@ impl UpscaleCompareApp {
                     .font(font_semibold(13.0))
                     .color(TEXT_MODAL),
             );
-            ui.add_space(8.0);
-            let wic_exts = crate::wic::discovered_wic_extensions();
+            ui.add_space(6.0);
+            let wic_exts = crate::wic::display_wic_extensions();
             if wic_exts.is_empty() {
-                ui.label(
-                    RichText::new(
-                        "No additional Windows Imaging Component (WIC) decoder extensions beyond the built-in formats were detected on this PC.",
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "No additional Windows Imaging Component (WIC) decoder extensions beyond the built-in formats were detected on this PC.",
+                        )
+                        .font(font_regular(11.5))
+                        .color(body_color),
                     )
-                    .font(font_regular(11.5))
-                    .color(body_color),
+                    .wrap(),
                 );
             } else {
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
-                    let chip_font = font_mono(11.0);
-                    let cap_galley =
-                        ui.painter()
-                            .layout_no_wrap("H".to_string(), chip_font.clone(), key_color);
-                    let cap_center_y = if cap_galley.mesh_bounds.is_positive() {
-                        cap_galley.mesh_bounds.center().y
-                    } else {
-                        cap_galley.size().y * 0.5
-                    };
-                    let chip_h = 24.0;
-                    for ext in wic_exts {
-                        let label = ext.to_ascii_uppercase();
-                        let galley =
-                            ui.painter()
-                                .layout_no_wrap(label, chip_font.clone(), key_color);
-                        let chip_w = (galley.size().x + 16.0).ceil();
-                        let (rect, _) =
-                            ui.allocate_exact_size(Vec2::new(chip_w, chip_h), Sense::hover());
-                        ui.painter().rect(
-                            rect,
-                            CornerRadius::same(6),
-                            BG_BUTTON,
-                            Stroke::new(1.0_f32, BORDER_DEFAULT),
-                            StrokeKind::Inside,
+                let count = wic_exts.len();
+                let noun = if count == 1 {
+                    "extra format"
+                } else {
+                    "extra formats"
+                };
+                let toggle_label = if self.supported_formats_show_wic {
+                    "Hide".to_string()
+                } else {
+                    format!("Show all ({count})")
+                };
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, 24.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.spacing_mut().item_spacing.x = 0.0;
+                        ui.label(
+                            RichText::new(format!("{count} {noun} detected on this Windows PC · "))
+                                .font(font_regular(11.5))
+                                .color(value_color),
                         );
-                        let text_pos = compute_optical_chip_text_pos(rect, &galley, cap_center_y);
-                        ui.painter().galley(text_pos, galley, key_color);
-                    }
-                });
+                        if inline_text_link(ui, &toggle_label, 11.5).clicked() {
+                            self.supported_formats_show_wic = !self.supported_formats_show_wic;
+                        }
+                    },
+                );
+
+                if self.supported_formats_show_wic {
+                    ui.add_space(6.0);
+                    ui.horizontal_wrapped(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        let chip_font = font_mono(11.0);
+                        let cap_galley = ui.painter().layout_no_wrap(
+                            "H".to_string(),
+                            chip_font.clone(),
+                            key_color,
+                        );
+                        let cap_center_y = if cap_galley.mesh_bounds.is_positive() {
+                            cap_galley.mesh_bounds.center().y
+                        } else {
+                            cap_galley.size().y * 0.5
+                        };
+                        let chip_h = 24.0;
+                        for ext in &wic_exts {
+                            let label = ext.to_ascii_uppercase();
+                            let galley =
+                                ui.painter()
+                                    .layout_no_wrap(label, chip_font.clone(), key_color);
+                            let chip_w = (galley.size().x + 16.0).ceil();
+                            let (rect, _) =
+                                ui.allocate_exact_size(Vec2::new(chip_w, chip_h), Sense::hover());
+                            ui.painter().rect(
+                                rect,
+                                CornerRadius::same(6),
+                                BG_BUTTON,
+                                Stroke::new(1.0_f32, BORDER_DEFAULT),
+                                StrokeKind::Inside,
+                            );
+                            let text_pos =
+                                compute_optical_chip_text_pos(rect, &galley, cap_center_y);
+                            ui.painter().galley(text_pos, galley, key_color);
+                        }
+                    });
+                }
+
                 ui.add_space(6.0);
-                ui.label(
-                    RichText::new(
-                        "Extra formats (including camera RAW such as NEF, CR3, ARW, or DNG when a Windows/OEM codec is installed) are decoded read-only via Windows WIC as a fallback. Rendering reflects the installed Windows codec.",
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(
+                            "Detected from codecs installed on this Windows machine (including camera RAW such as NEF, CR3, ARW, or DNG when a Windows/OEM codec is installed). Opened read-only as a fallback; rendering reflects the installed Windows codec.",
+                        )
+                        .font(font_regular(11.0))
+                        .color(body_color),
                     )
-                    .font(font_regular(11.0))
-                    .color(body_color),
+                    .wrap(),
                 );
             }
         }
     }
 
-    fn render_supported_formats_modal_footer(&mut self, ui: &mut Ui, inner_w: f32) {
+    fn render_supported_formats_modal_footer(
+        &mut self,
+        ui: &mut Ui,
+        return_to_manage: bool,
+        inner_w: f32,
+    ) {
         ui.add_space(16.0);
         let close_w = measure_text_button_width(ui.painter(), "Close", font_semibold(12.0), 13.0);
         ui.allocate_ui_with_layout(
@@ -6313,7 +6469,7 @@ impl UpscaleCompareApp {
             Layout::right_to_left(Align::Center),
             |ui| {
                 if primary_button(ui, "Close", Vec2::new(close_w, 36.0), true).clicked() {
-                    self.modal = None;
+                    self.close_supported_formats(return_to_manage);
                 }
             },
         );
@@ -7539,9 +7695,9 @@ impl UpscaleCompareApp {
                 .unwrap_or(false);
             let supports_meta = format_supports_lossless_metadata(image.format);
             let tag_text = if supports_meta {
-                format!("{} · Metadata", image.format.badge_name())
+                format!("{} · Metadata", image.format_badge_name())
             } else {
-                format!("{} · Copy only", image.format.badge_name())
+                format!("{} · Copy only", image.format_badge_name())
             };
             let tag_color = if supports_meta {
                 TEXT_LABEL
