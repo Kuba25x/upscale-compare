@@ -531,7 +531,14 @@ pub fn compute_multi_slot_layout(col_rect: Rect, measured_label_width: f32) -> M
     let top_y = col_rect.top() + 9.0;
     let row_h = 29.0f32;
 
-    let badge_y = top_y + (row_h - badge_size) * 0.5;
+    let centered_badge_y = col_rect.center().y - badge_size * 0.5;
+    let badge_y = if w >= 160.0 {
+        centered_badge_y
+    } else {
+        // When metadata wraps below the badge (info_left == inner_left), keep 2px clearance.
+        let max_badge_y = top_y + row_h + 4.0 - badge_size - 2.0;
+        centered_badge_y.min(max_badge_y).max(top_y)
+    };
     let badge_rect = Rect::from_min_size(Pos2::new(inner_left, badge_y), Vec2::splat(badge_size));
 
     let fields_left = (badge_rect.right() + badge_gap).min(inner_right);
@@ -4847,7 +4854,10 @@ impl UpscaleCompareApp {
         let pal = slot_badge_palette(slot);
 
         let inner = rect.shrink2(Vec2::new(15.0, 9.0));
-        let badge_rect = Rect::from_min_size(inner.min, Vec2::splat(28.0));
+        let badge_rect = Rect::from_min_size(
+            Pos2::new(inner.left(), rect.center().y - 14.0),
+            Vec2::splat(28.0),
+        );
         ui.painter().rect(
             badge_rect,
             CornerRadius::same(5),

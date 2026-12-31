@@ -1845,6 +1845,21 @@ fn multi_slot_bottom_bar_layout_keeps_badge_trigger_and_pencil_clickable_and_in_
                     );
                     assert!(l.info_left >= col_rect.left() - 1e-3);
                     assert!(l.info_left + l.info_max_width <= col_rect.right() + 1e-3);
+                    if col_rect.width() >= 160.0 {
+                        assert!(
+                            (l.badge_rect.center().y - col_rect.center().y).abs() <= 1e-3,
+                            "badge not vertically centered at bar_w={bar_w}, panes={pane_count}: badge_cy={}, col_cy={}",
+                            l.badge_rect.center().y,
+                            col_rect.center().y
+                        );
+                    } else {
+                        let info_top = l.top_row.bottom() + 4.0;
+                        assert!(
+                            l.badge_rect.bottom() <= info_top - 2.0 + 1e-3,
+                            "badge overlapped metadata row at bar_w={bar_w}, panes={pane_count}: badge_bottom={}, info_top={info_top}",
+                            l.badge_rect.bottom()
+                        );
+                    }
                 }
             }
         }
